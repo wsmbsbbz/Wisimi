@@ -664,7 +664,12 @@ struct AISubtitleTests {
                 channel[i] = Int16(sin(Double(i) * 0.08) * 12_000)
             }
         }
-        try AVAudioFile(forWriting: wavURL, settings: format.settings).write(from: buffer)
+        try AVAudioFile(
+            forWriting: wavURL,
+            settings: format.settings,
+            commonFormat: .pcmFormatInt16,
+            interleaved: true
+        ).write(from: buffer)
         let (windows, scannedDuration) = try await AcousticChunker.scanAudioWindows(from: wavURL)
         #expect(scannedDuration > 0.8 && windows.count == 1)
         let encoded = try await AcousticChunker.encodeM4AChunk(from: wavURL, window: windows[0], totalCount: windows.count)
@@ -756,7 +761,7 @@ struct AISubtitleTests {
         let session = URLSession(configuration: config)
 
         var requestedChunks: [String] = []
-        var checkpointsSaved: [AISubtitleChunkCheckpoint] = []
+        let checkpoints = CheckpointRecorder()
 
         // Chunk 1 succeeds, Chunk 2 hits content_filter -> explicit error, checkpoint preserved
         AISubtitleHTTPStub.respond = { request in
@@ -816,7 +821,7 @@ struct AISubtitleTests {
                 options: options,
                 context: context,
                 checkpoint: nil,
-                onCheckpoint: { checkpointsSaved.append($0) },
+                onCheckpoint: { await checkpoints.append($0) },
                 onProgress: { _ in }
             )
             Issue.record("Expected content_filter on chunk 2 to throw explicitly without fallback")
@@ -828,9 +833,10 @@ struct AISubtitleTests {
             }
         }
 
-        #expect(checkpointsSaved.count == 1)
-        #expect(checkpointsSaved[0].completedChunkCount == 1)
-        #expect(abs(checkpointsSaved[0].accumulatedLines[0].start - 4.5) < 0.01) // Snapped to 4.5 speech onset
+        let saved = await checkpoints.items
+        #expect(saved.count == 1)
+        #expect(saved[0].completedChunkCount == 1)
+        #expect(abs(saved[0].accumulatedLines[0].start - 4.5) < 0.01) // Snapped to 4.5 speech onset
 
         // Now resume from saved checkpoint with switched model -> skips chunk 1 and finishes chunk 2
         requestedChunks.removeAll()
@@ -855,8 +861,8 @@ struct AISubtitleTests {
             translateToChinese: true,
             options: switchedOptions,
             context: context,
-            checkpoint: checkpointsSaved[0],
-            onCheckpoint: { checkpointsSaved.append($0) },
+            checkpoint: saved[0],
+            onCheckpoint: { await checkpoints.append($0) },
             onProgress: { _ in }
         )
 
@@ -1088,9 +1094,25 @@ nonisolated private final class AISubtitleHTTPStub: URLProtocol, @unchecked Send
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
+        var hydratedRequest = request
+        if hydratedRequest.httpBody == nil, let stream = hydratedRequest.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var bodyData = Data()
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while stream.hasBytesAvailable {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count > 0 {
+                    bodyData.append(buffer, count: count)
+                } else {
+                    break
+                }
+            }
+            hydratedRequest.httpBody = bodyData
+        }
         do {
-            let (status, body) = try respond(request)
-            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+            let (status, body) = try respond(hydratedRequest)
+            let response = HTTPURLResponse(url: hydratedRequest.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data(body.utf8))
             client?.urlProtocolDidFinishLoading(self)
@@ -1103,5 +1125,13 @@ nonisolated private final class AISubtitleHTTPStub: URLProtocol, @unchecked Send
 
     static func reset() {
         respond = nil
+    }
+}
+
+private actor CheckpointRecorder {
+    var items: [AISubtitleChunkCheckpoint] = []
+
+    func append(_ item: AISubtitleChunkCheckpoint) {
+        items.append(item)
     }
 }
