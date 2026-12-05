@@ -13,6 +13,7 @@ struct TrackBrowserView: View {
     var onOpenLocalLibrary: (() -> Void)? = nil
     var onDeleteEntries: (([DownloadEntry]) -> Void)? = nil
     var onRequestAISubtitle: ((TrackNode, AISubtitleTaskMode?) -> Void)? = nil
+    var onBatchAISubtitleSelection: (([TrackNode]) -> Void)? = nil
     var batchSubtitleActionTitle: String? = nil
     var onOpenBatchAISubtitle: (() -> Void)? = nil
     @State private var activePreview: TrackPreview?
@@ -28,12 +29,23 @@ struct TrackBrowserView: View {
         return downloads.localURL(for: node, workID: onlineWork.id) != nil
     }
 
+    private func collectPlayableTracks(in nodes: [TrackNode]) -> [TrackNode] {
+        nodes.flatMap { node in
+            node.isFolder
+                ? collectPlayableTracks(in: node.children ?? [])
+                : (node.isPlayable && node.playbackURL != nil ? [node] : [])
+        }
+    }
+
     private func selectableFiles(in nodes: [TrackNode]) -> [TrackNode] {
         if onlineWork != nil {
             return nodes.downloadableFiles.filter { !isAlreadyDownloaded($0) }
         }
         if downloadManagedWorkID != nil {
             return nodes.downloadableFiles.filter { downloadEntry(for: $0) != nil }
+        }
+        if localWorkID != nil && onBatchAISubtitleSelection != nil {
+            return collectPlayableTracks(in: nodes)
         }
         return []
     }
@@ -48,12 +60,25 @@ struct TrackBrowserView: View {
         return selectableFiles(in: tracks).compactMap { downloadEntry(for: $0) }.filter { selection.contains($0.id.uuidString) }
     }
 
+    private var selectedPlayableTracks: [TrackNode] {
+        if downloadManagedWorkID != nil {
+            return selectedEntries.map(\.track).filter { $0.isPlayable && $0.playbackURL != nil }
+        }
+        if localWorkID != nil {
+            return collectPlayableTracks(in: tracks).filter { selection.contains($0.id) }
+        }
+        return []
+    }
+
     private func keys(for nodes: [TrackNode]) -> Set<String> {
         if let onlineWork {
             return Set(selectableFiles(in: nodes).map { DownloadStore.key(for: $0, workID: onlineWork.id) })
         }
         if downloadManagedWorkID != nil {
             return Set(selectableFiles(in: nodes).compactMap { downloadEntry(for: $0)?.id.uuidString })
+        }
+        if localWorkID != nil && onBatchAISubtitleSelection != nil {
+            return Set(collectPlayableTracks(in: nodes).map(\.id))
         }
         return []
     }
@@ -343,15 +368,14 @@ struct TrackBrowserView: View {
 
             Spacer()
 
-            if let batchSubtitleActionTitle, let onOpenBatchAISubtitle {
+            if !isSelecting, let batchSubtitleActionTitle, let onOpenBatchAISubtitle {
                 Button(batchSubtitleActionTitle, systemImage: "captions.bubble", action: onOpenBatchAISubtitle)
                     .font(.subheadline)
                     .labelStyle(.titleAndIcon)
                     .frame(minHeight: 44)
-                    .disabled(isSelecting)
             }
 
-            if onlineWork != nil || (downloadManagedWorkID != nil && onDeleteEntries != nil) {
+            if onlineWork != nil || (downloadManagedWorkID != nil && onDeleteEntries != nil) || (localWorkID != nil && onBatchAISubtitleSelection != nil) {
                 Button(isSelecting ? "完成" : "选择") {
                     isSelecting.toggle()
                     if !isSelecting { selection.removeAll() }
@@ -375,6 +399,10 @@ struct TrackBrowserView: View {
                 .frame(width: 44, height: 44)
                 .accessibilityLabel("选择 \(node.title)")
                 .accessibilityValue("已下载")
+        } else if ids.isEmpty {
+            Color.clear
+                .frame(width: 44, height: 44)
+                .accessibilityHidden(true)
         } else {
             Button {
                 toggleSelection([node])
@@ -430,9 +458,21 @@ struct TrackBrowserView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(selection.isEmpty || !downloads.isReady)
-            } else {
+            } else if downloadManagedWorkID != nil {
                 Text("已选 \(selectedEntries.count) 个文件 · \(ByteCountFormatter.string(fromByteCount: selectedEntries.reduce(0) { $0 + max($1.received, 0) }, countStyle: .file))")
                     .font(.caption).foregroundStyle(.secondary)
+                if let onBatchAISubtitleSelection, !selectedPlayableTracks.isEmpty {
+                    Button {
+                        let tracks = selectedPlayableTracks
+                        selection.removeAll()
+                        isSelecting = false
+                        onBatchAISubtitleSelection(tracks)
+                    } label: {
+                        Label("AI 字幕（\(selectedPlayableTracks.count) 轨）", systemImage: "captions.bubble")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
                 Button(role: .destructive) {
                     onDeleteEntries?(selectedEntries)
                     selection.removeAll()
@@ -444,6 +484,20 @@ struct TrackBrowserView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
                 .disabled(selectedEntries.isEmpty || !downloads.isReady)
+            } else {
+                Text("已选 \(selectedPlayableTracks.count) 条音轨")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button {
+                    let tracks = selectedPlayableTracks
+                    selection.removeAll()
+                    isSelecting = false
+                    onBatchAISubtitleSelection?(tracks)
+                } label: {
+                    Label("AI 字幕（\(selectedPlayableTracks.count) 轨）", systemImage: "captions.bubble")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(selectedPlayableTracks.isEmpty)
             }
         }
     }

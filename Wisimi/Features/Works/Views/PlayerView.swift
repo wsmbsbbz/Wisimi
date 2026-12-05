@@ -117,6 +117,11 @@ private struct PlayerVideoContent: View {
                 }
             }
             .clipShape(.rect(cornerRadius: 16))
+            .overlay(alignment: .bottom) {
+                VideoSubtitleOverlay(player: player)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 58)
+            }
             .overlay(alignment: .bottomTrailing) {
                 Button(action: openFullscreen) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -175,14 +180,7 @@ private struct VideoFullscreenView: View {
                 .background(isShowingControls ? .black.opacity(0.65) : .clear)
                 Spacer(minLength: 0)
                 VStack(spacing: 12) {
-                    if let subtitle = player.currentSubtitle, player.position < subtitle.end {
-                        Text(subtitle.displayText(for: player.subtitleDisplayMode))
-                            .font(.subheadline)
-                            .multilineTextAlignment(.center)
-                            .lineLimit(2)
-                            .padding(10)
-                            .background(.black.opacity(0.7), in: .rect(cornerRadius: 8))
-                    }
+                    VideoSubtitleOverlay(player: player)
                     if isShowingControls {
                         PlayerTransport(player: player)
                     }
@@ -196,6 +194,23 @@ private struct VideoFullscreenView: View {
         .preferredColorScheme(.dark)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { player.stopIfSleepTimerExpired() }
+        }
+    }
+}
+
+private struct VideoSubtitleOverlay: View {
+    @ObservedObject var player: WorkAudioPlayer
+
+    var body: some View {
+        if let subtitle = player.currentSubtitle, player.position < subtitle.end {
+            Text(subtitle.displayText(for: player.subtitleDisplayMode))
+                .font(.subheadline)
+                .foregroundStyle(.white)
+                .multilineTextAlignment(.center)
+                .lineLimit(3)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(.black.opacity(0.72), in: .rect(cornerRadius: 8))
         }
     }
 }

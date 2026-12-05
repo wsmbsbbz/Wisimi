@@ -21,8 +21,13 @@ struct TTSMixSettingsSheet: View {
     var body: some View {
         NavigationStack(path: $path) {
             Form {
+                OpenRouterCredentialSummarySection(settings: settings, accountStore: accountStore)
+                AISubtitleSettingsSection(preferences: preferences, catalog: modelCatalog)
+
                 Section {
-                    Toggle("开启混音", isOn: $settings.isEnabled)
+                    Toggle("开启 TTS 旁白混音", isOn: $settings.isEnabled)
+                } header: {
+                    Text("TTS 旁白混音")
                 } footer: {
                     Text("预生成接下来 5 条旁白；付费服务不可用时回退 Edge TTS。")
                 }
@@ -31,8 +36,6 @@ struct TTSMixSettingsSheet: View {
                 TTSVoiceSettingsSection(settings: settings)
                 TTSInlineEffectSettingsSection(settings: settings)
                 TTSAudioControlsSection(settings: settings)
-                AISubtitleSettingsSection(preferences: preferences, catalog: modelCatalog)
-                OpenRouterCredentialSummarySection(settings: settings, accountStore: accountStore)
 
                 if let runtimeNotice = settings.runtimeNotice {
                     Section("播放状态") {
@@ -79,7 +82,7 @@ private struct TTSModelSettingsSection: View {
             Text("旁白模型")
         } footer: {
             if settings.model.provider == .openRouter && !settings.isOpenRouterConfigured {
-                Text("尚未配置 OpenRouter Token，播放时会使用 Edge TTS。")
+                Text("尚未配置 OpenRouter API Key，播放时会使用 Edge TTS。")
             }
             Text(capabilityText)
         }
@@ -261,7 +264,7 @@ private struct AISubtitleSettingsSection: View {
                 }
             }
         } header: {
-            Text("字幕生成与翻译")
+            Text("AI 字幕默认设置")
         }
     }
 }
@@ -275,8 +278,10 @@ private struct OpenRouterCredentialSummarySection: View {
             NavigationLink(value: TTSMixSettingsRoute.openRouterCredentials) {
                 HStack(spacing: 12) {
                     Label("OpenRouter 凭据", systemImage: settings.openRouterStatusImage)
+                        .lineLimit(1)
                     Spacer(minLength: 8)
                     Text(settings.openRouterStatusText)
+                        .lineLimit(1)
                         .foregroundStyle(settings.openRouterStatusColor)
                 }
             }
@@ -285,9 +290,9 @@ private struct OpenRouterCredentialSummarySection: View {
             .accessibilityHint("打开凭据管理")
         } footer: {
             if let summary = accountStore.keyInfo?.summaryText, settings.isOpenRouterConfigured {
-                Text("\(summary)。Token 只保存在本机 Keychain，可随时验证、替换或删除。")
+                Text("\(summary)，只保存在本机 Keychain，可随时验证或替换。")
             } else {
-                Text("Token 只保存在本机 Keychain，可免费验证连通性或随时替换与删除。")
+                Text("API Key 仅保存在本机 Keychain，可免费验证余额与连通性。")
             }
         }
     }
@@ -296,7 +301,7 @@ private struct OpenRouterCredentialSummarySection: View {
 
 private extension TTSMixSettings {
     var openRouterStatusText: String {
-        isOpenRouterConfigured ? "已保存 ••••••••" : "未配置"
+        isOpenRouterConfigured ? "已配置" : "未配置"
     }
 
     var openRouterStatusImage: String {
@@ -349,8 +354,8 @@ struct OpenRouterCredentialsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .focused($isTokenFocused)
-                    .accessibilityLabel("OpenRouter Token")
-                    .accessibilityHint(effectiveConfigured ? "留空会使用已保存的 Token" : "输入具有消费限额的 OpenRouter Token")
+                    .accessibilityLabel("OpenRouter API Key")
+                    .accessibilityHint(effectiveConfigured ? "留空会使用已保存的 Key" : "输入具有消费限额的 OpenRouter API Key")
 
                 Button(freeVerifyButtonTitle) {
                     verifyFreeKey()
@@ -361,7 +366,7 @@ struct OpenRouterCredentialsView: View {
                     .disabled(isConnectionTestDisabled)
                     .accessibilityHint("会合成一句简短中文，可能产生少量 OpenRouter 费用")
             } header: {
-                Text(effectiveConfigured ? "验证或替换" : "配置 Token")
+                Text(effectiveConfigured ? "验证或替换" : "配置 API Key")
             } footer: {
                 Text("推荐使用「保存并验证（免费）」，仅查询 Key 状态与剩余额度，不产生费用；如需试听 TTS 音色再使用下方付费测试。")
             }
@@ -380,11 +385,11 @@ struct OpenRouterCredentialsView: View {
 
             if effectiveConfigured {
                 Section {
-                    Button("删除 Token", role: .destructive) {
+                    Button("删除 API Key", role: .destructive) {
                         isDeleteConfirmationPresented = true
                     }
                 } footer: {
-                    Text("删除后会立即切换到免费的 Edge TTS，字幕翻译改用系统离线翻译。")
+                    Text("删除后会切换回免费的 Edge TTS 和系统离线翻译。")
                 }
             }
         }
@@ -397,10 +402,10 @@ struct OpenRouterCredentialsView: View {
             Button("取消", role: .cancel) {}
             Button("继续测试", action: runConnectionTest)
         } message: {
-            Text("将使用 \(settings.connectionTestModel.displayName) 的 \(settings.connectionTestVoice.displayName)音色合成“晚安，做个好梦。”，并可能扣除少量 credits。")
+            Text("将使用 \(settings.connectionTestModel.displayName) 的 \(settings.connectionTestVoice.displayName)音色合成“晚安，做个好梦。”，并可能扣除少量额度。")
         }
-        .confirmationDialog("删除 OpenRouter Token？", isPresented: $isDeleteConfirmationPresented, titleVisibility: .visible) {
-            Button("删除 Token", role: .destructive, action: deleteToken)
+        .confirmationDialog("删除 OpenRouter API Key？", isPresented: $isDeleteConfirmationPresented, titleVisibility: .visible) {
+            Button("删除 API Key", role: .destructive, action: deleteToken)
             Button("取消", role: .cancel) {}
         } message: {
             Text("删除后付费模型将不可用，旁白会回退到 Edge TTS。")
@@ -408,7 +413,7 @@ struct OpenRouterCredentialsView: View {
     }
 
     private var tokenPlaceholder: String {
-        effectiveConfigured ? "输入新 Token 以替换（可留空）" : "输入 OpenRouter Token"
+        effectiveConfigured ? "输入新 API Key 以替换（可留空）" : "输入 OpenRouter API Key"
     }
 
     private var freeVerifyButtonTitle: String {

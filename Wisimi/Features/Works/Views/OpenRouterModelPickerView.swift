@@ -251,17 +251,17 @@ struct AIMultimodalAudioConfigurationRows: View {
             }
         )
 
-        Picker("字幕风格", selection: $style) {
+        Picker("译文风格", selection: $style) {
             ForEach(AITranslationStylePreset.allCases) { item in
                 Text(item.displayName).tag(item)
             }
         }
 
-        DisclosureGroup("更多音频模型与参数", isExpanded: $isAdvancedExpanded) {
+        DisclosureGroup("模型与高级参数", isExpanded: $isAdvancedExpanded) {
             NavigationLink {
                 OpenRouterAudioModelPickerView(preset: $preset, customModelID: $customModelID)
             } label: {
-                LabeledContent("从音频目录选择", value: preset == .custom ? effectiveSlug : "浏览全部")
+                LabeledContent("从模型目录选择", value: preset == .custom ? effectiveSlug : "浏览全部")
             }
 
             OpenRouterAdvancedParametersRows(
@@ -312,17 +312,17 @@ struct AITranslationConfigurationRows: View {
             }
         )
 
-        Picker("翻译风格", selection: $style) {
+        Picker("译文风格", selection: $style) {
             ForEach(AITranslationStylePreset.allCases) { item in
                 Text(item.displayName).tag(item)
             }
         }
 
-        DisclosureGroup("高级模型与参数", isExpanded: $isAdvancedExpanded) {
+        DisclosureGroup("模型与高级参数", isExpanded: $isAdvancedExpanded) {
             NavigationLink {
                 OpenRouterModelPickerView(preset: $preset, customModelID: $customModelID)
             } label: {
-                LabeledContent("从 OpenRouter 目录选择", value: preset == .custom ? effectiveSlug : "浏览全部")
+                LabeledContent("从模型目录选择", value: preset == .custom ? effectiveSlug : "浏览全部")
             }
 
             OpenRouterAdvancedParametersRows(

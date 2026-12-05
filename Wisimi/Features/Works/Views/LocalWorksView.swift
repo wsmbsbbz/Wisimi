@@ -48,26 +48,14 @@ struct LocalWorksView: View {
                 }
 
                 if let aiNotice = aiSubtitles.noticeMessage {
-                    InfoCard {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(aiNotice)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                            Button("知道了") { aiSubtitles.noticeMessage = nil }
-                                .frame(minHeight: 44)
-                        }
+                    DismissibleNoticeCard(message: aiNotice, autoDismissSeconds: 4) {
+                        aiSubtitles.noticeMessage = nil
                     }
                 }
 
                 if let downloadMessage = downloads.message {
-                    InfoCard {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(downloadMessage)
-                                .font(.subheadline)
-                                .foregroundStyle(.red)
-                            Button("关闭提示") { downloads.message = nil }
-                                .frame(minHeight: 44)
-                        }
+                    DismissibleNoticeCard(message: downloadMessage, isError: true) {
+                        downloads.message = nil
                     }
                 }
 
@@ -219,8 +207,15 @@ private struct LocalDownloadStatusCard: View {
     var body: some View {
         InfoCard {
             VStack(alignment: .leading, spacing: 10) {
-                Text(isWorkScoped ? summary.completionText : "\(summary.unfinishedWorkCount) 部作品有未完成下载")
-                    .font(isWorkScoped ? .headline : .subheadline.weight(.semibold))
+                HStack(spacing: 8) {
+                    Label(isWorkScoped ? "文件下载" : "后台下载", systemImage: "arrow.down.circle")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 8)
+                    Text(isWorkScoped ? summary.completionText : "\(summary.unfinishedWorkCount) 部未完成")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
                 if !summary.statusText.isEmpty {
                     Text(summary.statusText)
                         .font(.caption)
@@ -338,11 +333,14 @@ struct LocalWorkDetailView: View {
                                 downloadManagedWorkID: onlineWorkID != nil ? id : nil,
                                 onDeleteEntries: { entries in pendingEntriesDeletion = entries },
                                 onRequestAISubtitle: { track, forcedMode in
-                                    openSubtitleSheet(for: loaded, singleTrack: track, forcedMode: forcedMode)
+                                    openSubtitleSheet(for: loaded, selectedTracks: [track], forcedMode: forcedMode)
+                                },
+                                onBatchAISubtitleSelection: { selectedTracks in
+                                    openSubtitleSheet(for: loaded, selectedTracks: selectedTracks, forcedMode: nil)
                                 },
                                 batchSubtitleActionTitle: subtitleActionTitle,
                                 onOpenBatchAISubtitle: subtitleActionTitle == nil ? nil : {
-                                    openSubtitleSheet(for: loaded, singleTrack: nil, forcedMode: nil)
+                                    openSubtitleSheet(for: loaded, selectedTracks: nil, forcedMode: nil)
                                 }
                             )
                         }
@@ -407,7 +405,7 @@ struct LocalWorkDetailView: View {
             if ProcessInfo.processInfo.environment["WISIMI_DEBUG_SCREEN"] == "ai-subtitle-sheet",
                let loaded,
                subtitleSheetContext == nil {
-                openSubtitleSheet(for: loaded, singleTrack: nil, forcedMode: nil)
+                openSubtitleSheet(for: loaded, selectedTracks: nil, forcedMode: nil)
             }
             #endif
         }
@@ -477,16 +475,16 @@ struct LocalWorkDetailView: View {
 
     private func openSubtitleSheet(
         for work: SourceWork,
-        singleTrack: TrackNode?,
+        selectedTracks: [TrackNode]?,
         forcedMode: AISubtitleTaskMode?
     ) {
         let candidates = playableCandidates(in: work.tracks)
         guard !candidates.isEmpty else { return }
         let preselected: Set<String>
         let isBatchMode: Bool
-        if let singleTrack {
-            preselected = [singleTrack.id]
-            isBatchMode = false
+        if let selectedTracks {
+            preselected = Set(selectedTracks.map(\.id))
+            isBatchMode = selectedTracks.count > 1
         } else {
             let incomplete = Set(candidates.filter(\.needsCompletion).map(\.id))
             preselected = incomplete.isEmpty ? [] : incomplete

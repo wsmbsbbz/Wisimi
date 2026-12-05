@@ -187,7 +187,7 @@ struct WorksListView: View {
     private var browserToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Menu {
-                if !showsLocalLibrary, auth.isLoggedIn {
+                if auth.isLoggedIn {
                     Button("退出登录", role: .destructive) {
                         auth.logout()
                         if browser.mode.requiresLogin {
@@ -195,7 +195,7 @@ struct WorksListView: View {
                             Task { await reloadFromFirstPage() }
                         }
                     }
-                } else if !showsLocalLibrary {
+                } else {
                     Button {
                         isLoginPresented = true
                     } label: {
@@ -209,11 +209,7 @@ struct WorksListView: View {
                     Label("AI 与混音", systemImage: "speaker.wave.2")
                 }
             } label: {
-                if showsLocalLibrary {
-                    Label("菜单", systemImage: "ellipsis.circle")
-                } else {
-                    Label(auth.username ?? "菜单", systemImage: auth.isLoggedIn ? "person.crop.circle.fill" : "ellipsis.circle")
-                }
+                Label(auth.username ?? "菜单", systemImage: auth.isLoggedIn ? "person.crop.circle.fill" : "ellipsis.circle")
             }
         }
 
