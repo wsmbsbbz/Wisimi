@@ -88,6 +88,8 @@ struct AISubtitleSheet: View {
     @State private var providerSort: OpenRouterProviderSort
     @State private var modelCatalog: [OpenRouterModelInfo] = []
     @State private var isConfirmingLongPaidTask = false
+    @State private var forceAudioRetranscribe = false
+    @State private var isSubmitting = false
 
     init(
         context: AISubtitleSheetContext,
@@ -138,6 +140,10 @@ struct AISubtitleSheet: View {
 
     private var hasExistingSubtitleCandidates: Bool {
         selectedCandidates.contains { effectiveMode(for: $0) == .translateExistingSubtitle }
+    }
+
+    private var hasOriginalSubtitleCandidates: Bool {
+        selectedCandidates.contains { $0.existingSubtitleURL != nil }
     }
 
     private var needsSeparateTranslationSection: Bool {
@@ -239,9 +245,13 @@ struct AISubtitleSheet: View {
                         }
                     }
 
+                    if context.forcedMode == nil && hasOriginalSubtitleCandidates {
+                        Toggle("忽略现有字幕，重新音频听译", isOn: $forceAudioRetranscribe)
+                    }
+
                     if !sourceLanguage.isChinese || hasExistingSubtitleCandidates {
                         Toggle("同步翻译为中文双语", isOn: $translateToChinese)
-                            .disabled(!hasTranscodeCandidates && selectedCandidates.allSatisfy { effectiveMode(for: $0) == .translateExistingSubtitle })
+                            .disabled(!hasTranscodeCandidates && !selectedCandidates.isEmpty && selectedCandidates.allSatisfy { effectiveMode(for: $0) == .translateExistingSubtitle })
                     }
                 } header: {
                     Text("识别与语言")
@@ -321,7 +331,8 @@ struct AISubtitleSheet: View {
                             submitAndDismiss()
                         }
                     }
-                    .disabled(selectedCandidates.isEmpty || needsOpenRouterToken)
+                    .disabled(selectedCandidates.isEmpty || needsOpenRouterToken || isSubmitting)
+                    .sensoryFeedback(.impact(weight: .light), trigger: isSubmitting)
                 }
             }
             .alert("确认批量使用 OpenRouter？", isPresented: $isConfirmingLongPaidTask) {
@@ -399,10 +410,14 @@ struct AISubtitleSheet: View {
     }
 
     private func effectiveMode(for candidate: AISubtitleCandidate) -> AISubtitleTaskMode {
-        context.forcedMode ?? candidate.recommendedMode
+        if let forced = context.forcedMode { return forced }
+        if forceAudioRetranscribe { return .transcribeAudio }
+        return candidate.recommendedMode
     }
 
     private func submitAndDismiss() {
+        guard !isSubmitting else { return }
+        isSubmitting = true
         preferences.defaultSourceLanguage = sourceLanguage
         preferences.defaultTranslateToChinese = translateToChinese
         preferences.defaultASREngine = asrEngine

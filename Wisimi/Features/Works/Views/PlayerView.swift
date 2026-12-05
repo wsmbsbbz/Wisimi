@@ -265,9 +265,13 @@ private struct PlayerCoverContent: View {
 private struct PlayerProgress: View {
     @ObservedObject var player: WorkAudioPlayer
     @State private var dragPosition: TimeInterval?
+    @State private var lockedSeekPosition: TimeInterval = 0
+    @State private var seekLockUntil = Date.distantPast
 
     private var displayedPosition: TimeInterval {
-        dragPosition ?? player.position
+        if let dragPosition { return dragPosition }
+        if Date() < seekLockUntil { return lockedSeekPosition }
+        return player.position
     }
 
     private var value: Binding<Double> {
@@ -283,10 +287,12 @@ private struct PlayerProgress: View {
             Slider(value: value, in: 0...max(player.duration, 1)) { editing in
                 if editing {
                     if dragPosition == nil {
-                        dragPosition = player.position
+                        dragPosition = displayedPosition
                     }
                 } else {
                     let target = dragPosition ?? player.position
+                    lockedSeekPosition = target
+                    seekLockUntil = Date().addingTimeInterval(0.25)
                     dragPosition = nil
                     player.seek(to: target)
                 }
@@ -307,26 +313,56 @@ private struct PlayerControls: View {
     @ObservedObject var player: WorkAudioPlayer
 
     var body: some View {
-        HStack(spacing: 28) {
-            Button {
-                player.previous()
-            } label: {
-                Image(systemName: "backward.fill")
-                    .font(.title2)
-                    .frame(width: 44, height: 44)
-                    .contentShape(.rect)
+        HStack(spacing: 0) {
+            Color.clear
+                .frame(width: 56, height: 44)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 24) {
+                Button {
+                    player.previous()
+                } label: {
+                    Image(systemName: "backward.fill")
+                        .font(.title2)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+
+                PlaybackToggleButton(state: player.playbackState, action: player.togglePlayback)
+                    .disabled(player.currentTrack == nil)
+
+                Button {
+                    player.next()
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.title2)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
             }
 
-            PlaybackToggleButton(state: player.playbackState, action: player.togglePlayback)
-                .disabled(player.currentTrack == nil)
+            Spacer(minLength: 4)
 
-            Button {
-                player.next()
-            } label: {
-                Image(systemName: "forward.fill")
-                    .font(.title2)
-                    .frame(width: 44, height: 44)
+            if player.hasBilingualSubtitles {
+                Button {
+                    player.cycleSubtitleDisplayMode()
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "captions.bubble")
+                            .font(.callout.weight(.semibold))
+                        Text(player.subtitleDisplayMode.shortLabel)
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .frame(width: 56, height: 44)
                     .contentShape(.rect)
+                }
+                .accessibilityLabel("切换字幕语言，当前\(player.subtitleDisplayMode.displayName)")
+                .accessibilityIdentifier("player-subtitle-cycle")
+                .sensoryFeedback(.selection, trigger: player.subtitleDisplayMode)
+            } else {
+                Color.clear
+                    .frame(width: 56, height: 44)
             }
         }
         .buttonStyle(PressFeedbackButtonStyle())
@@ -602,24 +638,16 @@ private struct SubtitleToolbarView: View {
     @ViewBuilder
     private var modeOrTranslateControls: some View {
         if player.hasBilingualSubtitles {
-            Menu {
-                ForEach(SubtitleDisplayMode.allCases) { mode in
-                    Button {
-                        player.setSubtitleDisplayMode(mode)
-                    } label: {
-                        if player.subtitleDisplayMode == mode {
-                            Label(mode.displayName, systemImage: "checkmark")
-                        } else {
-                            Text(mode.displayName)
-                        }
-                    }
-                }
+            Button {
+                player.cycleSubtitleDisplayMode()
             } label: {
                 Label(player.subtitleDisplayMode.displayName, systemImage: "textformat")
                     .font(.caption.weight(.medium))
                     .frame(minHeight: 32)
             }
             .buttonStyle(.bordered)
+            .accessibilityIdentifier("subtitle-list-mode-cycle")
+            .sensoryFeedback(.selection, trigger: player.subtitleDisplayMode)
         } else if player.activeSubtitleSource == .original {
             Button("译为中文", systemImage: "character.bubble", action: translateCurrent)
                 .font(.caption.weight(.medium))

@@ -367,11 +367,14 @@ final class AISubtitleStore {
                     throw AISubtitleError.missingAudioFile
                 }
                 let willTranslate = initial.translateToChinese && !initial.sourceLanguage.isChinese
+                let checkpoint = await storage.loadChunkCheckpoint(for: initial.localWorkID, trackKey: initial.trackKey)
                 updateJob(id) {
                     $0.status = willTranslate ? .translating : .transcribing
                     $0.progress = max($0.progress, 0.02)
+                    $0.stageDetail = checkpoint.map {
+                        "第 \($0.completedChunkCount + 1)/\($0.totalChunkCount) 片续传中…"
+                    } ?? "声学切片与听译中…"
                 }
-                let checkpoint = await storage.loadChunkCheckpoint(for: initial.localWorkID, trackKey: initial.trackKey)
                 let workContext = AISubtitleWorkContext(workTitle: initial.workTitle, trackTitle: initial.trackTitle)
                 let localWorkID = initial.localWorkID
                 let trackKey = initial.trackKey
@@ -382,8 +385,15 @@ final class AISubtitleStore {
                     options: initial.multimodalOptions,
                     context: workContext,
                     checkpoint: checkpoint,
-                    onCheckpoint: { [storage] updated in
+                    onCheckpoint: { [weak self, storage] updated in
                         try? await storage.saveChunkCheckpoint(updated, for: localWorkID, trackKey: trackKey)
+                        await MainActor.run { [weak self] in
+                            self?.updateJob(id) { job in
+                                if job.status == .transcribing || job.status == .translating {
+                                    job.stageDetail = "第 \(updated.completedChunkCount)/\(updated.totalChunkCount) 片 · 已出 \(updated.accumulatedLines.count) 条"
+                                }
+                            }
+                        }
                     },
                     onProgress: { [weak self] fraction in
                         Task { @MainActor [weak self] in
@@ -515,6 +525,7 @@ final class AISubtitleStore {
             updateJob(id) {
                 $0.status = .completed
                 $0.progress = 1.0
+                $0.stageDetail = nil
                 $0.degradedCueCount = degradedCount
                 $0.hasIntermediateTranscript = false
                 $0.errorMessage = nil
@@ -524,6 +535,7 @@ final class AISubtitleStore {
         } catch {
             updateJob(id) {
                 $0.status = .failed
+                $0.stageDetail = nil
                 $0.errorMessage = error.userFacingMessage
             }
         }

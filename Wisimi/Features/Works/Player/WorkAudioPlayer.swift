@@ -163,6 +163,10 @@ final class WorkAudioPlayer: ObservableObject {
         subtitleDisplayMode = mode
     }
 
+    func cycleSubtitleDisplayMode() {
+        setSubtitleDisplayMode(subtitleDisplayMode.next)
+    }
+
     func reloadSubtitlesIfNeeded(localWorkID: UUID, trackID: String) {
         guard workReference == .local(localWorkID), let track = currentTrack, track.id == trackID else { return }
         let currentSiblings = siblings

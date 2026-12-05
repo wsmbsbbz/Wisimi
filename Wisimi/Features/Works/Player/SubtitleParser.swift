@@ -14,6 +14,22 @@ nonisolated enum SubtitleDisplayMode: String, CaseIterable, Codable, Sendable, I
         case .originalOnly: "仅原文"
         }
     }
+
+    var shortLabel: String {
+        switch self {
+        case .bilingual: "双语"
+        case .chineseOnly: "中文"
+        case .originalOnly: "原文"
+        }
+    }
+
+    var next: SubtitleDisplayMode {
+        switch self {
+        case .bilingual: .chineseOnly
+        case .chineseOnly: .originalOnly
+        case .originalOnly: .bilingual
+        }
+    }
 }
 
 nonisolated enum SubtitleSourceKind: String, Codable, Sendable, Equatable {

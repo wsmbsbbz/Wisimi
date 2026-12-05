@@ -159,6 +159,7 @@ nonisolated struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
     var translationOptions: AITranslationOptions
     var status: AISubtitleJobStatus
     var progress: Double
+    var stageDetail: String?
     var errorMessage: String?
     var degradedCueCount: Int
     var hasIntermediateTranscript: Bool
@@ -183,6 +184,7 @@ nonisolated struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
         translationOptions: AITranslationOptions = .default,
         status: AISubtitleJobStatus,
         progress: Double,
+        stageDetail: String? = nil,
         errorMessage: String?,
         degradedCueCount: Int,
         hasIntermediateTranscript: Bool,
@@ -206,6 +208,7 @@ nonisolated struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
         self.translationOptions = translationOptions
         self.status = status
         self.progress = progress
+        self.stageDetail = stageDetail
         self.errorMessage = errorMessage
         self.degradedCueCount = degradedCueCount
         self.hasIntermediateTranscript = hasIntermediateTranscript
@@ -232,6 +235,7 @@ nonisolated struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
         translationOptions = try container.decodeIfPresent(AITranslationOptions.self, forKey: .translationOptions) ?? .default
         status = try container.decode(AISubtitleJobStatus.self, forKey: .status)
         progress = try container.decode(Double.self, forKey: .progress)
+        stageDetail = try container.decodeIfPresent(String.self, forKey: .stageDetail)
         errorMessage = try container.decodeIfPresent(String.self, forKey: .errorMessage)
         degradedCueCount = try container.decode(Int.self, forKey: .degradedCueCount)
         hasIntermediateTranscript = try container.decode(Bool.self, forKey: .hasIntermediateTranscript)
@@ -243,7 +247,13 @@ nonisolated struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
 
     var statusLine: String {
         switch status {
-        case .transcribing, .translating:
+        case .preparing, .transcribing, .translating:
+            if let stageDetail, !stageDetail.isEmpty {
+                return stageDetail
+            }
+            if status == .preparing {
+                return status.displayTitle
+            }
             let pct = Int((min(max(progress, 0), 1) * 100).rounded())
             return "\(status.displayTitle) \(pct)%"
         default:

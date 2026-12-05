@@ -1000,6 +1000,42 @@ struct AISubtitleTests {
         retryStore.retryFailed(localWorkID: imported.id)
         try await waitUntil { retryStore.jobs.first?.status == .completed }
         #expect(retryStore.jobs.first?.multimodalOptions.modelID == "google/gemini-4-hydrogen")
+        #expect(retryStore.jobs.first?.stageDetail == nil)
+    }
+
+    @Test func subtitleDisplayModeCyclesAndJobStatusLineShowsStageDetail() {
+        #expect(SubtitleDisplayMode.bilingual.next == .chineseOnly)
+        #expect(SubtitleDisplayMode.chineseOnly.next == .originalOnly)
+        #expect(SubtitleDisplayMode.originalOnly.next == .bilingual)
+        #expect(SubtitleDisplayMode.bilingual.shortLabel == "双语")
+        #expect(SubtitleDisplayMode.chineseOnly.shortLabel == "中文")
+        #expect(SubtitleDisplayMode.originalOnly.shortLabel == "原文")
+
+        var job = AISubtitleJob(
+            id: UUID(),
+            localWorkID: UUID(),
+            trackID: "t1",
+            trackKey: "k1",
+            trackTitle: "01.wav",
+            audioURLString: "file:///tmp/01.wav",
+            existingSubtitleURLString: nil,
+            duration: 120,
+            mode: .transcribeAudio,
+            sourceLanguage: .japanese,
+            translateToChinese: true,
+            asrEngine: .openRouter,
+            translationEngine: .appleOffline,
+            status: .translating,
+            progress: 0.45,
+            stageDetail: "第 2/4 片 · 已出 31 条",
+            errorMessage: nil,
+            degradedCueCount: 0,
+            hasIntermediateTranscript: false,
+            createdAt: Date()
+        )
+        #expect(job.statusLine == "第 2/4 片 · 已出 31 条")
+        job.stageDetail = nil
+        #expect(job.statusLine == "翻译中 45%")
     }
 
     private static func chatCompletionJSON(content: String, finishReason: String) throws -> String {
