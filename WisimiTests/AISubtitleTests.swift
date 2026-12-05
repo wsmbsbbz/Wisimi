@@ -778,7 +778,7 @@ struct AISubtitleTests {
             requestedChunks.append(userPrompt)
 
             if requestedChunks.count == 1 {
-                #expect(userPrompt.contains("Work title: テスト作品"))
+                #expect(userPrompt.contains("Source language hint: Japanese."))
                 let content = #"{"cues":[{"start":4.2,"end":6.4,"orig":"ねぇ、マゾ。","zh":"呐，小M。"}]}"#
                 return (200, try Self.chatCompletionJSON(content: content, finishReason: "stop"))
             } else {

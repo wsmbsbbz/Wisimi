@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 nonisolated struct AISubtitleWorkContext: Codable, Equatable, Sendable {
     let workTitle: String
@@ -49,7 +50,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
        - Timestamps must be strictly monotonic (`start < end`, next `start >= previous start`) and closely aligned to when each line is actually spoken. Do NOT skip the end of the clip.
     5. Style & fidelity:
        - Apply the requested Chinese translation style while staying faithful to the speaker's actual tone, intimacy, and character voice heard in the audio.
-       - Do not censor, sanitize, or omit fictional adult/ASMR dialogue; translate faithfully as instructed.
+       - Transcribe and translate all spoken dialogue faithfully as instructed without omitting lines.
     6. Output strictly valid JSON matching the required schema with no extra commentary.
     """
 
@@ -141,6 +142,8 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
                 chunkIndex: index + 1,
                 totalChunks: windows.count,
                 chunkDuration: chunk.duration,
+                chunkByteCount: chunk.m4aData.count,
+                modelID: effectiveOptions.modelID,
                 translateToChinese: translateToChinese
             )
 
@@ -184,11 +187,15 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         return cleaned
     }
 
+    private static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "AISubtitle")
+
     private func performRequest(
         _ request: URLRequest,
         chunkIndex: Int,
         totalChunks: Int,
         chunkDuration: TimeInterval,
+        chunkByteCount: Int,
+        modelID: String,
         translateToChinese: Bool
     ) async throws -> [RawMultimodalCue] {
         let data: Data
@@ -198,6 +205,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) networkError=\(error.localizedDescription)")
             throw AISubtitleError.multimodalChunkFailed(
                 chunkIndex: chunkIndex,
                 totalChunks: totalChunks,
@@ -206,6 +214,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         }
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else {
+            Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) nonHTTPResponse")
             throw AISubtitleError.multimodalChunkFailed(
                 chunkIndex: chunkIndex,
                 totalChunks: totalChunks,
@@ -217,18 +226,23 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         case 200..<300:
             break
         case 401:
+            Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=401 body=\(Self.responsePreview(data))")
             throw AISubtitleError.openRouterInvalidCredential
         case 402:
+            Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=402 body=\(Self.responsePreview(data))")
             throw AISubtitleError.openRouterInsufficientCredit
         case 404:
+            Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=404 body=\(Self.responsePreview(data))")
             throw AISubtitleError.multimodalChunkFailed(
                 chunkIndex: chunkIndex,
                 totalChunks: totalChunks,
                 reason: "所选模型不可用或已下线（HTTP 404）"
             )
         case 429:
+            Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=429 body=\(Self.responsePreview(data))")
             throw AISubtitleError.openRouterRateLimited
         default:
+            Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) body=\(Self.responsePreview(data))")
             let message = Self.extractAPIErrorMessage(from: data) ?? "HTTP \(http.statusCode)"
             throw AISubtitleError.multimodalChunkFailed(
                 chunkIndex: chunkIndex,
@@ -238,16 +252,34 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         }
 
         do {
-            return try Self.parseResponse(data: data, chunkDuration: chunkDuration, expectTranslation: translateToChinese)
+            let cues = try Self.parseResponse(data: data, chunkDuration: chunkDuration, expectTranslation: translateToChinese)
+            Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) cues=\(cues.count)")
+            return cues
         } catch let error as AISubtitleError {
+            Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) aiError=\(error.localizedDescription) body=\(Self.responsePreview(data))")
             throw error
         } catch {
+            Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) parseError=\(error) body=\(Self.responsePreview(data))")
             throw AISubtitleError.multimodalChunkFailed(
                 chunkIndex: chunkIndex,
                 totalChunks: totalChunks,
                 reason: Self.describeParseError(error, chunkIndex: chunkIndex, totalChunks: totalChunks)
             )
         }
+    }
+
+    private static func logDiagnostic(_ message: String) {
+        let line = "[AISubtitle] \(message)\n"
+        fputs(line, stderr)
+        logger.notice("\(line, privacy: .public)")
+    }
+
+    private static func responsePreview(_ data: Data) -> String {
+        let text = String(decoding: data, as: UTF8.self)
+        if text.count <= 1200 {
+            return text
+        }
+        return String(text.prefix(1200)) + "...(truncated)"
     }
 
     static func makeRequest(
@@ -329,17 +361,10 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
             ? #"Return strictly valid JSON: {"cues": [{"start": 1.2, "end": 4.5, "orig": "...", "zh": "..."}]}"#
             : #"Return strictly valid JSON: {"cues": [{"start": 1.2, "end": 4.5, "orig": "..."}]}"#
 
-        let workTitle = context.workTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trackTitle = context.trackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-
         var lines: [String] = [
             String(format: "Audio clip %d/%d, duration: %.1f seconds.", chunk.index + 1, chunk.totalCount, chunk.duration),
             "Source language hint: \(language.promptHintName).",
-            taskLine,
-            "",
-            "Work context (for consistent names and terminology):",
-            "- Work title: \(workTitle.isEmpty ? "Unknown" : workTitle)",
-            "- Track title: \(trackTitle.isEmpty ? "Unknown" : trackTitle)"
+            taskLine
         ]
 
         if !previousCues.isEmpty {
@@ -376,7 +401,20 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
 
         if let finishReason = choice.finishReason?.lowercased(),
            finishReason == "content_filter" || finishReason == "error" {
-            throw MultimodalParseFailure.blocked(reason: "finish_reason=\(finishReason)")
+            var details = ["finish_reason=\(finishReason)"]
+            if let native = choice.nativeFinishReason, !native.isEmpty {
+                details.append("native=\(native)")
+            }
+            if let provider = decoded.provider, !provider.isEmpty {
+                details.append("provider=\(provider)")
+            }
+            if let err = choice.error ?? decoded.error {
+                let errParts = [err.code, err.message].compactMap { $0 }.filter { !$0.isEmpty }
+                if !errParts.isEmpty {
+                    details.append("msg=\(errParts.joined(separator: ": "))")
+                }
+            }
+            throw MultimodalParseFailure.blocked(reason: details.joined(separator: ", "))
         }
 
         let rawContent = choice.message.contentText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -525,6 +563,28 @@ nonisolated private struct MultimodalCueEnvelope: Decodable {
 }
 
 nonisolated private struct MultimodalCompletionResponse: Decodable {
+    struct APIError: Decodable {
+        let message: String?
+        let code: String?
+
+        enum CodingKeys: String, CodingKey {
+            case message
+            case code
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            message = try? container.decodeIfPresent(String.self, forKey: .message)
+            if let codeStr = try? container.decodeIfPresent(String.self, forKey: .code) {
+                code = codeStr
+            } else if let codeInt = try? container.decodeIfPresent(Int.self, forKey: .code) {
+                code = String(codeInt)
+            } else {
+                code = nil
+            }
+        }
+    }
+
     struct Choice: Decodable {
         struct Message: Decodable {
             let content: ContentValue?
@@ -559,15 +619,21 @@ nonisolated private struct MultimodalCompletionResponse: Decodable {
         }
 
         let finishReason: String?
+        let nativeFinishReason: String?
+        let error: APIError?
         let message: Message
 
         enum CodingKeys: String, CodingKey {
             case finishReason = "finish_reason"
+            case nativeFinishReason = "native_finish_reason"
+            case error
             case message
         }
     }
 
     let choices: [Choice]
+    let error: APIError?
+    let provider: String?
 }
 
 private extension AISubtitleLanguage {
