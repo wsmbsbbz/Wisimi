@@ -1,15 +1,15 @@
 import SwiftUI
 
-struct TTSMixSettingsSheet: View {
+struct AISettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject var settings: TTSMixSettings
+    @ObservedObject var narrationSettings: AINarrationSettings
     @State private var accountStore = OpenRouterAccountStore.shared
     @State private var preferences = AISubtitlePreferences.shared
     @State private var modelCatalog: [OpenRouterModelInfo] = []
-    @State private var path: [TTSMixSettingsRoute]
+    @State private var path: [AISettingsRoute]
 
-    init(settings: TTSMixSettings) {
-        self.settings = settings
+    init(narrationSettings: AINarrationSettings) {
+        self.narrationSettings = narrationSettings
         #if DEBUG
         let startsAtCredentials = ProcessInfo.processInfo.environment["WISIMI_DEBUG_SCREEN"] == "openrouter-credentials"
         _path = State(initialValue: startsAtCredentials ? [.openRouterCredentials] : [])
@@ -21,31 +21,19 @@ struct TTSMixSettingsSheet: View {
     var body: some View {
         NavigationStack(path: $path) {
             Form {
-                OpenRouterCredentialSummarySection(settings: settings, accountStore: accountStore)
+                OpenRouterCredentialSummarySection(accountStore: accountStore)
                 AISubtitleSettingsSection(preferences: preferences, catalog: modelCatalog)
+                AINarrationSettingsSection(settings: narrationSettings, accountStore: accountStore)
 
-                Section {
-                    Toggle("开启 TTS 旁白混音", isOn: $settings.isEnabled)
-                } header: {
-                    Text("TTS 旁白混音")
-                } footer: {
-                    Text("预生成接下来 5 条旁白；付费服务不可用时回退 Edge TTS。")
-                }
-
-                TTSModelSettingsSection(settings: settings)
-                TTSVoiceSettingsSection(settings: settings)
-                TTSInlineEffectSettingsSection(settings: settings)
-                TTSAudioControlsSection(settings: settings)
-
-                if let runtimeNotice = settings.runtimeNotice {
-                    Section("播放状态") {
-                        Label(runtimeNotice, systemImage: "speaker.wave.2")
+                if let runtimeNotice = narrationSettings.runtimeNotice, narrationSettings.isEnabled {
+                    Section("旁白运行状态") {
+                        Label(runtimeNotice, systemImage: "waveform")
                             .foregroundStyle(.secondary)
-                            .accessibilityLabel("TTS 播放状态：\(runtimeNotice)")
+                            .accessibilityLabel("AI 语音旁白状态：\(runtimeNotice)")
                     }
                 }
             }
-            .navigationTitle("AI 与混音")
+            .navigationTitle("AI 设置")
             .navigationBarTitleDisplayMode(.inline)
             .task {
                 modelCatalog = await OpenRouterCatalogService.shared.loadModels()
@@ -56,35 +44,131 @@ struct TTSMixSettingsSheet: View {
                     Button("完成") { dismiss() }
                 }
             }
-            .navigationDestination(for: TTSMixSettingsRoute.self) { route in
+            .navigationDestination(for: AISettingsRoute.self) { route in
                 switch route {
                 case .openRouterCredentials:
-                    OpenRouterCredentialsView(settings: settings)
+                    OpenRouterCredentialsView(accountStore: accountStore)
                 }
             }
         }
     }
 }
 
-private struct TTSModelSettingsSection: View {
-    @ObservedObject var settings: TTSMixSettings
+private struct AINarrationSettingsSection: View {
+    @ObservedObject var settings: AINarrationSettings
+    var accountStore: OpenRouterAccountStore
+    @State private var isVoicePreviewConfirmationPresented = false
 
     var body: some View {
         Section {
-            Picker("模型", selection: $settings.model) {
-                ForEach(TTSModelID.allCases) { model in
-                    Text(model.displayName).tag(model)
+            Toggle("开启 AI 语音旁白", isOn: $settings.isEnabled)
+        } header: {
+            Text("AI 语音旁白")
+        } footer: {
+            Text(settings.isEnabled
+                 ? "播放带字幕音频时预生成接下来 5 条旁白；付费服务不可用时回退免费 Edge TTS。"
+                 : "开启后可在播放带中文字幕的作品时叠加 AI 语音旁白。")
+        }
+
+        if settings.isEnabled {
+            Section {
+                Picker("旁白模型", selection: $settings.model) {
+                    ForEach(TTSModelID.allCases) { model in
+                        Text(model.displayName).tag(model)
+                    }
+                }
+                .accessibilityLabel("AI 语音旁白模型")
+                .accessibilityValue(settings.model.displayName)
+
+                if settings.model.capabilities.supportsVoiceSelection {
+                    Picker("音色", selection: $settings.voiceID) {
+                        ForEach(settings.model.capabilities.voices) { voice in
+                            Text(voice.displayName).tag(voice.id)
+                        }
+                    }
+                    .accessibilityLabel("旁白音色")
+                    .accessibilityValue(settings.selectedVoice.displayName)
+                }
+
+                if settings.model.capabilities.supportsExpressionSelection {
+                    Picker("表达", selection: $settings.expressionPreset) {
+                        ForEach(settings.model.capabilities.expressions) { preset in
+                            Text(preset.displayName).tag(preset)
+                        }
+                    }
+                    .accessibilityLabel("表达预设")
+                    .accessibilityValue(settings.expressionPreset.displayName)
+                }
+
+                if settings.model.capabilities.supportsInlineEffectSelection {
+                    Picker("句内效果", selection: $settings.inlineEffectPreset) {
+                        ForEach(settings.model.capabilities.inlineEffects) { effect in
+                            Text(effect.displayName).tag(effect)
+                        }
+                    }
+                    .accessibilityLabel("句内声音效果")
+                    .accessibilityValue(settings.inlineEffectPreset.displayName)
+                }
+
+                if settings.model.provider == .openRouter && accountStore.isConfigured {
+                    Button {
+                        isVoicePreviewConfirmationPresented = true
+                    } label: {
+                        HStack {
+                            Text("试听当前音色（付费）")
+                            Spacer()
+                            if case .testing = settings.voicePreviewState {
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(settings.voicePreviewState == .testing)
+                }
+
+                if settings.voicePreviewState != .idle {
+                    VoicePreviewStatusRow(state: settings.voicePreviewState)
+                }
+            } header: {
+                Text("音色与表达")
+            } footer: {
+                if settings.model.provider == .openRouter && !accountStore.isConfigured {
+                    Text("尚未配置 OpenRouter API Key，播放时将使用 Edge TTS。")
+                } else {
+                    Text(capabilityText)
                 }
             }
-            .accessibilityLabel("TTS 模型")
-            .accessibilityValue(settings.model.displayName)
-        } header: {
-            Text("旁白模型")
-        } footer: {
-            if settings.model.provider == .openRouter && !settings.isOpenRouterConfigured {
-                Text("尚未配置 OpenRouter API Key，播放时会使用 Edge TTS。")
+            .alert("将消耗少量 OpenRouter 额度", isPresented: $isVoicePreviewConfirmationPresented) {
+                Button("取消", role: .cancel) {}
+                Button("继续试听") {
+                    Task { await settings.testVoicePreview() }
+                }
+            } message: {
+                Text("将使用 \(settings.previewModel.displayName) 的「\(settings.previewVoice.displayName)」音色合成短句，以验证当前模型与音色可用。")
             }
-            Text(capabilityText)
+
+            Section {
+                NarrationValueSliderRow(
+                    title: "旁白音量",
+                    valueText: volumeText,
+                    value: $settings.volume,
+                    range: 0...1,
+                    step: 0.01
+                )
+
+                if let speechRateRange = settings.model.speechRateRange {
+                    NarrationValueSliderRow(
+                        title: "生成语速",
+                        valueText: speechRateText,
+                        value: $settings.maxSpeechRate,
+                        range: speechRateRange,
+                        step: 0.05
+                    )
+                }
+            } header: {
+                Text("声音混合")
+            } footer: {
+                Text("调节旁白叠加在原声上的音量比例与朗读语速。")
+            }
         }
     }
 
@@ -100,88 +184,6 @@ private struct TTSModelSettingsSection: View {
             "实验性模型，支持精选音色和有限的表达设置。"
         }
     }
-}
-
-private struct TTSVoiceSettingsSection: View {
-    @ObservedObject var settings: TTSMixSettings
-
-    var body: some View {
-        if settings.model.capabilities.supportsVoiceSelection || settings.model.capabilities.supportsExpressionSelection {
-            Section {
-                if settings.model.capabilities.supportsVoiceSelection {
-                    Picker("音色", selection: $settings.voiceID) {
-                        ForEach(settings.model.capabilities.voices) { voice in
-                            Text(voice.displayName).tag(voice.id)
-                        }
-                    }
-                    .accessibilityLabel("TTS 音色")
-                    .accessibilityValue(settings.selectedVoice.displayName)
-                }
-
-                if settings.model.capabilities.supportsExpressionSelection {
-                    Picker("表达", selection: $settings.expressionPreset) {
-                        ForEach(settings.model.capabilities.expressions) { preset in
-                            Text(preset.displayName).tag(preset)
-                        }
-                    }
-                    .accessibilityLabel("表达预设")
-                    .accessibilityValue(settings.expressionPreset.displayName)
-                }
-            } header: {
-                Text(settings.model.capabilities.supportsExpressionSelection ? "音色与表达" : "音色")
-            }
-        }
-    }
-}
-
-private struct TTSInlineEffectSettingsSection: View {
-    @ObservedObject var settings: TTSMixSettings
-
-    var body: some View {
-        if settings.model.capabilities.supportsInlineEffectSelection {
-            Section {
-                Picker("句内效果", selection: $settings.inlineEffectPreset) {
-                    ForEach(settings.model.capabilities.inlineEffects) { effect in
-                        Text(effect.displayName).tag(effect)
-                    }
-                }
-                .accessibilityLabel("MiniMax 句内效果")
-                .accessibilityValue(settings.inlineEffectPreset.displayName)
-            } header: {
-                Text("ASMR 表达")
-            } footer: {
-                Text("效果会插入自然停顿处，不会改变屏幕上显示的字幕。")
-            }
-        }
-    }
-}
-
-private struct TTSAudioControlsSection: View {
-    @ObservedObject var settings: TTSMixSettings
-
-    var body: some View {
-        Section {
-            TTSValueSliderRow(
-                title: "旁白音量",
-                valueText: volumeText,
-                value: $settings.volume,
-                range: 0...1,
-                step: 0.01
-            )
-
-            if let speechRateRange = settings.model.speechRateRange {
-                TTSValueSliderRow(
-                    title: "生成语速",
-                    valueText: speechRateText,
-                    value: $settings.maxSpeechRate,
-                    range: speechRateRange,
-                    step: 0.05
-                )
-            }
-        } header: {
-            Text("声音")
-        }
-    }
 
     private var volumeText: String {
         "\(Int((settings.volume * 100).rounded()))%"
@@ -192,7 +194,7 @@ private struct TTSAudioControlsSection: View {
     }
 }
 
-private struct TTSValueSliderRow: View {
+private struct NarrationValueSliderRow: View {
     let title: String
     let valueText: String
     @Binding var value: Double
@@ -270,78 +272,57 @@ private struct AISubtitleSettingsSection: View {
 }
 
 private struct OpenRouterCredentialSummarySection: View {
-    @ObservedObject var settings: TTSMixSettings
     var accountStore: OpenRouterAccountStore
 
     var body: some View {
         Section {
-            NavigationLink(value: TTSMixSettingsRoute.openRouterCredentials) {
+            NavigationLink(value: AISettingsRoute.openRouterCredentials) {
                 HStack(spacing: 12) {
-                    Label("OpenRouter 凭据", systemImage: settings.openRouterStatusImage)
+                    Label("OpenRouter 凭据",
+                          systemImage: accountStore.isConfigured ? "checkmark.shield" : "exclamationmark.shield")
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    Text(settings.openRouterStatusText)
+                    Text(accountStore.isConfigured ? "已配置" : "未配置")
                         .lineLimit(1)
-                        .foregroundStyle(settings.openRouterStatusColor)
+                        .foregroundStyle(accountStore.isConfigured ? .green : .secondary)
                 }
             }
             .accessibilityLabel("OpenRouter 凭据")
-            .accessibilityValue(settings.isOpenRouterConfigured ? "已配置" : "未配置")
+            .accessibilityValue(accountStore.isConfigured ? "已配置" : "未配置")
             .accessibilityHint("打开凭据管理")
         } footer: {
-            if let summary = accountStore.keyInfo?.summaryText, settings.isOpenRouterConfigured {
+            if let summary = accountStore.keyInfo?.summaryText, accountStore.isConfigured {
                 Text("\(summary)，只保存在本机 Keychain，可随时验证或替换。")
             } else {
-                Text("API Key 仅保存在本机 Keychain，可免费验证余额与连通性。")
+                Text("API Key 仅保存在本机 Keychain，统一用于 AI 字幕听译、翻译与付费语音旁白。")
             }
         }
     }
-
 }
 
-private extension TTSMixSettings {
-    var openRouterStatusText: String {
-        isOpenRouterConfigured ? "已配置" : "未配置"
-    }
-
-    var openRouterStatusImage: String {
-        isOpenRouterConfigured ? "checkmark.shield" : "exclamationmark.shield"
-    }
-
-    var openRouterStatusColor: Color {
-        isOpenRouterConfigured ? .green : .secondary
-    }
-}
-
-private enum TTSMixSettingsRoute: Hashable {
+private enum AISettingsRoute: Hashable {
     case openRouterCredentials
 }
 
 struct OpenRouterCredentialsView: View {
-    @ObservedObject var settings: TTSMixSettings
-    @State private var accountStore = OpenRouterAccountStore.shared
+    var accountStore: OpenRouterAccountStore = .shared
     @State private var tokenDraft = ""
-    @State private var isPaidTestConfirmationPresented = false
     @State private var isDeleteConfirmationPresented = false
     @FocusState private var isTokenFocused: Bool
-
-    private var effectiveConfigured: Bool {
-        accountStore.isConfigured || settings.isOpenRouterConfigured
-    }
 
     var body: some View {
         Form {
             Section("配置状态") {
                 LabeledContent("OpenRouter") {
-                    Label(effectiveConfigured ? "已保存 ••••••••" : "未配置",
-                          systemImage: effectiveConfigured ? "checkmark.shield" : "exclamationmark.shield")
-                        .foregroundStyle(effectiveConfigured ? .green : .secondary)
+                    Label(accountStore.isConfigured ? "已配置" : "未配置",
+                          systemImage: accountStore.isConfigured ? "checkmark.shield" : "exclamationmark.shield")
+                        .foregroundStyle(accountStore.isConfigured ? .green : .secondary)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("OpenRouter 配置状态")
-                .accessibilityValue(effectiveConfigured ? "已配置" : "未配置")
+                .accessibilityValue(accountStore.isConfigured ? "已配置" : "未配置")
 
-                if let info = accountStore.keyInfo, effectiveConfigured {
+                if let info = accountStore.keyInfo, accountStore.isConfigured {
                     LabeledContent("Key 状态", value: info.summaryText)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -355,20 +336,16 @@ struct OpenRouterCredentialsView: View {
                     .autocorrectionDisabled()
                     .focused($isTokenFocused)
                     .accessibilityLabel("OpenRouter API Key")
-                    .accessibilityHint(effectiveConfigured ? "留空会使用已保存的 Key" : "输入具有消费限额的 OpenRouter API Key")
+                    .accessibilityHint(accountStore.isConfigured ? "留空会刷新已保存的 Key 额度" : "输入具有消费限额的 OpenRouter API Key")
 
                 Button(freeVerifyButtonTitle) {
                     verifyFreeKey()
                 }
                 .disabled(isVerifyDisabled)
-
-                Button(testButtonTitle, action: prepareConnectionTest)
-                    .disabled(isConnectionTestDisabled)
-                    .accessibilityHint("会合成一句简短中文，可能产生少量 OpenRouter 费用")
             } header: {
-                Text(effectiveConfigured ? "验证或替换" : "配置 API Key")
+                Text(accountStore.isConfigured ? "验证或替换" : "配置 API Key")
             } footer: {
-                Text("推荐使用「保存并验证（免费）」，仅查询 Key 状态与剩余额度，不产生费用；如需试听 TTS 音色再使用下方付费测试。")
+                Text("仅保存至本机 Keychain，并通过 OpenRouter 官方接口免费验证 Key 额度与有效性。")
             }
 
             if accountStore.validationState != .idle {
@@ -377,19 +354,13 @@ struct OpenRouterCredentialsView: View {
                 }
             }
 
-            if settings.connectionTestState != .idle {
-                Section("TTS 音频测试") {
-                    OpenRouterConnectionStatusRow(state: settings.connectionTestState)
-                }
-            }
-
-            if effectiveConfigured {
+            if accountStore.isConfigured {
                 Section {
                     Button("删除 API Key", role: .destructive) {
                         isDeleteConfirmationPresented = true
                     }
                 } footer: {
-                    Text("删除后会切换回免费的 Edge TTS 和系统离线翻译。")
+                    Text("删除后 OpenRouter AI 听译、翻译与付费语音旁白将不可用。")
                 }
             }
         }
@@ -398,48 +369,32 @@ struct OpenRouterCredentialsView: View {
         .task {
             await accountStore.refreshKeyInfoIfConfigured()
         }
-        .alert("将进行一次付费测试", isPresented: $isPaidTestConfirmationPresented) {
-            Button("取消", role: .cancel) {}
-            Button("继续测试", action: runConnectionTest)
-        } message: {
-            Text("将使用 \(settings.connectionTestModel.displayName) 的 \(settings.connectionTestVoice.displayName)音色合成“晚安，做个好梦。”，并可能扣除少量额度。")
-        }
         .confirmationDialog("删除 OpenRouter API Key？", isPresented: $isDeleteConfirmationPresented, titleVisibility: .visible) {
-            Button("删除 API Key", role: .destructive, action: deleteToken)
+            Button("删除 API Key", role: .destructive) {
+                try? accountStore.deleteToken()
+                tokenDraft = ""
+            }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("删除后付费模型将不可用，旁白会回退到 Edge TTS。")
+            Text("删除后 OpenRouter AI 听译、翻译与付费语音旁白将不可用，将回退到系统离线能力与 Edge TTS。")
         }
     }
 
     private var tokenPlaceholder: String {
-        effectiveConfigured ? "输入新 API Key 以替换（可留空）" : "输入 OpenRouter API Key"
+        accountStore.isConfigured ? "输入新 API Key 以替换（可留空）" : "输入 OpenRouter API Key"
     }
 
     private var freeVerifyButtonTitle: String {
         let tokenIsEmpty = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if !tokenIsEmpty || !effectiveConfigured {
+        if !tokenIsEmpty || !accountStore.isConfigured {
             return "保存并验证（免费）"
         }
         return "刷新 Key 额度（免费）"
     }
 
-    private var testButtonTitle: String {
-        let tokenIsEmpty = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if !tokenIsEmpty || !effectiveConfigured {
-            return "试听短旁白并保存（付费）"
-        }
-        return "试听短旁白（付费测试）"
-    }
-
     private var isVerifyDisabled: Bool {
         if case .verifying = accountStore.validationState { return true }
-        return tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !effectiveConfigured
-    }
-
-    private var isConnectionTestDisabled: Bool {
-        if case .testing = settings.connectionTestState { return true }
-        return tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !effectiveConfigured
+        return tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !accountStore.isConfigured
     }
 
     private func verifyFreeKey() {
@@ -448,32 +403,9 @@ struct OpenRouterCredentialsView: View {
         Task {
             await accountStore.verifyAndSave(candidateToken: candidate.isEmpty ? nil : candidate)
             if case .valid = accountStore.validationState {
-                settings.refreshCredentialFromKeychain()
                 tokenDraft = ""
             }
         }
-    }
-
-    private func prepareConnectionTest() {
-        isTokenFocused = false
-        isPaidTestConfirmationPresented = true
-    }
-
-    private func runConnectionTest() {
-        let candidate = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        Task {
-            await settings.testOpenRouterConnection(candidateToken: candidate.isEmpty ? nil : candidate)
-            if case .success = settings.connectionTestState {
-                await accountStore.refreshKeyInfoIfConfigured()
-                tokenDraft = ""
-            }
-        }
-    }
-
-    private func deleteToken() {
-        try? accountStore.deleteToken()
-        settings.deleteOpenRouterToken()
-        tokenDraft = ""
     }
 }
 
@@ -487,7 +419,7 @@ private struct OpenRouterKeyValidationRow: View {
         case .verifying:
             HStack(spacing: 10) {
                 ProgressView()
-                Text("正在免费验证 OpenRouter Key…")
+                Text("正在免费验证 OpenRouter API Key…")
             }
         case .valid(let info):
             Label("验证成功：\(info.summaryText)", systemImage: "checkmark.circle.fill")
@@ -499,29 +431,26 @@ private struct OpenRouterKeyValidationRow: View {
     }
 }
 
-private struct OpenRouterConnectionStatusRow: View {
+private struct VoicePreviewStatusRow: View {
     let state: OpenRouterConnectionTestState
 
     var body: some View {
         switch state {
         case .idle:
-            Text("未开始测试")
-                .foregroundStyle(.secondary)
+            EmptyView()
         case .testing:
             HStack(spacing: 10) {
                 ProgressView()
-                Text("正在测试短中文音频合成…")
+                Text("正在验证当前旁白音色…")
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("正在测试 OpenRouter 连接")
         case .success(let message):
             Label(message, systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
-                .accessibilityLabel("连接成功：\(message)")
+                .font(.caption)
         case .failure(let message):
             Label(message, systemImage: "xmark.circle.fill")
                 .foregroundStyle(.red)
-                .accessibilityLabel("连接失败：\(message)")
+                .font(.caption)
         }
     }
 }

@@ -26,9 +26,10 @@ final class WorkAudioPlayer: ObservableObject {
     @Published private(set) var activeSubtitleSource: SubtitleSourceKind = .original
     @Published private(set) var availableSubtitleSources: [SubtitleSourceKind] = []
     @Published private(set) var narrationState: NarrationState = .off
+    @Published private(set) var isNarrationEnabled: Bool
 
+    let narrationSettings: AINarrationSettings
     private let source: WorkSource
-    private let ttsSettings: TTSMixSettings
     private let subtitleController: SubtitleTrackController
     private let synthesis = TTSCoordinator()
     private let player = AVPlayer()
@@ -57,9 +58,10 @@ final class WorkAudioPlayer: ObservableObject {
     private var activeSeekID: UInt64 = 0
     private var isSeekingPlayer = false
 
-    init(source: WorkSource, ttsSettings: TTSMixSettings, subtitleStorage: AISubtitleStorage = .shared) {
+    init(source: WorkSource, narrationSettings: AINarrationSettings, subtitleStorage: AISubtitleStorage = .shared) {
         self.source = source
-        self.ttsSettings = ttsSettings
+        self.narrationSettings = narrationSettings
+        self.isNarrationEnabled = narrationSettings.isEnabled
         let controller = SubtitleTrackController(source: source, storage: subtitleStorage)
         self.subtitleController = controller
         self.subtitleDisplayMode = controller.displayMode
@@ -67,21 +69,22 @@ final class WorkAudioPlayer: ObservableObject {
         configureAudioSession()
         configureRemoteCommands()
         observeAudioSession()
-        narrationPlayer.volume = Float(ttsSettings.volume)
-        narrationState = ttsSettings.isEnabled ? .enabled : .off
+        narrationPlayer.volume = Float(narrationSettings.volume)
+        narrationState = narrationSettings.isEnabled ? .enabled : .off
         playerStatusCancellable = player.publisher(for: \.timeControlStatus)
             .sink { [weak self] _ in
                 guard let self else { return }
                 Task { @MainActor in self.syncProgress() }
             }
-        ttsSettings.$volume
+        narrationSettings.$volume
             .sink { [weak self] volume in
                 self?.narrationPlayer.volume = Float(volume)
             }
             .store(in: &settingsCancellables)
-        ttsSettings.$isEnabled
+        narrationSettings.$isEnabled
             .sink { [weak self] isEnabled in
                 guard let self else { return }
+                self.isNarrationEnabled = isEnabled
                 if isEnabled {
                     narrationState = .enabled
                     Task { @MainActor [weak self] in
@@ -96,13 +99,13 @@ final class WorkAudioPlayer: ObservableObject {
                 }
             }
             .store(in: &settingsCancellables)
-        ttsSettings.$configuration
+        narrationSettings.$configuration
             .dropFirst()
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in self?.reloadNarrationConfiguration() }
             }
             .store(in: &settingsCancellables)
-        ttsSettings.$credentialRevision
+        narrationSettings.$credentialRevision
             .dropFirst()
             .sink { [weak self] _ in
                 self?.resetOpenRouterSession()
@@ -148,6 +151,18 @@ final class WorkAudioPlayer: ObservableObject {
     var currentTrackMatchingSubtitleURL: URL? {
         guard let currentTrack else { return nil }
         return siblings.matchingSubtitle(for: currentTrack)?.downloadSourceURL
+    }
+
+    var canGenerateSubtitles: Bool {
+        workReference?.localID != nil && currentTrack?.playbackURL != nil
+    }
+
+    func setNarrationEnabled(_ enabled: Bool) {
+        narrationSettings.isEnabled = enabled
+    }
+
+    func toggleNarration() {
+        narrationSettings.isEnabled.toggle()
     }
 
     func selectSubtitleSource(_ kind: SubtitleSourceKind) {
@@ -325,7 +340,7 @@ final class WorkAudioPlayer: ObservableObject {
         stopNarration(clearLast: true)
         cancelPrefetchTasks()
         resetOpenRouterSession()
-        narrationState = ttsSettings.isEnabled ? .enabled : .off
+        narrationState = narrationSettings.isEnabled ? .enabled : .off
         position = max(0, min(resumePosition, track.duration ?? resumePosition))
         duration = track.duration ?? 0
         if url.isFileURL, duration == 0 {
@@ -439,7 +454,7 @@ final class WorkAudioPlayer: ObservableObject {
         let saved = UserDefaults.standard.data(forKey: PlaybackSnapshot.storageKey)
         let settingsSuite = "Wisimi.local-check.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: settingsSuite)!
-        let settings = TTSMixSettings(defaults: defaults)
+        let settings = AINarrationSettings(defaults: defaults)
         let text = "本地旁白自检 \(UUID().uuidString)"
         let cache = TTSCache.url(for: settings.synthesisRequest(text: text))
         defer {
@@ -467,7 +482,7 @@ final class WorkAudioPlayer: ObservableObject {
         assert(entry.title == "无元信息作品" && tracks.count == 2)
 
         settings.isEnabled = true
-        let test = WorkAudioPlayer(source: testSource, ttsSettings: settings)
+        let test = WorkAudioPlayer(source: testSource, narrationSettings: settings)
         test.play(queue: tracks, start: tracks[0], siblings: siblings, work: loaded.work)
         for _ in 0..<100 {
             if test.playbackState == .playing, test.narrationPlayer.currentItem != nil { break }
@@ -486,7 +501,7 @@ final class WorkAudioPlayer: ObservableObject {
         settings.isEnabled = false
         test.seek(to: 3)
 
-        let restored = WorkAudioPlayer(source: testSource, ttsSettings: settings)
+        let restored = WorkAudioPlayer(source: testSource, narrationSettings: settings)
         for _ in 0..<100 {
             if restored.duration > 4, abs(restored.player.currentTime().seconds - 3) < 0.1 { break }
             try await Task.sleep(for: .milliseconds(50))
@@ -510,7 +525,7 @@ final class WorkAudioPlayer: ObservableObject {
         let video = loaded.tracks[0]
         let localURL = DownloadStore.shared.localURL(for: video, workID: saved.id)!
         assert(video.playbackURL == localURL)
-        ttsSettings.isEnabled = false
+        narrationSettings.isEnabled = false
         play(queue: loaded.tracks.playableTracks, start: video, siblings: loaded.tracks, work: loaded.work)
         for _ in 0..<200 {
             if player.currentItem?.status == .readyToPlay && !subtitles.isEmpty { break }
@@ -634,7 +649,7 @@ final class WorkAudioPlayer: ObservableObject {
         if !preservingInterruption { wasPlayingBeforeInterruption = false }
         playbackState = playbackState.receiving(.pause)
         player.pause()
-        narrationState = ttsSettings.isEnabled ? .enabled : .off
+        narrationState = narrationSettings.isEnabled ? .enabled : .off
         stopNarration(clearLast: true)
         cancelPrefetchTasks()
         syncProgress()
@@ -647,7 +662,7 @@ final class WorkAudioPlayer: ObservableObject {
     }
 
     private func syncNarration() {
-        guard ttsSettings.isEnabled, playbackState == .playing, let currentTrack else {
+        guard narrationSettings.isEnabled, playbackState == .playing, let currentTrack else {
             stopNarration(clearLast: false)
             return
         }
@@ -665,33 +680,33 @@ final class WorkAudioPlayer: ObservableObject {
             return
         }
 
-        let synthesisRequest = ttsSettings.synthesisRequest(text: text)
+        let synthesisRequest = narrationSettings.synthesisRequest(text: text)
         let narrationID = "\(currentTrack.id)|\(subtitle.start)|\(TTSCache.fingerprint(for: synthesisRequest))"
         guard lastNarrationID != narrationID else { return }
         lastNarrationID = narrationID
         stopNarration(clearLast: false)
         let cutoff = narrationCutoff(forSubtitleAt: currentSubtitleIndex)
-        narrationState = synthesis.cachedAudio(for: synthesisRequest, hasCredential: ttsSettings.isOpenRouterConfigured) != nil ? .enabled : .preparing
+        narrationState = synthesis.cachedAudio(for: synthesisRequest, hasCredential: narrationSettings.isOpenRouterConfigured) != nil ? .enabled : .preparing
         narrationTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let audio = try await synthesizeWithFallback(synthesisRequest)
                 guard !Task.isCancelled else { return }
-                guard ttsSettings.isEnabled,
+                guard narrationSettings.isEnabled,
                       playbackState == .playing,
                       currentNarrationID() == narrationID else { return }
                 narrationState = audio.isFallback ? .fallback : .enabled
-                if let notice = audio.notice { ttsSettings.runtimeNotice = notice }
+                if let notice = audio.notice { narrationSettings.runtimeNotice = notice }
                 let item = AVPlayerItem(url: audio.url)
                 narrationPlayer.replaceCurrentItem(with: item)
-                narrationPlayer.volume = Float(ttsSettings.volume)
+                narrationPlayer.volume = Float(narrationSettings.volume)
                 narrationPlayer.play()
                 scheduleNarrationCutoff(at: cutoff, narrationID: narrationID)
             } catch {
                 guard !Task.isCancelled else { return }
                 guard currentNarrationID() == narrationID else { return }
                 narrationState = .failed(error.localizedDescription)
-                ttsSettings.runtimeNotice = "旁白生成失败：\(error.localizedDescription)"
+                narrationSettings.runtimeNotice = "旁白生成失败：\(error.localizedDescription)"
             }
         }
     }
@@ -709,7 +724,7 @@ final class WorkAudioPlayer: ObservableObject {
     }
 
     private func prefetchUpcomingNarration() {
-        guard ttsSettings.isEnabled, playbackState == .playing, let currentSubtitleIndex else { return }
+        guard narrationSettings.isEnabled, playbackState == .playing, let currentSubtitleIndex else { return }
         let indices = Self.prefetchIndices(after: currentSubtitleIndex, subtitleCount: subtitles.count)
         for index in indices {
             prefetchNarration(at: index)
@@ -722,8 +737,8 @@ final class WorkAudioPlayer: ObservableObject {
         let text = subtitle.narrationText
         guard !text.isEmpty else { return }
 
-        let synthesisRequest = ttsSettings.synthesisRequest(text: text)
-        if synthesis.cachedAudio(for: synthesisRequest, hasCredential: ttsSettings.isOpenRouterConfigured) != nil {
+        let synthesisRequest = narrationSettings.synthesisRequest(text: text)
+        if synthesis.cachedAudio(for: synthesisRequest, hasCredential: narrationSettings.isOpenRouterConfigured) != nil {
             return
         }
         guard prefetchTasks[subtitle.id] == nil else { return }
@@ -782,7 +797,7 @@ final class WorkAudioPlayer: ObservableObject {
         let subtitle = subtitles[currentSubtitleIndex]
         let text = subtitle.narrationText
         guard !text.isEmpty else { return nil }
-        let request = ttsSettings.synthesisRequest(text: text)
+        let request = narrationSettings.synthesisRequest(text: text)
         return "\(currentTrack.id)|\(subtitle.start)|\(TTSCache.fingerprint(for: request))"
     }
 
@@ -790,7 +805,7 @@ final class WorkAudioPlayer: ObservableObject {
         stopNarration(clearLast: true)
         cancelPrefetchTasks()
         synthesis.reset()
-        narrationState = ttsSettings.isEnabled ? .enabled : .off
+        narrationState = narrationSettings.isEnabled ? .enabled : .off
         syncNarration()
         prefetchUpcomingNarration()
     }
@@ -800,12 +815,12 @@ final class WorkAudioPlayer: ObservableObject {
     }
 
     func retryNarration() {
-        ttsSettings.runtimeNotice = nil
+        narrationSettings.runtimeNotice = nil
         reloadNarrationConfiguration()
     }
 
     private func synthesizeWithFallback(_ request: TTSSynthesisRequest) async throws -> TTSCoordinator.Audio {
-        let credential = request.model == .edge ? nil : try ttsSettings.openRouterToken()
+        let credential = request.model == .edge ? nil : try narrationSettings.openRouterToken()
         return try await synthesis.audio(for: request, credential: credential)
     }
 
@@ -1041,13 +1056,13 @@ final class WorkAudioPlayer: ObservableObject {
         narrationState = .failed("旧曲失败")
         loadCurrent(siblings: queue, autoPlay: false)
         assert(narrationState == .off, "New track must discard old narration state")
-        ttsSettings.isEnabled = true
+        narrationSettings.isEnabled = true
         narrationState = .failed("旧句失败")
         playbackState = .playing
         currentSubtitleIndex = nil
         syncNarration()
         assert(narrationState == .enabled, "Before the first subtitle, stale failure must be cleared")
-        ttsSettings.isEnabled = false
+        narrationSettings.isEnabled = false
         pauseCurrent()
         print("Narration integration checks passed: cutoff cancellation and stale-state reset")
     }
@@ -1065,7 +1080,7 @@ final class WorkAudioPlayer: ObservableObject {
         queue = try JSONDecoder().decode([TrackNode].self, from: Data(json.utf8))
         workTitle = "播放器验证"
         circleName = "Wisimi"
-        ttsSettings.isEnabled = false
+        narrationSettings.isEnabled = false
         loadCurrent(siblings: queue, autoPlay: false)
     }
 

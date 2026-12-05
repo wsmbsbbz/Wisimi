@@ -44,9 +44,9 @@ nonisolated enum AISubtitleError: LocalizedError, Equatable {
         case .translationLanguagePackMissing(let name):
             "系统离线「\(name) → 中文」语言包尚未下载，请在系统「设置 > App > 翻译」中下载，或改用 OpenRouter AI 润色。"
         case .openRouterTokenMissing:
-            "尚未配置 OpenRouter Token，请先配置 Token 或改用系统离线翻译。"
+            "尚未配置 OpenRouter API Key，请先在「AI 设置」中配置或改用系统离线翻译。"
         case .openRouterInvalidCredential:
-            "OpenRouter Token 无效，请在混音设置中重新配置。"
+            "OpenRouter API Key 无效，请在「AI 设置」中重新配置。"
         case .openRouterInsufficientCredit:
             "OpenRouter 账户额度不足，请充值或改用系统离线翻译。"
         case .openRouterRateLimited:

@@ -46,6 +46,7 @@ nonisolated enum OpenRouterAccountValidationState: Equatable, Sendable {
 @Observable
 final class OpenRouterAccountStore {
     static let shared = OpenRouterAccountStore()
+    static let credentialDidChangeNotification = Notification.Name("OpenRouterAccountStore.credentialDidChange")
 
     private static let keyEndpoint = URL(string: "https://openrouter.ai/api/v1/key")!
 
@@ -80,7 +81,7 @@ final class OpenRouterAccountStore {
         } else {
             do {
                 guard let stored = try tokenStore.load(), !stored.isEmpty else {
-                    validationState = .invalid("请先输入 OpenRouter Token")
+                    validationState = .invalid("请先输入 OpenRouter API Key")
                     return
                 }
                 resolvedToken = stored
@@ -100,6 +101,7 @@ final class OpenRouterAccountStore {
             keyInfo = info
             validationState = .valid(info)
             credentialRevision += 1
+            NotificationCenter.default.post(name: Self.credentialDidChangeNotification, object: self)
         } catch let error as OpenRouterAccountError {
             validationState = .invalid(error.localizedDescription)
         } catch {
@@ -123,6 +125,7 @@ final class OpenRouterAccountStore {
         keyInfo = nil
         validationState = .idle
         credentialRevision += 1
+        NotificationCenter.default.post(name: Self.credentialDidChangeNotification, object: self)
     }
 
     func syncFromKeychain() {
@@ -132,6 +135,7 @@ final class OpenRouterAccountStore {
             validationState = .idle
         }
         credentialRevision += 1
+        NotificationCenter.default.post(name: Self.credentialDidChangeNotification, object: self)
     }
 
     private func fetchKeyInfo(credential: String) async throws -> OpenRouterKeyInfo {
@@ -184,7 +188,7 @@ nonisolated private enum OpenRouterAccountError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidToken: "Token 无效或已失效"
+        case .invalidToken: "API Key 无效或已失效"
         case .timeout: "验证超时，请检查网络连接后重试"
         case .network: "网络请求失败，无法连接 OpenRouter"
         case .invalidResponse: "OpenRouter 返回数据异常"

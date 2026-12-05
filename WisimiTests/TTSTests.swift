@@ -267,7 +267,7 @@ struct TTSTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
 
-        let settings = TTSMixSettings(defaults: defaults)
+        let settings = AINarrationSettings(defaults: defaults)
         #expect(settings.isEnabled == false)
         #expect(settings.volume == 0.5)
         #expect(settings.maxSpeechRate == 1.25)
@@ -293,7 +293,7 @@ struct TTSTests {
         settings.volume = -1
         #expect(settings.volume == 0)
         settings.isEnabled = true
-        let restored = TTSMixSettings(defaults: defaults)
+        let restored = AINarrationSettings(defaults: defaults)
         #expect(restored.configuration == settings.configuration && restored.isEnabled && restored.volume == 0)
 
         let keychain = InMemoryKeychain()
@@ -304,27 +304,35 @@ struct TTSTests {
         defer { try? tokenStore.delete() }
         let http = URLSessionConfiguration.ephemeral
         http.protocolClasses = [HTTPStub.self]
-        let connection = TTSMixSettings(
+        let session = URLSession(configuration: http)
+        let accountStore = OpenRouterAccountStore(tokenStore: tokenStore, session: session)
+        let connection = AINarrationSettings(
             defaults: defaults,
-            tokenStore: tokenStore,
-            openRouterClient: OpenRouterTTSClient(session: URLSession(configuration: http))
+            accountStore: accountStore,
+            openRouterClient: OpenRouterTTSClient(session: session)
         )
-        await connection.testOpenRouterConnection()
-        if case .failure = connection.connectionTestState {} else { Issue.record("Missing credentials must fail") }
+        await connection.testVoicePreview()
+        if case .failure = connection.voicePreviewState {} else { Issue.record("Missing credentials must fail") }
+
         connection.model = .edge
         HTTPStub.respond = { _ in (200, "") }
-        HTTPStub.payload = try Data(contentsOf: TestFixtures.silenceMP3URL)
-        await connection.testOpenRouterConnection(candidateToken: " test ")
+        HTTPStub.payload = Data(#"{"data":{"label":"test","limit":10,"limit_remaining":10,"usage":0,"is_free_tier":false}}"#.utf8)
+        await accountStore.verifyAndSave(candidateToken: " test ")
         #expect(connection.isOpenRouterConfigured && connection.model == .minimaxTurbo)
         #expect(try tokenStore.load() == "test")
-        await connection.testOpenRouterConnection()
-        if case .success = connection.connectionTestState {} else { Issue.record("Valid audio must pass connection test") }
+
+        HTTPStub.respond = { _ in (200, "") }
+        HTTPStub.payload = try Data(contentsOf: TestFixtures.silenceMP3URL)
+        await connection.testVoicePreview()
+        if case .success = connection.voicePreviewState {} else { Issue.record("Valid audio must pass voice preview") }
+
         HTTPStub.payload = nil
         HTTPStub.respond = { _ in (401, "") }
-        await connection.testOpenRouterConnection(candidateToken: "invalid")
-        if case .failure = connection.connectionTestState {} else { Issue.record("Invalid credentials must fail") }
-        connection.deleteOpenRouterToken()
-        #expect(!connection.isOpenRouterConfigured && connection.model == .edge && connection.connectionTestState == .idle)
+        await connection.testVoicePreview()
+        if case .failure = connection.voicePreviewState {} else { Issue.record("Invalid credentials must fail voice preview") }
+
+        try accountStore.deleteToken()
+        #expect(!connection.isOpenRouterConfigured && connection.model == .edge && connection.voicePreviewState == .idle)
         withExtendedLifetime(subscription) {}
     }
 
@@ -411,12 +419,13 @@ struct TTSTests {
         #expect(storedAccessibility == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
         #expect(storedValue == Data("existing-token".utf8))
 
-        let blockedSettings = TTSMixSettings(tokenStore: OpenRouterTokenStore(operations: KeychainOperations(
+        let blockedStore = OpenRouterAccountStore(tokenStore: OpenRouterTokenStore(operations: KeychainOperations(
             read: { _ in (errSecInteractionNotAllowed, nil) },
             update: { _, _ in errSecInteractionNotAllowed },
             add: { _ in errSecInteractionNotAllowed },
             delete: { _ in errSecInteractionNotAllowed }
         )))
+        let blockedSettings = AINarrationSettings(accountStore: blockedStore)
         do { _ = try blockedSettings.openRouterToken(); Issue.record("Locked Keychain must not be treated as missing token") }
         catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
         do { try token.save("  "); Issue.record("Empty token must fail") }

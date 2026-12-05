@@ -68,7 +68,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         encodeChunk: ChunkEncoder? = nil
     ) {
         self.session = session
-        self.tokenProvider = tokenProvider ?? { try await MainActor.run { try OpenRouterTokenStore().load() } }
+        self.tokenProvider = tokenProvider ?? { try await MainActor.run { try OpenRouterAccountStore.shared.token() } }
         self.scanWindows = scanWindows ?? { url in
             try await AcousticChunker.scanAudioWindows(from: url)
         }

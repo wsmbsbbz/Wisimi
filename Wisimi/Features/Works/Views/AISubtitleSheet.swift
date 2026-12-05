@@ -71,9 +71,9 @@ struct AISubtitleSheet: View {
     var store: AISubtitleStore = .shared
     var accountStore: OpenRouterAccountStore = .shared
     var preferences: AISubtitlePreferences = .shared
+    var onSubmitted: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var credentialPreviewSettings = TTSMixSettings()
     @State private var selectedTrackIDs: Set<String>
     @State private var sourceLanguage: AISubtitleLanguage
     @State private var translateToChinese: Bool
@@ -95,7 +95,8 @@ struct AISubtitleSheet: View {
         context: AISubtitleSheetContext,
         store: AISubtitleStore? = nil,
         accountStore: OpenRouterAccountStore? = nil,
-        preferences: AISubtitlePreferences? = nil
+        preferences: AISubtitlePreferences? = nil,
+        onSubmitted: (() -> Void)? = nil
     ) {
         let resolvedStore = store ?? .shared
         let resolvedAccountStore = accountStore ?? .shared
@@ -104,6 +105,7 @@ struct AISubtitleSheet: View {
         self.store = resolvedStore
         self.accountStore = resolvedAccountStore
         self.preferences = resolvedPreferences
+        self.onSubmitted = onSubmitted
         _selectedTrackIDs = State(initialValue: context.preselectedTrackIDs)
         _sourceLanguage = State(initialValue: resolvedPreferences.defaultSourceLanguage)
         _translateToChinese = State(initialValue: context.forcedMode == .translateExistingSubtitle ? true : resolvedPreferences.defaultTranslateToChinese)
@@ -279,7 +281,7 @@ struct AISubtitleSheet: View {
                 if usesAnyOpenRouter {
                     Section {
                         NavigationLink {
-                            OpenRouterCredentialsView(settings: credentialPreviewSettings)
+                            OpenRouterCredentialsView(accountStore: accountStore)
                         } label: {
                             HStack {
                                 Label("OpenRouter 凭据",
@@ -430,6 +432,7 @@ struct AISubtitleSheet: View {
             translationEngine: translationEngine,
             translationOptions: translationOptions
         )
+        onSubmitted?()
         dismiss()
     }
 }

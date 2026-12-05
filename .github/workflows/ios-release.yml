@@ -76,7 +76,7 @@ jobs:
               "PlaylistMembershipState.swift",
               "WorkDetailPageState.swift",
               "KeychainItem.swift",
-              "TTSMixSettings.swift",
+              "AINarrationSettings.swift",
               "OpenRouterTokenStore.swift",
           }
           report = json.load(sys.stdin)

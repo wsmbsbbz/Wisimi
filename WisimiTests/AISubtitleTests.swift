@@ -400,7 +400,7 @@ struct AISubtitleTests {
         )
 
         let source = WorkSource(client: makeStubClient(), library: LocalWorkLibrary(directory: libraryDir, requiresSecurityScope: false))
-        let player = WorkAudioPlayer(source: source, ttsSettings: TTSMixSettings(), subtitleStorage: storage)
+        let player = WorkAudioPlayer(source: source, narrationSettings: AINarrationSettings(), subtitleStorage: storage)
         player.play(queue: siblings.playableTracks, start: siblings[0], siblings: siblings, work: work)
 
         try await waitUntil { !player.subtitles.isEmpty }

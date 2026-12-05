@@ -188,7 +188,7 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, @unche
     ) {
         self.session = session
         self.defaultOptions = AITranslationOptions(modelID: model)
-        self.tokenProvider = tokenProvider ?? { try await MainActor.run { try OpenRouterTokenStore().load() } }
+        self.tokenProvider = tokenProvider ?? { try await MainActor.run { try OpenRouterAccountStore.shared.token() } }
     }
 
     func translate(

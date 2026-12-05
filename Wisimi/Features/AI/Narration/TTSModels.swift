@@ -318,8 +318,8 @@ enum TTSSynthesisError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .missingCredential: "尚未配置 OpenRouter Token，本次已使用 Edge TTS"
-        case .invalidCredential: "OpenRouter Token 无效，请替换后重试"
+        case .missingCredential: "尚未配置 OpenRouter API Key，本次已使用 Edge TTS"
+        case .invalidCredential: "OpenRouter API Key 无效，请替换后重试"
         case .insufficientCredit: "OpenRouter 余额不足，本次已使用 Edge TTS"
         case .rateLimited: "OpenRouter 请求过于频繁，本次已使用 Edge TTS"
         case .upstream: "OpenRouter 上游模型暂时不可用，本次已使用 Edge TTS"

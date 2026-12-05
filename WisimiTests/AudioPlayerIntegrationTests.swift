@@ -9,7 +9,7 @@ import Testing
 struct AudioPlayerIntegrationTests {
     private static func makePlayer() -> WorkAudioPlayer {
         let source = WorkSource(client: makeStubClient(), library: .shared)
-        return WorkAudioPlayer(source: source, ttsSettings: TTSMixSettings())
+        return WorkAudioPlayer(source: source, narrationSettings: AINarrationSettings())
     }
 
     @Test func subtitleParsingAndPrefetchIndices() throws {
@@ -64,5 +64,26 @@ struct AudioPlayerIntegrationTests {
     @Test func downloadedMediaPlayback() async throws {
         let player = Self.makePlayer()
         try await player.runDownloadedMediaCheck()
+    }
+
+    @Test func narrationToggleUpdatesState() {
+        let suite = "NarrationToggle-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AINarrationSettings(defaults: defaults)
+        let source = WorkSource(client: makeStubClient(), library: .shared)
+        let player = WorkAudioPlayer(source: source, narrationSettings: settings)
+
+        #expect(!player.isNarrationEnabled)
+        #expect(!player.canGenerateSubtitles)
+
+        player.toggleNarration()
+        #expect(player.isNarrationEnabled && settings.isEnabled)
+        #expect(player.narrationState == .enabled)
+
+        player.setNarrationEnabled(false)
+        #expect(!player.isNarrationEnabled && !settings.isEnabled)
+        #expect(player.narrationState == .off)
     }
 }

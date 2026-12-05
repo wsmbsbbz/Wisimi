@@ -5,6 +5,11 @@ struct PlayerView: View {
     let openWorkDetail: () -> Void
     @State private var isShowingSubtitles = false
     @State private var isShowingVideoFullscreen = false
+    @State private var isAISettingsPresented = false
+    @State private var isMissingSubtitleAlertPresented = false
+    @State private var subtitleSheetContext: AISubtitleSheetContext?
+    @State private var enableNarrationOnSubtitleSubmit = false
+    @State private var aiSubtitles = AISubtitleStore.shared
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -15,7 +20,15 @@ struct PlayerView: View {
                         isShowingVideoFullscreen = true
                     }
                 } else {
-                    PlayerMainContent(player: player, isShowingSubtitles: $isShowingSubtitles)
+                    PlayerMainContent(
+                        player: player,
+                        isShowingSubtitles: $isShowingSubtitles,
+                        openWorkDetail: openWorkDetail,
+                        openAISettings: { isAISettingsPresented = true },
+                        openSubtitleSheet: { mode in
+                            openSubtitleSheet(forcedMode: mode, enableNarrationAfterSubmit: false)
+                        }
+                    )
                 }
             }
                 .frame(maxWidth: .infinity)
@@ -24,7 +37,14 @@ struct PlayerView: View {
                 .padding(.top, 16)
                 .padding(.bottom, 12)
 
-            PlayerTransport(player: player)
+            PlayerTransport(
+                player: player,
+                onNarrationTap: handleNarrationButtonTap,
+                openAISettings: { isAISettingsPresented = true },
+                openSubtitleSheet: player.canGenerateSubtitles ? {
+                    openSubtitleSheet(forcedMode: .transcribeAudio, enableNarrationAfterSubmit: false)
+                } : nil
+            )
                 .padding(.horizontal, 16)
                 .padding(.bottom, 12)
         }
@@ -32,10 +52,59 @@ struct PlayerView: View {
             if phase == .active { player.stopIfSleepTimerExpired() }
         }
         .fullScreenCover(isPresented: $isShowingVideoFullscreen) {
-            VideoFullscreenView(player: player)
+            VideoFullscreenView(
+                player: player,
+                onNarrationTap: {
+                    if !player.subtitles.isEmpty || player.isNarrationEnabled {
+                        player.toggleNarration()
+                    } else {
+                        isShowingVideoFullscreen = false
+                        handleNarrationButtonTap()
+                    }
+                },
+                openAISettings: {
+                    isShowingVideoFullscreen = false
+                    isAISettingsPresented = true
+                },
+                openSubtitleSheet: player.canGenerateSubtitles ? {
+                    isShowingVideoFullscreen = false
+                    openSubtitleSheet(forcedMode: .transcribeAudio, enableNarrationAfterSubmit: false)
+                } : nil
+            )
         }
         .onChange(of: player.currentTrack?.isVideo) {
             if player.currentTrack?.isVideo != true { isShowingVideoFullscreen = false }
+        }
+        .sheet(item: $subtitleSheetContext) { context in
+            AISubtitleSheet(context: context, store: aiSubtitles) {
+                if enableNarrationOnSubtitleSubmit {
+                    player.setNarrationEnabled(true)
+                    isShowingSubtitles = true
+                }
+                enableNarrationOnSubtitleSubmit = false
+            }
+            .presentationDetents([.large])
+        }
+        .sheet(isPresented: $isAISettingsPresented) {
+            AISettingsSheet(narrationSettings: player.narrationSettings)
+                .presentationDetents([.large])
+        }
+        .alert("当前音轨暂无字幕", isPresented: $isMissingSubtitleAlertPresented) {
+            if player.canGenerateSubtitles {
+                Button("生成 AI 字幕并开启旁白") {
+                    openSubtitleSheet(forcedMode: .transcribeAudio, enableNarrationAfterSubmit: true)
+                }
+                Button("取消", role: .cancel) {}
+            } else {
+                Button("前往作品详情", action: openWorkDetail)
+                Button("好", role: .cancel) {}
+            }
+        } message: {
+            if player.canGenerateSubtitles {
+                Text("AI 语音旁白需要字幕内容。是否为当前音轨生成 AI 字幕？")
+            } else {
+                Text("在线音轨未提供内置字幕，下载至「本地」后即可生成 AI 字幕并开启语音旁白。")
+            }
         }
         .navigationTitle("播放器")
         .navigationBarTitleDisplayMode(.inline)
@@ -64,10 +133,53 @@ struct PlayerView: View {
             }
         }
     }
+
+    private func handleNarrationButtonTap() {
+        if player.isNarrationEnabled {
+            player.setNarrationEnabled(false)
+            return
+        }
+        if !player.subtitles.isEmpty {
+            player.setNarrationEnabled(true)
+            return
+        }
+        if let localWorkID = player.workReference?.localID,
+           let track = player.currentTrack,
+           aiSubtitles.activeJob(localWorkID: localWorkID, track: track) != nil {
+            withAnimation(.easeOut(duration: 0.2)) {
+                isShowingSubtitles = true
+            }
+            return
+        }
+        isMissingSubtitleAlertPresented = true
+    }
+
+    private func openSubtitleSheet(forcedMode: AISubtitleTaskMode, enableNarrationAfterSubmit: Bool) {
+        guard let localWorkID = player.workReference?.localID,
+              let track = player.currentTrack,
+              track.playbackURL != nil else { return }
+        enableNarrationOnSubtitleSubmit = enableNarrationAfterSubmit
+        let candidate = AISubtitleCandidate(
+            track: track,
+            existingSubtitleURL: player.currentTrackMatchingSubtitleURL,
+            aiRecord: aiSubtitles.record(localWorkID: localWorkID, track: track)
+        )
+        subtitleSheetContext = AISubtitleSheetContext(
+            localWorkID: localWorkID,
+            workTitle: player.workTitle,
+            candidates: [candidate],
+            preselectedTrackIDs: [track.id],
+            isBatchMode: false,
+            forcedMode: forcedMode
+        )
+    }
 }
 
 private struct PlayerTransport: View {
     @ObservedObject var player: WorkAudioPlayer
+    let onNarrationTap: () -> Void
+    let openAISettings: () -> Void
+    let openSubtitleSheet: (() -> Void)?
 
     var body: some View {
         VStack(spacing: 14) {
@@ -97,7 +209,12 @@ private struct PlayerTransport: View {
                 .accessibilityElement(children: .combine)
             }
             PlayerProgress(player: player)
-            PlayerControls(player: player)
+            PlayerControls(
+                player: player,
+                onNarrationTap: onNarrationTap,
+                openAISettings: openAISettings,
+                openSubtitleSheet: openSubtitleSheet
+            )
         }
     }
 }
@@ -146,6 +263,9 @@ private struct PlayerVideoContent: View {
 
 private struct VideoFullscreenView: View {
     @ObservedObject var player: WorkAudioPlayer
+    let onNarrationTap: () -> Void
+    let openAISettings: () -> Void
+    let openSubtitleSheet: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var isShowingControls = true
@@ -182,7 +302,12 @@ private struct VideoFullscreenView: View {
                 VStack(spacing: 12) {
                     VideoSubtitleOverlay(player: player)
                     if isShowingControls {
-                        PlayerTransport(player: player)
+                        PlayerTransport(
+                            player: player,
+                            onNarrationTap: onNarrationTap,
+                            openAISettings: openAISettings,
+                            openSubtitleSheet: openSubtitleSheet
+                        )
                     }
                 }
                 .padding(.horizontal, 16)
@@ -218,15 +343,24 @@ private struct VideoSubtitleOverlay: View {
 private struct PlayerMainContent: View {
     @ObservedObject var player: WorkAudioPlayer
     @Binding var isShowingSubtitles: Bool
+    let openWorkDetail: () -> Void
+    let openAISettings: () -> Void
+    let openSubtitleSheet: (AISubtitleTaskMode) -> Void
 
     var body: some View {
         Group {
             if isShowingSubtitles {
-                SubtitleListView(player: player) {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        isShowingSubtitles = false
-                    }
-                }
+                SubtitleListView(
+                    player: player,
+                    hideSubtitles: {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            isShowingSubtitles = false
+                        }
+                    },
+                    openWorkDetail: openWorkDetail,
+                    openAISettings: openAISettings,
+                    openSubtitleSheet: openSubtitleSheet
+                )
             } else {
                 PlayerCoverContent(player: player, isShowingSubtitles: $isShowingSubtitles)
             }
@@ -326,11 +460,44 @@ private struct PlayerProgress: View {
 
 private struct PlayerControls: View {
     @ObservedObject var player: WorkAudioPlayer
+    let onNarrationTap: () -> Void
+    let openAISettings: () -> Void
+    let openSubtitleSheet: (() -> Void)?
 
     var body: some View {
         HStack(spacing: 0) {
-            Color.clear
-                .frame(width: 56, height: 44)
+            if player.currentTrack != nil {
+                Button(action: onNarrationTap) {
+                    VStack(spacing: 2) {
+                        Image(systemName: narrationIconName)
+                            .font(.callout.weight(.semibold))
+                        Text("旁白")
+                            .font(.caption2.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(narrationTint)
+                    .frame(width: 56, height: 44)
+                    .contentShape(.rect)
+                }
+                .accessibilityLabel("AI 语音旁白")
+                .accessibilityValue(narrationAccessibilityValue)
+                .accessibilityIdentifier("player-narration-toggle")
+                .sensoryFeedback(.selection, trigger: player.isNarrationEnabled)
+                .contextMenu {
+                    if !player.subtitles.isEmpty || player.isNarrationEnabled {
+                        Button(player.isNarrationEnabled ? "关闭 AI 语音旁白" : "开启 AI 语音旁白",
+                               systemImage: "waveform",
+                               action: onNarrationTap)
+                    }
+                    if let openSubtitleSheet {
+                        Button("生成 / 管理 AI 字幕", systemImage: "captions.bubble", action: openSubtitleSheet)
+                    }
+                    Button("AI 设置", systemImage: "sparkles", action: openAISettings)
+                }
+            } else {
+                Color.clear
+                    .frame(width: 56, height: 44)
+            }
 
             Spacer(minLength: 4)
 
@@ -382,13 +549,47 @@ private struct PlayerControls: View {
         }
         .buttonStyle(PressFeedbackButtonStyle())
     }
+
+    private var narrationIconName: String {
+        switch player.narrationState {
+        case .failed: "waveform.badge.exclamationmark"
+        case .off, .enabled, .preparing, .fallback: "waveform"
+        }
+    }
+
+    private var narrationTint: Color {
+        if player.subtitles.isEmpty && !player.isNarrationEnabled {
+            return .secondary
+        }
+        switch player.narrationState {
+        case .off: return .primary
+        case .enabled, .preparing: return .accentColor
+        case .fallback: return .orange
+        case .failed: return .red
+        }
+    }
+
+    private var narrationAccessibilityValue: String {
+        if player.subtitles.isEmpty {
+            return player.isNarrationEnabled ? "已开启，等待字幕" : "无字幕"
+        }
+        switch player.narrationState {
+        case .off: return "已关闭"
+        case .enabled: return "已开启"
+        case .preparing: return "正在准备"
+        case .fallback: return "已回退免费旁白"
+        case .failed: return "暂不可用"
+        }
+    }
 }
 
 private struct SubtitleListView: View {
     @ObservedObject var player: WorkAudioPlayer
     let hideSubtitles: () -> Void
+    let openWorkDetail: () -> Void
+    let openAISettings: () -> Void
+    let openSubtitleSheet: (AISubtitleTaskMode) -> Void
     @State private var aiSubtitles = AISubtitleStore.shared
-    @State private var subtitleSheetContext: AISubtitleSheetContext?
     @State private var scrollPhase: ScrollPhase = .idle
     @State private var lastScrollEndedAt = Date.distantPast
     @State private var subtitleAutoScrollResumeAt = Date.distantPast
@@ -463,15 +664,15 @@ private struct SubtitleListView: View {
             .clipShape(.rect(cornerRadius: 20))
             .safeAreaInset(edge: .top, spacing: 0) {
                 SubtitleToolbarView(player: player) {
-                    openSubtitleSheet(forcedMode: .translateExistingSubtitle)
+                    openSubtitleSheet(.translateExistingSubtitle)
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                MixStatusView(state: player.narrationState, retry: player.retryNarration)
-            }
-            .sheet(item: $subtitleSheetContext) { context in
-                AISubtitleSheet(context: context, store: aiSubtitles)
-                    .presentationDetents([.large])
+                NarrationStatusBar(
+                    state: player.narrationState,
+                    retry: player.retryNarration,
+                    openSettings: openAISettings
+                )
             }
             .task {
                 await Task.yield()
@@ -526,11 +727,12 @@ private struct SubtitleListView: View {
                             .frame(minHeight: 44)
                     }
                 } else {
-                    Text("暂无字幕")
+                    Text(player.isNarrationEnabled ? "暂无字幕，生成后将自动开启 AI 语音旁白" : "暂无字幕")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                     Button("AI 生成字幕", systemImage: "captions.bubble") {
-                        openSubtitleSheet(forcedMode: .transcribeAudio)
+                        openSubtitleSheet(.transcribeAudio)
                     }
                     .buttonStyle(.borderedProminent)
                     .frame(minHeight: 44)
@@ -540,29 +742,19 @@ private struct SubtitleListView: View {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("subtitle-list")) } action: { emptyActionFrame = $0 }
             .onDisappear { emptyActionFrame = .null }
         } else {
-            Text("暂无字幕")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            VStack(spacing: 12) {
+                Text(player.isNarrationEnabled ? "暂无字幕，下载至本地后可生成 AI 字幕与旁白" : "暂无字幕")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button("前往作品详情", systemImage: "arrow.down.circle", action: openWorkDetail)
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+            }
+            .padding(20)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("subtitle-list")) } action: { emptyActionFrame = $0 }
+            .onDisappear { emptyActionFrame = .null }
         }
-    }
-
-    private func openSubtitleSheet(forcedMode: AISubtitleTaskMode) {
-        guard let localWorkID = player.workReference?.localID,
-              let track = player.currentTrack,
-              track.playbackURL != nil else { return }
-        let candidate = AISubtitleCandidate(
-            track: track,
-            existingSubtitleURL: player.currentTrackMatchingSubtitleURL,
-            aiRecord: aiSubtitles.record(localWorkID: localWorkID, track: track)
-        )
-        subtitleSheetContext = AISubtitleSheetContext(
-            localWorkID: localWorkID,
-            workTitle: player.workTitle,
-            candidates: [candidate],
-            preselectedTrackIDs: [track.id],
-            isBatchMode: false,
-            forcedMode: forcedMode
-        )
     }
 
     private var canAutoScrollToCurrentSubtitle: Bool {
@@ -700,20 +892,28 @@ private struct SubtitleRow: View {
     }
 }
 
-private struct MixStatusView: View {
+private struct NarrationStatusBar: View {
     let state: NarrationState
     let retry: () -> Void
+    let openSettings: () -> Void
 
     var body: some View {
         if state != .off {
             HStack(spacing: 8) {
                 switch state {
-                case .off: EmptyView()
-                case .enabled: Text("混音已开启")
-                case .preparing: Text("正在准备旁白…")
-                case .fallback: Text("已改用免费旁白")
+                case .off:
+                    EmptyView()
+                case .enabled:
+                    Label("AI 语音旁白已开启", systemImage: "waveform")
+                case .preparing:
+                    ProgressView().controlSize(.small)
+                    Text("正在准备旁白…")
+                case .fallback:
+                    Label("已回退免费 Edge 旁白", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
                 case .failed(let message):
                     Text("旁白暂不可用")
+                        .foregroundStyle(.red)
                         .accessibilityLabel("旁白暂不可用：\(message)")
                     Button(action: retry) {
                         Text("重试")
@@ -722,12 +922,21 @@ private struct MixStatusView: View {
                     }
                     .buttonStyle(.borderless)
                 }
+
+                Spacer(minLength: 4)
+
+                Button("设置", action: openSettings)
+                    .buttonStyle(.borderless)
             }
             .font(.caption)
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity)
+            .background(.ultraThinMaterial)
+            .overlay(alignment: .top) {
+                Divider()
+            }
             .accessibilityIdentifier("narration-status")
         }
     }

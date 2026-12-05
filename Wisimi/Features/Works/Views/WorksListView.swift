@@ -5,7 +5,7 @@ struct WorksListView: View {
     private let source: WorkSource
     @StateObject private var player: WorkAudioPlayer
     @StateObject private var auth: AuthSession
-    @StateObject private var ttsSettings: TTSMixSettings
+    @StateObject private var narrationSettings: AINarrationSettings
     @State private var path: [WorksRoute] = []
     @State private var browser: WorksBrowserState
     @State private var showsLocalLibrary = false
@@ -22,7 +22,7 @@ struct WorksListView: View {
     private var catalog: PlaylistCatalog { browser.catalog }
     @State private var isFilterPresented = false
     @State private var isLoginPresented = false
-    @State private var isNarrationSettingsPresented = false
+    @State private var isAISettingsPresented = false
     @State private var pendingMode: WorksMode?
     @State private var onlineScrollPosition = ScrollPosition()
     @FocusState private var isSearchFocused: Bool
@@ -37,13 +37,13 @@ struct WorksListView: View {
         #else
         let client = ASMRClient()
         #endif
-        let ttsSettings = TTSMixSettings()
+        let narrationSettings = AINarrationSettings()
         self.client = client
         let source = WorkSource(client: client, library: .shared)
         self.source = source
         _browser = State(initialValue: WorksBrowserState(client: client, catalog: PlaylistCatalog(client: client)))
-        _ttsSettings = StateObject(wrappedValue: ttsSettings)
-        let player = WorkAudioPlayer(source: source, ttsSettings: ttsSettings)
+        _narrationSettings = StateObject(wrappedValue: narrationSettings)
+        let player = WorkAudioPlayer(source: source, narrationSettings: narrationSettings)
         AISubtitleStore.shared.onSubtitleUpdated = { [weak player] localWorkID, trackID in
             player?.reloadSubtitlesIfNeeded(localWorkID: localWorkID, trackID: trackID)
         }
@@ -53,7 +53,7 @@ struct WorksListView: View {
         let debugState = debugConfig.configureInitialState(player: player)
         _path = State(initialValue: debugState.path)
         _showsLocalLibrary = State(initialValue: debugState.showsLocalLibrary)
-        _isNarrationSettingsPresented = State(initialValue: debugState.isNarrationSettingsPresented)
+        _isAISettingsPresented = State(initialValue: debugState.isNarrationSettingsPresented)
         #endif
     }
 
@@ -110,8 +110,8 @@ struct WorksListView: View {
                     }
                     .presentationDetents([.medium])
                 }
-                .sheet(isPresented: $isNarrationSettingsPresented) {
-                    TTSMixSettingsSheet(settings: ttsSettings)
+                .sheet(isPresented: $isAISettingsPresented) {
+                    AISettingsSheet(narrationSettings: narrationSettings)
                         .presentationDetents([.large])
                 }
             }
@@ -200,9 +200,9 @@ struct WorksListView: View {
                 }
 
                 Button {
-                    isNarrationSettingsPresented = true
+                    isAISettingsPresented = true
                 } label: {
-                    Label("AI 与混音", systemImage: "speaker.wave.2")
+                    Label("AI 设置", systemImage: "sparkles")
                 }
             } label: {
                 Label(auth.username ?? "菜单", systemImage: auth.isLoggedIn ? "person.crop.circle.fill" : "ellipsis.circle")

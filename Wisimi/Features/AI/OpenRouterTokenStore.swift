@@ -47,7 +47,7 @@ enum OpenRouterTokenStoreError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .emptyToken: "Token 不能为空"
+        case .emptyToken: "API Key 不能为空"
         case .keychain: "无法访问本机 Keychain"
         }
     }
