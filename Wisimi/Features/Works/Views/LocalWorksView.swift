@@ -88,6 +88,7 @@ struct LocalWorksView: View {
             }
             .padding(16)
         }
+        .miniPlayerScrollInset()
         .scrollPosition($scrollPosition)
         .task(id: refreshID) {
             if refreshID != nil {
@@ -341,6 +342,7 @@ struct LocalWorkDetailView: View {
                     }
                     .padding()
                 }
+                .miniPlayerScrollInset()
             } else if let loadError {
                 RetryView(message: loadError) { await load() }
             } else {

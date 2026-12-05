@@ -100,6 +100,7 @@ struct WorkDetailView: View {
                     .padding()
                     .scrollTargetLayout()
                 }
+                .miniPlayerScrollInset()
                 .scrollPosition($scrollPosition)
             } else {
                 EmptyStateView {

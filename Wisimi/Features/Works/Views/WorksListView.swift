@@ -24,6 +24,7 @@ struct WorksListView: View {
     @State private var isLoginPresented = false
     @State private var isAISettingsPresented = false
     @State private var pendingMode: WorksMode?
+    @State private var miniPlayerHeight: CGFloat = 0
     @State private var onlineScrollPosition = ScrollPosition()
     @FocusState private var isSearchFocused: Bool
     #if DEBUG
@@ -73,55 +74,61 @@ struct WorksListView: View {
     }
 
     private var browserContent: some View {
-        VStack(spacing: 0) {
-            NavigationStack(path: $path) {
-                VStack(spacing: 0) {
-                    Picker("作品来源", selection: $showsLocalLibrary) {
-                        Text("在线").tag(false)
-                        Text("本地").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal, 16)
+        NavigationStack(path: $path) {
+            VStack(spacing: 0) {
+                Picker("作品来源", selection: $showsLocalLibrary) {
+                    Text("在线").tag(false)
+                    Text("本地").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
 
-                    ZStack {
-                        onlineBrowser
-                            .opacity(showsLocalLibrary ? 0 : 1)
-                            .allowsHitTesting(!showsLocalLibrary)
-                            .accessibilityHidden(showsLocalLibrary)
-                        LocalWorksView(library: source.library, catalog: source.library,
-                                       refreshID: showsLocalLibrary ? localRevision : nil,
-                                       importTrigger: localImportTrigger) { reference in
-                            path.append(.detail(reference))
-                        }
-                        .opacity(showsLocalLibrary ? 1 : 0)
-                        .allowsHitTesting(showsLocalLibrary)
-                        .accessibilityHidden(!showsLocalLibrary)
+                ZStack {
+                    onlineBrowser
+                        .opacity(showsLocalLibrary ? 0 : 1)
+                        .allowsHitTesting(!showsLocalLibrary)
+                        .accessibilityHidden(showsLocalLibrary)
+                    LocalWorksView(library: source.library, catalog: source.library,
+                                   refreshID: showsLocalLibrary ? localRevision : nil,
+                                   importTrigger: localImportTrigger) { reference in
+                        path.append(.detail(reference))
                     }
-                }
-                .toolbar { browserToolbar }
-                .navigationDestination(for: WorksRoute.self, destination: destination)
-                .sheet(isPresented: $isFilterPresented) { filterSheet }
-                .sheet(isPresented: $isLoginPresented) {
-                    LoginSheet(auth: auth) {
-                        if let mode = pendingMode {
-                            pendingMode = nil
-                            selectMode(mode)
-                        }
-                    }
-                    .presentationDetents([.medium])
-                }
-                .sheet(isPresented: $isAISettingsPresented) {
-                    AISettingsSheet(narrationSettings: narrationSettings)
-                        .presentationDetents([.large])
+                    .opacity(showsLocalLibrary ? 1 : 0)
+                    .allowsHitTesting(showsLocalLibrary)
+                    .accessibilityHidden(!showsLocalLibrary)
                 }
             }
-
-            if shouldShowMiniPlayer {
-                Divider()
-                MiniPlayerBar(player: player) {
-                    openPlayer()
+            .toolbar { browserToolbar }
+            .navigationDestination(for: WorksRoute.self, destination: destination)
+            .sheet(isPresented: $isFilterPresented) { filterSheet }
+            .sheet(isPresented: $isLoginPresented) {
+                LoginSheet(auth: auth) {
+                    if let mode = pendingMode {
+                        pendingMode = nil
+                        selectMode(mode)
+                    }
+                }
+                .presentationDetents([.medium])
+            }
+            .sheet(isPresented: $isAISettingsPresented) {
+                AISettingsSheet(narrationSettings: narrationSettings)
+                    .presentationDetents([.large])
+            }
+        }
+        .environment(\.miniPlayerBottomInset, shouldShowMiniPlayer ? miniPlayerHeight : 0)
+        .overlay(alignment: .bottom) {
+            Group {
+                if shouldShowMiniPlayer {
+                    VStack(spacing: 0) {
+                        Divider()
+                        MiniPlayerBar(player: player) {
+                            openPlayer()
+                        }
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { miniPlayerHeight = $0 }
                 }
             }
+            .transaction { $0.animation = nil }
         }
         .onChange(of: auth.token) { catalog.reset() }
         .task { await loadInitialContent() }
@@ -169,6 +176,7 @@ struct WorksListView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
+        .miniPlayerScrollInset()
         .scrollPosition($onlineScrollPosition)
         .background(.background)
         .refreshable {
@@ -558,6 +566,31 @@ private struct MiniPlayerBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.thinMaterial)
+    }
+}
+
+private struct MiniPlayerBottomInsetKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+private extension EnvironmentValues {
+    var miniPlayerBottomInset: CGFloat {
+        get { self[MiniPlayerBottomInsetKey.self] }
+        set { self[MiniPlayerBottomInsetKey.self] = newValue }
+    }
+}
+
+private struct MiniPlayerScrollInsetModifier: ViewModifier {
+    @Environment(\.miniPlayerBottomInset) private var inset
+
+    func body(content: Content) -> some View {
+        content.safeAreaPadding(.bottom, inset)
+    }
+}
+
+extension View {
+    func miniPlayerScrollInset() -> some View {
+        modifier(MiniPlayerScrollInsetModifier())
     }
 }
 
