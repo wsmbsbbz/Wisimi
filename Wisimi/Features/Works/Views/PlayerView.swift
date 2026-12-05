@@ -24,7 +24,6 @@ struct PlayerView: View {
                         player: player,
                         isShowingSubtitles: $isShowingSubtitles,
                         openWorkDetail: openWorkDetail,
-                        openAISettings: { isAISettingsPresented = true },
                         openSubtitleSheet: { mode in
                             openSubtitleSheet(forcedMode: mode, enableNarrationAfterSubmit: false)
                         }
@@ -180,6 +179,7 @@ private struct PlayerTransport: View {
     let onNarrationTap: () -> Void
     let openAISettings: () -> Void
     let openSubtitleSheet: (() -> Void)?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 14) {
@@ -192,6 +192,11 @@ private struct PlayerTransport: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+            NarrationStatusStrip(
+                state: player.narrationState,
+                retry: player.retryNarration,
+                openSettings: openAISettings
+            )
             switch player.sleepTimer {
             case .off:
                 EmptyView()
@@ -216,6 +221,10 @@ private struct PlayerTransport: View {
                 openSubtitleSheet: openSubtitleSheet
             )
         }
+        .animation(
+            reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.35, bounce: 0),
+            value: player.narrationState
+        )
     }
 }
 
@@ -344,7 +353,6 @@ private struct PlayerMainContent: View {
     @ObservedObject var player: WorkAudioPlayer
     @Binding var isShowingSubtitles: Bool
     let openWorkDetail: () -> Void
-    let openAISettings: () -> Void
     let openSubtitleSheet: (AISubtitleTaskMode) -> Void
 
     var body: some View {
@@ -358,7 +366,6 @@ private struct PlayerMainContent: View {
                         }
                     },
                     openWorkDetail: openWorkDetail,
-                    openAISettings: openAISettings,
                     openSubtitleSheet: openSubtitleSheet
                 )
             } else {
@@ -587,7 +594,6 @@ private struct SubtitleListView: View {
     @ObservedObject var player: WorkAudioPlayer
     let hideSubtitles: () -> Void
     let openWorkDetail: () -> Void
-    let openAISettings: () -> Void
     let openSubtitleSheet: (AISubtitleTaskMode) -> Void
     @State private var aiSubtitles = AISubtitleStore.shared
     @State private var scrollPhase: ScrollPhase = .idle
@@ -607,73 +613,80 @@ private struct SubtitleListView: View {
         return aiSubtitles.activeJob(localWorkID: localWorkID, track: track)
     }
 
+    private var showsToolbar: Bool {
+        SubtitleToolbarView.shouldShow(for: player)
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
-            ZStack {
-                Color.clear
+            VStack(spacing: 0) {
+                SubtitleToolbarView(player: player) {
+                    openSubtitleSheet(.translateExistingSubtitle)
+                }
 
-                if player.subtitles.isEmpty {
-                    emptySubtitleContent
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 10) {
-                            ForEach(Array(player.subtitles.enumerated()), id: \.element.id) { index, subtitle in
-                                SubtitleRow(
-                                    subtitle: subtitle,
-                                    displayMode: player.subtitleDisplayMode,
-                                    isCurrent: index == player.currentSubtitleIndex,
-                                    frameChanged: { frame in
-                                        subtitleFrames[subtitle.id] = frame.isNull ? nil : frame
+                ZStack {
+                    Color.clear
+
+                    if player.subtitles.isEmpty {
+                        emptySubtitleContent
+                    } else {
+                        ScrollView {
+                            LazyVStack(spacing: 10) {
+                                ForEach(Array(player.subtitles.enumerated()), id: \.element.id) { index, subtitle in
+                                    SubtitleRow(
+                                        subtitle: subtitle,
+                                        displayMode: player.subtitleDisplayMode,
+                                        isCurrent: index == player.currentSubtitleIndex,
+                                        frameChanged: { frame in
+                                            subtitleFrames[subtitle.id] = frame.isNull ? nil : frame
+                                        }
+                                    ) {
+                                        player.seek(to: subtitle)
                                     }
-                                ) {
-                                    player.seek(to: subtitle)
+                                    .id(index)
                                 }
-                                .id(index)
+                            }
+                            .padding(.vertical, 18)
+                        }
+                        .mask {
+                            VStack(spacing: 0) {
+                                if showsToolbar {
+                                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                                        .frame(height: 12)
+                                }
+                                Color.black
                             }
                         }
-                        .padding(.vertical, 18)
-                    }
-                    .onScrollPhaseChange { oldPhase, newPhase in
-                        scrollPhase = newPhase
-                        if oldPhase != .idle && newPhase == .idle {
-                            lastScrollEndedAt = Date()
+                        .onScrollPhaseChange { oldPhase, newPhase in
+                            scrollPhase = newPhase
+                            if oldPhase != .idle && newPhase == .idle {
+                                lastScrollEndedAt = Date()
+                            }
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(.rect)
+                .coordinateSpace(.named("subtitle-list"))
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.35)
+                        .exclusively(before: SpatialTapGesture())
+                        .onEnded { result in
+                            guard case .second(let value) = result else { return }
+                            guard !isInteractingWithScrollView,
+                                  Date().timeIntervalSince(lastScrollEndedAt) > 0.15,
+                                  !emptyActionFrame.contains(value.location),
+                                  !subtitleFrames.values.contains(where: { $0.contains(value.location) }) else { return }
+                            hideSubtitles()
+                        }
+                )
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(.rect)
-            .coordinateSpace(.named("subtitle-list"))
-            .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.35)
-                    .exclusively(before: SpatialTapGesture())
-                    .onEnded { result in
-                        guard case .second(let value) = result else { return }
-                        guard !isInteractingWithScrollView,
-                              Date().timeIntervalSince(lastScrollEndedAt) > 0.15,
-                              !emptyActionFrame.contains(value.location),
-                              !subtitleFrames.values.contains(where: { $0.contains(value.location) }) else { return }
-                        hideSubtitles()
-                    }
-            )
             .background(.thinMaterial, in: .rect(cornerRadius: 20))
             .overlay {
                 RoundedRectangle(cornerRadius: 20)
                     .stroke(.quaternary, lineWidth: 1)
             }
             .clipShape(.rect(cornerRadius: 20))
-            .safeAreaInset(edge: .top, spacing: 0) {
-                SubtitleToolbarView(player: player) {
-                    openSubtitleSheet(.translateExistingSubtitle)
-                }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                NarrationStatusBar(
-                    state: player.narrationState,
-                    retry: player.retryNarration,
-                    openSettings: openAISettings
-                )
-            }
             .task {
                 await Task.yield()
                 scrollToCurrentSubtitle(with: proxy, animated: false)
@@ -792,14 +805,14 @@ private struct SubtitleToolbarView: View {
     @ObservedObject var player: WorkAudioPlayer
     let translateCurrent: () -> Void
 
-    private var shouldShow: Bool {
+    static func shouldShow(for player: WorkAudioPlayer) -> Bool {
         guard player.workReference?.localID != nil, !player.subtitles.isEmpty else { return false }
         return player.availableSubtitleSources.count > 1
             || (!player.hasBilingualSubtitles && player.activeSubtitleSource == .original)
     }
 
     var body: some View {
-        if shouldShow {
+        if Self.shouldShow(for: player) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
                     sourceControls
@@ -811,13 +824,10 @@ private struct SubtitleToolbarView: View {
                     modeOrTranslateControls
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
             .frame(maxWidth: .infinity)
-            .background(.ultraThinMaterial)
-            .overlay(alignment: .bottom) {
-                Divider()
-            }
         }
     }
 
@@ -892,52 +902,56 @@ private struct SubtitleRow: View {
     }
 }
 
-private struct NarrationStatusBar: View {
+private struct NarrationStatusStrip: View {
     let state: NarrationState
     let retry: () -> Void
     let openSettings: () -> Void
+    @State private var showPreparing = false
 
     var body: some View {
-        if state != .off {
-            HStack(spacing: 8) {
-                switch state {
-                case .off:
-                    EmptyView()
-                case .enabled:
-                    Label("AI 语音旁白已开启", systemImage: "waveform")
-                case .preparing:
-                    ProgressView().controlSize(.small)
-                    Text("正在准备旁白…")
-                case .fallback:
-                    Label("已回退免费 Edge 旁白", systemImage: "exclamationmark.triangle")
+        Group {
+            switch state {
+            case .off, .enabled:
+                EmptyView()
+            case .preparing:
+                if showPreparing {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("正在准备旁白…")
+                    }
+                    .foregroundStyle(.secondary)
+                    .transition(.opacity)
+                }
+            case .fallback:
+                Button(action: openSettings) {
+                    Label("已回退免费旁白 · 查看设置", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
-                case .failed(let message):
-                    Text("旁白暂不可用")
+                }
+                .buttonStyle(.plain)
+                .transition(.opacity)
+            case .failed(let message):
+                HStack(spacing: 10) {
+                    Label("旁白暂不可用", systemImage: "exclamationmark.circle")
                         .foregroundStyle(.red)
                         .accessibilityLabel("旁白暂不可用：\(message)")
-                    Button(action: retry) {
-                        Text("重试")
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(.rect)
-                    }
-                    .buttonStyle(.borderless)
+                    Button("重试", action: retry)
+                    Button("设置", action: openSettings)
+                        .foregroundStyle(.secondary)
                 }
-
-                Spacer(minLength: 4)
-
-                Button("设置", action: openSettings)
-                    .buttonStyle(.borderless)
+                .buttonStyle(.borderless)
+                .transition(.opacity)
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity)
-            .background(.ultraThinMaterial)
-            .overlay(alignment: .top) {
-                Divider()
+        }
+        .font(.caption)
+        .accessibilityIdentifier("narration-status")
+        .task(id: state == .preparing) {
+            guard state == .preparing else {
+                showPreparing = false
+                return
             }
-            .accessibilityIdentifier("narration-status")
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            showPreparing = true
         }
     }
 }
