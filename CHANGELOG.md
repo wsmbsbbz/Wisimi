@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.7.2
+
+- 修复 OpenRouter 多模态字幕生成时因提示词携带敏感作品/音轨标题与关键词导致触发 Google 上游安全策略中止（`finish_reason=error`）的问题。
+- 透出 OpenRouter 上游 `native_finish_reason`、供应方及详细错误信息，便于异常定位。
+
+GitHub Release 提供未签名 IPA，需自行签名后侧载。
+
 ## 1.7.1
 
 - 修复 AI 字幕单元测试在 `AVAudioFile` 格式匹配与 `URLProtocol` 请求体流读取上的兼容性问题，确保 CI 自动发布包正常产出。
