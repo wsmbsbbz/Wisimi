@@ -5,7 +5,6 @@ struct WorkDetailView: View {
     let client: ASMRClient
     @ObservedObject var auth: AuthSession
     let player: WorkAudioPlayer
-    let reservesMiniPlayerSpace: Bool
     let onSearch: (String, String) -> Void
     let onLoginRequired: () -> Void
     let onOpenWork: (WorkReference) -> Void
@@ -17,14 +16,13 @@ struct WorkDetailView: View {
     @State private var scrollPosition = ScrollPosition()
 
     init(workID: Int, client: ASMRClient, auth: AuthSession, player: WorkAudioPlayer,
-         reservesMiniPlayerSpace: Bool, onSearch: @escaping (String, String) -> Void,
+         onSearch: @escaping (String, String) -> Void,
          onLoginRequired: @escaping () -> Void, onOpenWork: @escaping (WorkReference) -> Void,
          onOpenLocalLibrary: (() -> Void)? = nil) {
         self.workID = workID
         self.client = client
         self.auth = auth
         self.player = player
-        self.reservesMiniPlayerSpace = reservesMiniPlayerSpace
         self.onSearch = onSearch
         self.onLoginRequired = onLoginRequired
         self.onOpenWork = onOpenWork
@@ -97,10 +95,6 @@ struct WorkDetailView: View {
                                 scrollPosition.scrollTo(id: "similar-works", anchor: .top)
                             })
                             .id("similar-works")
-                        }
-
-                        if reservesMiniPlayerSpace {
-                            Color.clear.frame(height: miniPlayerAvoidanceHeight)
                         }
                     }
                     .padding()

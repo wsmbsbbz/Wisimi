@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 struct TrackBrowserView: View {
     let work: WorkPresentation
@@ -702,7 +701,7 @@ private struct TrackNodeMenuModifier: ViewModifier {
                 }
 
                 Button("复制文件名", systemImage: "doc.on.doc") {
-                    UIPasteboard.general.string = node.title
+                    AppPasteboard.copy(node.title)
                 }
 
                 if let localEntry, let onDeleteEntries {

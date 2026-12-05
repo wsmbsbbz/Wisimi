@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 struct WorksListView: View {
     private let client: ASMRClient
@@ -74,50 +73,51 @@ struct WorksListView: View {
     }
 
     private var browserContent: some View {
-        NavigationStack(path: $path) {
-            VStack(spacing: 0) {
-                Picker("作品来源", selection: $showsLocalLibrary) {
-                    Text("在线").tag(false)
-                    Text("本地").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
+        VStack(spacing: 0) {
+            NavigationStack(path: $path) {
+                VStack(spacing: 0) {
+                    Picker("作品来源", selection: $showsLocalLibrary) {
+                        Text("在线").tag(false)
+                        Text("本地").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
 
-                ZStack {
-                    onlineBrowser
-                        .opacity(showsLocalLibrary ? 0 : 1)
-                        .allowsHitTesting(!showsLocalLibrary)
-                        .accessibilityHidden(showsLocalLibrary)
-                    LocalWorksView(library: source.library, catalog: source.library,
-                                   refreshID: showsLocalLibrary ? localRevision : nil,
-                                   reservesMiniPlayerSpace: shouldShowMiniPlayer,
-                                   importTrigger: localImportTrigger) { reference in
-                        path.append(.detail(reference))
-                    }
-                    .opacity(showsLocalLibrary ? 1 : 0)
-                    .allowsHitTesting(showsLocalLibrary)
-                    .accessibilityHidden(!showsLocalLibrary)
-                }
-            }
-            .toolbar { browserToolbar }
-            .navigationDestination(for: WorksRoute.self, destination: destination)
-            .sheet(isPresented: $isFilterPresented) { filterSheet }
-            .sheet(isPresented: $isLoginPresented) {
-                LoginSheet(auth: auth) {
-                    if let mode = pendingMode {
-                        pendingMode = nil
-                        selectMode(mode)
+                    ZStack {
+                        onlineBrowser
+                            .opacity(showsLocalLibrary ? 0 : 1)
+                            .allowsHitTesting(!showsLocalLibrary)
+                            .accessibilityHidden(showsLocalLibrary)
+                        LocalWorksView(library: source.library, catalog: source.library,
+                                       refreshID: showsLocalLibrary ? localRevision : nil,
+                                       importTrigger: localImportTrigger) { reference in
+                            path.append(.detail(reference))
+                        }
+                        .opacity(showsLocalLibrary ? 1 : 0)
+                        .allowsHitTesting(showsLocalLibrary)
+                        .accessibilityHidden(!showsLocalLibrary)
                     }
                 }
-                .presentationDetents([.medium])
+                .toolbar { browserToolbar }
+                .navigationDestination(for: WorksRoute.self, destination: destination)
+                .sheet(isPresented: $isFilterPresented) { filterSheet }
+                .sheet(isPresented: $isLoginPresented) {
+                    LoginSheet(auth: auth) {
+                        if let mode = pendingMode {
+                            pendingMode = nil
+                            selectMode(mode)
+                        }
+                    }
+                    .presentationDetents([.medium])
+                }
+                .sheet(isPresented: $isNarrationSettingsPresented) {
+                    TTSMixSettingsSheet(settings: ttsSettings)
+                        .presentationDetents([.large])
+                }
             }
-            .sheet(isPresented: $isNarrationSettingsPresented) {
-                TTSMixSettingsSheet(settings: ttsSettings)
-                    .presentationDetents([.large])
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
+
             if shouldShowMiniPlayer {
+                Divider()
                 MiniPlayerBar(player: player) {
                     openPlayer()
                 }
@@ -165,10 +165,6 @@ struct WorksListView: View {
                         }
                     }
                 )
-
-                if shouldShowMiniPlayer {
-                    Color.clear.frame(height: miniPlayerAvoidanceHeight)
-                }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -235,7 +231,6 @@ struct WorksListView: View {
                 client: client,
                 auth: auth,
                 player: player,
-                reservesMiniPlayerSpace: shouldShowMiniPlayer,
                 onSearch: search,
                 onLoginRequired: { isLoginPresented = true },
                 onOpenWork: { path.append(.detail($0)) },
@@ -249,7 +244,6 @@ struct WorksListView: View {
                 id: id,
                 source: source,
                 player: player,
-                reservesMiniPlayerSpace: shouldShowMiniPlayer,
                 onOpenOnlineWork: { onlineID in path.append(.detail(.asmrOne(onlineID))) },
                 onDeleted: { localRevision += 1 }
             )
@@ -328,8 +322,8 @@ struct WorksListView: View {
 
     private func search(prefix: String, name: String) {
         showsLocalLibrary = false
-        searchText = "$\(prefix):\(name)$"
-        browser.keyword = searchText
+        searchText = ""
+        browser.keyword = "$\(prefix):\(name)$"
         isSearchFocused = false
         path = []
         Task { await reloadFromFirstPage() }
@@ -460,19 +454,57 @@ private struct WorksSearchHeader: View {
                 .padding(.vertical, 1)
             }
 
-            if let summaryText {
-                Text(summaryText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
+            if let activeTag = ParsedSearchTag(keyword: activeSearchText) {
+                Button(action: onClearSearch) {
+                    Label("\(activeTag.prefixLabel)：\(activeTag.value)", systemImage: "xmark.circle.fill")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            if let displaySummaryText {
+                Text(displaySummaryText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
         .padding(10)
         .background(.regularMaterial, in: .rect(cornerRadius: 8))
     }
+
+    private var displaySummaryText: String? {
+        guard let summaryText else { return nil }
+        guard ParsedSearchTag(keyword: activeSearchText) != nil else { return summaryText }
+        let prefix = "搜索：\(activeSearchText)"
+        if summaryText.hasPrefix("\(prefix) · ") {
+            return String(summaryText.dropFirst(prefix.count + 3))
+        }
+        return summaryText == prefix ? nil : summaryText
+    }
 }
 
-let miniPlayerAvoidanceHeight: CGFloat = 70
+private struct ParsedSearchTag {
+    let prefixLabel: String
+    let value: String
+
+    init?(keyword: String) {
+        guard keyword.hasPrefix("$"), keyword.hasSuffix("$"), keyword.count > 3 else { return nil }
+        let inner = keyword.dropFirst().dropLast()
+        guard let colon = inner.firstIndex(of: ":") else { return nil }
+        let prefix = String(inner[..<colon])
+        let value = String(inner[inner.index(after: colon)...])
+        guard !value.isEmpty else { return nil }
+        switch prefix {
+        case "tag": prefixLabel = "标签"
+        case "va": prefixLabel = "声优"
+        case "circle": prefixLabel = "社团"
+        default: return nil
+        }
+        self.value = value
+    }
+}
 
 private struct MiniPlayerBar: View {
     @ObservedObject var player: WorkAudioPlayer
@@ -514,10 +546,10 @@ private struct MiniPlayerBar: View {
             .buttonStyle(.plain)
             .contextMenu {
                 Button("复制文件名", systemImage: "doc.on.doc") {
-                    UIPasteboard.general.string = player.currentTrack?.title ?? "未播放"
+                    AppPasteboard.copy(player.currentTrack?.title ?? "未播放")
                 }
                 Button("复制作品标题", systemImage: "doc.on.doc") {
-                    UIPasteboard.general.string = player.workTitle
+                    AppPasteboard.copy(player.workTitle)
                 }
             }
 

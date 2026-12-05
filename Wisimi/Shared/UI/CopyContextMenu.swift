@@ -1,11 +1,21 @@
 import SwiftUI
+#if os(iOS)
 import UIKit
+#endif
+
+enum AppPasteboard {
+    static func copy(_ text: String) {
+        #if os(iOS)
+        UIPasteboard.general.string = text
+        #endif
+    }
+}
 
 extension View {
     func copyContextMenu(_ text: String, label: String) -> some View {
         contextMenu {
             Button {
-                UIPasteboard.general.string = text
+                AppPasteboard.copy(text)
             } label: {
                 Label("复制\(label)", systemImage: "doc.on.doc")
             }

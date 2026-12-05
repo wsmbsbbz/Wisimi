@@ -5,7 +5,6 @@ struct LocalWorksView: View {
     let library: LocalWorkLibrary
     let catalog: any WorkCatalog
     let refreshID: Int?
-    let reservesMiniPlayerSpace: Bool
     var importTrigger: Int = 0
     let openWork: (WorkReference) -> Void
 
@@ -86,10 +85,6 @@ struct LocalWorksView: View {
                     }
                 )
                 .id(pageState.currentPage)
-
-                if reservesMiniPlayerSpace {
-                    Color.clear.frame(height: miniPlayerAvoidanceHeight)
-                }
             }
             .padding(16)
         }
@@ -265,7 +260,6 @@ struct LocalWorkDetailView: View {
     let id: UUID
     let source: WorkSource
     let player: WorkAudioPlayer
-    let reservesMiniPlayerSpace: Bool
     var onOpenOnlineWork: ((Int) -> Void)? = nil
     let onDeleted: () -> Void
 
@@ -343,9 +337,6 @@ struct LocalWorkDetailView: View {
                                     openSubtitleSheet(for: loaded, selectedTracks: nil, forcedMode: nil)
                                 }
                             )
-                        }
-                        if reservesMiniPlayerSpace {
-                            Color.clear.frame(height: miniPlayerAvoidanceHeight)
                         }
                     }
                     .padding()
