@@ -61,6 +61,7 @@ final class AISubtitleStore {
     @ObservationIgnored private let openRouterTranslator: any SubtitleTranslating
     @ObservationIgnored private let queueURL: URL
     @ObservationIgnored private let library: LocalWorkLibrary?
+    @ObservationIgnored private let preferences: AISubtitlePreferences?
     @ObservationIgnored private var processingTask: Task<Void, Never>?
     @ObservationIgnored private var activeJobID: UUID?
 
@@ -72,6 +73,7 @@ final class AISubtitleStore {
         openRouterTranslator: any SubtitleTranslating = OpenRouterTranslationEngine(),
         queueURL: URL? = nil,
         library: LocalWorkLibrary? = nil,
+        preferences: AISubtitlePreferences? = nil,
         onSubtitleUpdated: ((UUID, String) -> Void)? = nil
     ) {
         self.storage = storage
@@ -82,6 +84,7 @@ final class AISubtitleStore {
         let defaultQueueURL = URL.applicationSupportDirectory.appendingPathComponent("AISubtitleQueue.json")
         self.queueURL = queueURL ?? defaultQueueURL
         self.library = library ?? (queueURL == nil ? .shared : nil)
+        self.preferences = preferences ?? (queueURL == nil ? .shared : nil)
         self.onSubtitleUpdated = onSubtitleUpdated
         loadPersistedQueue()
     }
@@ -180,9 +183,7 @@ final class AISubtitleStore {
     func resume(jobID: UUID, updatedMultimodalOptions: AIMultimodalSubtitleOptions? = nil) {
         guard let index = jobs.firstIndex(where: { $0.id == jobID }) else { return }
         guard jobs[index].status == .paused || jobs[index].status == .failed else { return }
-        if let updatedMultimodalOptions {
-            jobs[index].multimodalOptions = updatedMultimodalOptions
-        }
+        refreshOptionsForResume(at: index, override: updatedMultimodalOptions)
         jobs[index].status = .queued
         jobs[index].errorMessage = nil
         persistQueue()
@@ -217,10 +218,11 @@ final class AISubtitleStore {
         persistQueue()
     }
 
-    func resumeAll(localWorkID: UUID? = nil) {
+    func resumeAll(localWorkID: UUID? = nil, updatedMultimodalOptions: AIMultimodalSubtitleOptions? = nil) {
         var changed = false
         for index in jobs.indices where (localWorkID == nil || jobs[index].localWorkID == localWorkID)
             && (jobs[index].status == .paused || jobs[index].status == .failed) {
+            refreshOptionsForResume(at: index, override: updatedMultimodalOptions)
             jobs[index].status = .queued
             jobs[index].errorMessage = nil
             changed = true
@@ -234,17 +236,25 @@ final class AISubtitleStore {
     func retryFailed(localWorkID: UUID? = nil, updatedMultimodalOptions: AIMultimodalSubtitleOptions? = nil) {
         var changed = false
         for index in jobs.indices where (localWorkID == nil || jobs[index].localWorkID == localWorkID) && jobs[index].status == .failed {
-            if let updatedMultimodalOptions {
-                jobs[index].multimodalOptions = updatedMultimodalOptions
-            }
+            refreshOptionsForResume(at: index, override: updatedMultimodalOptions)
             jobs[index].status = .queued
             jobs[index].errorMessage = nil
-            jobs[index].progress = jobs[index].hasIntermediateTranscript ? 0.5 : 0
+            if jobs[index].asrEngine != .openRouter {
+                jobs[index].progress = jobs[index].hasIntermediateTranscript ? 0.5 : 0
+            }
             changed = true
         }
         if changed {
             persistQueue()
             startProcessingIfNeeded()
+        }
+    }
+
+    private func refreshOptionsForResume(at index: Int, override: AIMultimodalSubtitleOptions?) {
+        if let override {
+            jobs[index].multimodalOptions = override
+        } else if jobs[index].asrEngine == .openRouter, let preferences {
+            jobs[index].multimodalOptions = preferences.multimodalOptions
         }
     }
 
@@ -375,7 +385,7 @@ final class AISubtitleStore {
                     onCheckpoint: { [storage] updated in
                         try? await storage.saveChunkCheckpoint(updated, for: localWorkID, trackKey: trackKey)
                     },
-                    onProgress: { fraction in
+                    onProgress: { [weak self] fraction in
                         Task { @MainActor [weak self] in
                             self?.updateJob(id) { job in
                                 if job.status == .transcribing || job.status == .translating {
@@ -407,7 +417,7 @@ final class AISubtitleStore {
                             audioURL: audioURL,
                             language: initial.sourceLanguage,
                             modelID: nil
-                        ) { fraction in
+                        ) { [weak self] fraction in
                             Task { @MainActor [weak self] in
                                 self?.updateJob(id) { job in
                                     if job.status == .transcribing {
@@ -456,7 +466,7 @@ final class AISubtitleStore {
                         sourceLines,
                         sourceLanguage: initial.sourceLanguage,
                         options: initial.translationOptions
-                    ) { fraction in
+                    ) { [weak self] fraction in
                         Task { @MainActor [weak self] in
                             self?.updateJob(id) { job in
                                 if job.status == .translating {

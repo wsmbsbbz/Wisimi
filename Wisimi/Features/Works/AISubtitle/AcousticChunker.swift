@@ -284,36 +284,33 @@ nonisolated enum AcousticChunker {
         writer.startSession(atSourceTime: startTime)
 
         let box = ChunkTranscodeBox(reader: reader, output: readerOutput, writer: writer, input: writerInput)
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let queue = DispatchQueue(label: "wisimi.aisubtitle.m4a-encoder")
-            box.input.requestMediaDataWhenReady(on: queue) {
-                while box.input.isReadyForMoreMediaData {
-                    if Task.isCancelled {
-                        box.reader.cancelReading()
-                        box.writer.cancelWriting()
-                        box.finishOnce { continuation.resume(throwing: CancellationError()) }
-                        return
-                    }
-                    if let sampleBuffer = box.output.copyNextSampleBuffer() {
-                        if !box.input.append(sampleBuffer) {
-                            box.reader.cancelReading()
-                            box.writer.cancelWriting()
-                            box.finishOnce { continuation.resume(throwing: AISubtitleError.audioExtractionFailed) }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                box.setContinuation(continuation)
+                let queue = DispatchQueue(label: "wisimi.aisubtitle.m4a-encoder")
+                box.input.requestMediaDataWhenReady(on: queue) {
+                    while box.input.isReadyForMoreMediaData {
+                        if let sampleBuffer = box.output.copyNextSampleBuffer() {
+                            if !box.input.append(sampleBuffer) {
+                                box.fail(with: AISubtitleError.audioExtractionFailed)
+                                return
+                            }
+                        } else {
+                            box.input.markAsFinished()
+                            box.writer.finishWriting {
+                                if box.writer.status == .completed {
+                                    box.succeed()
+                                } else {
+                                    box.fail(with: AISubtitleError.audioExtractionFailed)
+                                }
+                            }
                             return
                         }
-                    } else {
-                        box.input.markAsFinished()
-                        box.writer.finishWriting {
-                            if box.writer.status == .completed {
-                                box.finishOnce { continuation.resume() }
-                            } else {
-                                box.finishOnce { continuation.resume(throwing: AISubtitleError.audioExtractionFailed) }
-                            }
-                        }
-                        return
                     }
                 }
             }
+        } onCancel: {
+            box.cancel()
         }
 
         let m4aData = try Data(contentsOf: tempURL)
@@ -458,6 +455,8 @@ nonisolated private final class ChunkTranscodeBox: @unchecked Sendable {
     let input: AVAssetWriterInput
     private let lock = NSLock()
     private var finished = false
+    private var cancelledBeforeStart = false
+    private var continuation: CheckedContinuation<Void, Error>?
 
     init(reader: AVAssetReader, output: AVAssetReaderTrackOutput, writer: AVAssetWriter, input: AVAssetWriterInput) {
         self.reader = reader
@@ -466,13 +465,49 @@ nonisolated private final class ChunkTranscodeBox: @unchecked Sendable {
         self.input = input
     }
 
-    func finishOnce(_ body: () -> Void) {
+    func setContinuation(_ continuation: CheckedContinuation<Void, Error>) {
         lock.lock()
-        let shouldRun = !finished
-        finished = true
-        lock.unlock()
-        if shouldRun {
-            body()
+        let alreadyCancelled = cancelledBeforeStart
+        if !alreadyCancelled && !finished {
+            self.continuation = continuation
         }
+        lock.unlock()
+        if alreadyCancelled {
+            reader.cancelReading()
+            writer.cancelWriting()
+            continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    func succeed() {
+        complete(with: .success(()))
+    }
+
+    func fail(with error: Error) {
+        reader.cancelReading()
+        writer.cancelWriting()
+        complete(with: .failure(error))
+    }
+
+    func cancel() {
+        lock.lock()
+        if continuation == nil {
+            cancelledBeforeStart = true
+            lock.unlock()
+            reader.cancelReading()
+            writer.cancelWriting()
+            return
+        }
+        lock.unlock()
+        fail(with: CancellationError())
+    }
+
+    private func complete(with result: Result<Void, Error>) {
+        lock.lock()
+        let cont = finished ? nil : continuation
+        finished = true
+        continuation = nil
+        lock.unlock()
+        cont?.resume(with: result)
     }
 }

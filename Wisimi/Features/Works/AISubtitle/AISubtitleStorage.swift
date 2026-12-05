@@ -6,7 +6,7 @@ actor AISubtitleStorage {
     private let baseDirectory: URL
     private let files = FileManager.default
 
-    init(directory: URL = LocalWorkLibrary.shared.directory) {
+    init(directory: URL = URL.applicationSupportDirectory.appendingPathComponent("LocalWorks", isDirectory: true)) {
         self.baseDirectory = directory
     }
 
@@ -80,7 +80,11 @@ actor AISubtitleStorage {
         guard let record = record(for: localWorkID, trackKey: trackKey) else { return nil }
         let url = subtitleDirectory(for: localWorkID).appendingPathComponent(record.fileName)
         guard files.fileExists(atPath: url.path) else { return nil }
-        let text = try TrackTextDecoder.decode(Data(contentsOf: url), maxBytes: 10_000_000)
+        let data = try Data(contentsOf: url)
+        guard data.count <= 10_000_000 else {
+            throw AISubtitleError.existingSubtitleUnreadable
+        }
+        let text = String(decoding: data, as: UTF8.self)
         return SubtitleParser.parse(text)
     }
 

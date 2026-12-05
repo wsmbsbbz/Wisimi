@@ -78,12 +78,22 @@ nonisolated enum SubtitleCueSegmenter {
 
                 let sim = textSimilarity(prevLine.originalText, inLine.originalText)
                 if sim >= 0.55 {
-                    let prevDistFromEnd = abs((boundaryTime + overlapSeconds * 0.5) - ((prevLine.start + prevLine.end) * 0.5))
-                    let inDistFromStart = abs(((inLine.start + inLine.end) * 0.5) - (boundaryTime - overlapSeconds * 0.5))
-                    if prevDistFromEnd >= inDistFromStart {
-                        droppedIncomingIndices.insert(inIdx)
+                    let prevLen = normalizedKey(prevLine.originalText).count
+                    let inLen = normalizedKey(inLine.originalText).count
+                    if abs(prevLen - inLen) >= 3 {
+                        if prevLen >= inLen {
+                            droppedIncomingIndices.insert(inIdx)
+                        } else {
+                            droppedPreviousIndices.insert(prevIdx)
+                        }
                     } else {
-                        droppedPreviousIndices.insert(prevIdx)
+                        let prevDistFromEnd = abs((boundaryTime + overlapSeconds * 0.5) - ((prevLine.start + prevLine.end) * 0.5))
+                        let inDistFromStart = abs(((inLine.start + inLine.end) * 0.5) - (boundaryTime - overlapSeconds * 0.5))
+                        if prevDistFromEnd >= inDistFromStart {
+                            droppedIncomingIndices.insert(inIdx)
+                        } else {
+                            droppedPreviousIndices.insert(prevIdx)
+                        }
                     }
                     break
                 }

@@ -39,6 +39,12 @@ nonisolated enum AIMultimodalAudioModelPreset: String, CaseIterable, Codable, Se
         let normalized = slug.trimmingCharacters(in: .whitespacesAndNewlines)
         return recommendedCases.first { $0.rawValue == normalized } ?? .custom
     }
+
+    func resolvedModelID(custom: String) -> String {
+        guard self == .custom else { return rawValue }
+        let trimmed = custom.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? Self.gemini38Flash.rawValue : trimmed
+    }
 }
 
 nonisolated struct AIMultimodalSubtitleOptions: Codable, Equatable, Sendable {
@@ -120,6 +126,12 @@ nonisolated enum AITranslationModelPreset: String, CaseIterable, Codable, Sendab
     static func matching(slug: String) -> AITranslationModelPreset {
         let normalized = slug.trimmingCharacters(in: .whitespacesAndNewlines)
         return recommendedCases.first { $0.rawValue == normalized } ?? .custom
+    }
+
+    func resolvedModelID(custom: String) -> String {
+        guard self == .custom else { return rawValue }
+        let trimmed = custom.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? Self.deepseekChat.rawValue : trimmed
     }
 }
 

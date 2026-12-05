@@ -104,11 +104,7 @@ final class AISubtitlePreferences {
     }
 
     var effectiveMultimodalModelID: String {
-        if multimodalModelPreset == .custom {
-            let trimmed = customMultimodalModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? AIMultimodalAudioModelPreset.gemini38Flash.rawValue : trimmed
-        }
-        return multimodalModelPreset.rawValue
+        multimodalModelPreset.resolvedModelID(custom: customMultimodalModelID)
     }
 
     var multimodalOptions: AIMultimodalSubtitleOptions {
@@ -131,11 +127,7 @@ final class AISubtitlePreferences {
     }
 
     var effectiveTranslationModelID: String {
-        if translationModelPreset == .custom {
-            let trimmed = customTranslationModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? AITranslationModelPreset.deepseekChat.rawValue : trimmed
-        }
-        return translationModelPreset.rawValue
+        translationModelPreset.resolvedModelID(custom: customTranslationModelID)
     }
 
     var translationOptions: AITranslationOptions {

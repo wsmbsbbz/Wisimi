@@ -56,18 +56,18 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
     private static let endpoint = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
 
     private let session: URLSession
-    private let tokenProvider: @Sendable () throws -> String?
+    private let tokenProvider: @Sendable () async throws -> String?
     private let scanWindows: ChunkScanner
     private let encodeChunk: ChunkEncoder
 
     init(
         session: URLSession = .shared,
-        tokenProvider: (@Sendable () throws -> String?)? = nil,
+        tokenProvider: (@Sendable () async throws -> String?)? = nil,
         scanWindows: ChunkScanner? = nil,
         encodeChunk: ChunkEncoder? = nil
     ) {
         self.session = session
-        self.tokenProvider = tokenProvider ?? { try OpenRouterTokenStore().load() }
+        self.tokenProvider = tokenProvider ?? { try await MainActor.run { try OpenRouterTokenStore().load() } }
         self.scanWindows = scanWindows ?? { url in
             try await AcousticChunker.scanAudioWindows(from: url)
         }
@@ -89,7 +89,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         guard FileManager.default.fileExists(atPath: audioURL.path) else {
             throw AISubtitleError.missingAudioFile
         }
-        guard let credential = try tokenProvider(),
+        guard let credential = try await tokenProvider(),
               !credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AISubtitleError.openRouterTokenMissing
         }
@@ -144,7 +144,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
                 translateToChinese: translateToChinese
             )
 
-            let normalized = normalizeChunkCues(rawLines, chunk: chunk)
+            let normalized = Self.normalizeChunkCues(rawLines, chunk: chunk)
             let snapped = SubtitleCueSegmenter.snapTimestamps(
                 normalized,
                 to: chunk.speechIntervals,
@@ -402,19 +402,24 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         return validCues
     }
 
-    private func normalizeChunkCues(_ rawCues: [RawMultimodalCue], chunk: EncodedAudioChunk) -> [SubtitleLine] {
+    static func normalizeChunkCues(_ rawCues: [RawMultimodalCue], chunk: EncodedAudioChunk) -> [SubtitleLine] {
         var result: [SubtitleLine] = []
         result.reserveCapacity(rawCues.count)
         var cursor: TimeInterval = 0
+        let minCue = SubtitleCueSegmenter.minCueDuration
 
         for cue in rawCues {
             let orig = SubtitlePostProcessor.normalizeWhitespace(cue.orig)
             guard !orig.isEmpty else { continue }
-            let localStart = min(max(0, cue.start), max(0, chunk.duration - 0.3))
-            let monotonicStart = max(localStart, cursor)
-            let rawEnd = min(max(monotonicStart + SubtitleCueSegmenter.minCueDuration, cue.end), chunk.duration)
-            let localEnd = max(monotonicStart + SubtitleCueSegmenter.minCueDuration, rawEnd)
-            cursor = monotonicStart
+            guard cursor < chunk.duration - 0.05 else { break }
+
+            let maxStart = max(cursor, chunk.duration - minCue)
+            let monotonicStart = min(max(cue.start, cursor), maxStart)
+            let localEnd = min(
+                max(monotonicStart + minCue, cue.end),
+                max(monotonicStart + minCue, chunk.duration)
+            )
+            cursor = localEnd
 
             let zh = cue.zh.map(SubtitlePostProcessor.normalizeWhitespace)
             result.append(

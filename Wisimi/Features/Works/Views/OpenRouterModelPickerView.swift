@@ -226,11 +226,7 @@ struct AIMultimodalAudioConfigurationRows: View {
     @State private var isAdvancedExpanded = false
 
     private var effectiveSlug: String {
-        if preset == .custom {
-            let trimmed = customModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? AIMultimodalAudioModelPreset.gemini38Flash.rawValue : trimmed
-        }
-        return preset.rawValue
+        preset.resolvedModelID(custom: customModelID)
     }
 
     private var availability: AIModelAvailability {
@@ -244,36 +240,16 @@ struct AIMultimodalAudioConfigurationRows: View {
             }
         }
 
-        VStack(alignment: .leading, spacing: 4) {
-            Text(preset.subtitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            switch availability {
-            case .available(let info):
-                HStack(spacing: 6) {
-                    if let hint = info.hourlyMultimodalSubtitlePriceHint {
-                        Text(hint)
-                    }
-                    if let ctx = info.contextLengthText {
-                        Text("· \(ctx)")
-                    }
-                    if let duration = durationForEstimate,
-                       let est = AIModelCatalog.estimatedMultimodalCostText(slug: effectiveSlug, durationSeconds: duration, in: catalog) {
-                        Text("· 本次\(est)")
-                    }
+        OpenRouterModelStatusRows(
+            subtitle: preset.subtitle,
+            availability: availability,
+            hourlyPriceHint: { $0.hourlyMultimodalSubtitlePriceHint },
+            estimatedCostText: {
+                durationForEstimate.flatMap {
+                    AIModelCatalog.estimatedMultimodalCostText(slug: effectiveSlug, durationSeconds: $0, in: catalog)
                 }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-            case .notFoundInCatalog:
-                Label("该模型未在当前 OpenRouter 目录中找到，请确认拼写或从目录选择", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-            case .unknown:
-                EmptyView()
             }
-        }
+        )
 
         Picker("字幕风格", selection: $style) {
             ForEach(AITranslationStylePreset.allCases) { item in
@@ -288,27 +264,13 @@ struct AIMultimodalAudioConfigurationRows: View {
                 LabeledContent("从音频目录选择", value: preset == .custom ? effectiveSlug : "浏览全部")
             }
 
-            if preset == .custom {
-                TextField("自定义音频 Model ID（如 google/gemini-3.8-flash）", text: $customModelID)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.subheadline.monospaced())
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                LabeledContent("采样温度 (Temperature)", value: String(format: "%.2f", temperature))
-                    .monospacedDigit()
-                Slider(value: $temperature, in: 0.1...0.7, step: 0.05) {
-                    Text("采样温度")
-                }
-                .labelsHidden()
-            }
-
-            Picker("路由偏好", selection: $providerSort) {
-                ForEach(OpenRouterProviderSort.allCases) { item in
-                    Text(item.displayName).tag(item)
-                }
-            }
+            OpenRouterAdvancedParametersRows(
+                isCustom: preset == .custom,
+                customPlaceholder: "自定义音频 Model ID（如 google/gemini-3.8-flash）",
+                customModelID: $customModelID,
+                temperature: $temperature,
+                providerSort: $providerSort
+            )
         }
     }
 }
@@ -325,11 +287,7 @@ struct AITranslationConfigurationRows: View {
     @State private var isAdvancedExpanded = false
 
     private var effectiveSlug: String {
-        if preset == .custom {
-            let trimmed = customModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? AITranslationModelPreset.deepseekChat.rawValue : trimmed
-        }
-        return preset.rawValue
+        preset.resolvedModelID(custom: customModelID)
     }
 
     private var availability: AIModelAvailability {
@@ -343,36 +301,16 @@ struct AITranslationConfigurationRows: View {
             }
         }
 
-        VStack(alignment: .leading, spacing: 4) {
-            Text(preset.subtitle)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            switch availability {
-            case .available(let info):
-                HStack(spacing: 6) {
-                    if let hint = info.hourlyTranslationPriceHint {
-                        Text(hint)
-                    }
-                    if let ctx = info.contextLengthText {
-                        Text("· \(ctx)")
-                    }
-                    if let duration = durationForEstimate,
-                       let est = AIModelCatalog.estimatedCostText(slug: effectiveSlug, durationSeconds: duration, in: catalog) {
-                        Text("· 本次\(est)")
-                    }
+        OpenRouterModelStatusRows(
+            subtitle: preset.subtitle,
+            availability: availability,
+            hourlyPriceHint: { $0.hourlyTranslationPriceHint },
+            estimatedCostText: {
+                durationForEstimate.flatMap {
+                    AIModelCatalog.estimatedCostText(slug: effectiveSlug, durationSeconds: $0, in: catalog)
                 }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-            case .notFoundInCatalog:
-                Label("该模型未在当前 OpenRouter 目录中找到，可能已下线或拼写有误", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-            case .unknown:
-                EmptyView()
             }
-        }
+        )
 
         Picker("翻译风格", selection: $style) {
             ForEach(AITranslationStylePreset.allCases) { item in
@@ -387,26 +325,83 @@ struct AITranslationConfigurationRows: View {
                 LabeledContent("从 OpenRouter 目录选择", value: preset == .custom ? effectiveSlug : "浏览全部")
             }
 
-            if preset == .custom {
-                TextField("自定义 Model ID（如 deepseek/deepseek-chat）", text: $customModelID)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.subheadline.monospaced())
-            }
+            OpenRouterAdvancedParametersRows(
+                isCustom: preset == .custom,
+                customPlaceholder: "自定义 Model ID（如 deepseek/deepseek-chat）",
+                customModelID: $customModelID,
+                temperature: $temperature,
+                providerSort: $providerSort
+            )
+        }
+    }
+}
 
-            VStack(alignment: .leading, spacing: 6) {
-                LabeledContent("采样温度 (Temperature)", value: String(format: "%.2f", temperature))
-                    .monospacedDigit()
-                Slider(value: $temperature, in: 0.1...0.7, step: 0.05) {
-                    Text("采样温度")
-                }
-                .labelsHidden()
-            }
+private struct OpenRouterModelStatusRows: View {
+    let subtitle: String
+    let availability: AIModelAvailability
+    let hourlyPriceHint: (OpenRouterModelInfo) -> String?
+    let estimatedCostText: () -> String?
 
-            Picker("路由偏好", selection: $providerSort) {
-                ForEach(OpenRouterProviderSort.allCases) { item in
-                    Text(item.displayName).tag(item)
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(subtitle)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            switch availability {
+            case .available(let info):
+                HStack(spacing: 6) {
+                    if let hint = hourlyPriceHint(info) {
+                        Text(hint)
+                    }
+                    if let ctx = info.contextLengthText {
+                        Text("· \(ctx)")
+                    }
+                    if let est = estimatedCostText() {
+                        Text("· 本次\(est)")
+                    }
                 }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+            case .notFoundInCatalog:
+                Label("该模型未在当前 OpenRouter 目录中找到，可能已下线或拼写有误", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            case .unknown:
+                EmptyView()
+            }
+        }
+    }
+}
+
+private struct OpenRouterAdvancedParametersRows: View {
+    let isCustom: Bool
+    let customPlaceholder: String
+    @Binding var customModelID: String
+    @Binding var temperature: Double
+    @Binding var providerSort: OpenRouterProviderSort
+
+    var body: some View {
+        if isCustom {
+            TextField(customPlaceholder, text: $customModelID)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.subheadline.monospaced())
+        }
+
+        VStack(alignment: .leading, spacing: 6) {
+            LabeledContent("采样温度 (Temperature)", value: String(format: "%.2f", temperature))
+                .monospacedDigit()
+            Slider(value: $temperature, in: 0.1...0.7, step: 0.05) {
+                Text("采样温度")
+            }
+            .labelsHidden()
+        }
+
+        Picker("路由偏好", selection: $providerSort) {
+            ForEach(OpenRouterProviderSort.allCases) { item in
+                Text(item.displayName).tag(item)
             }
         }
     }

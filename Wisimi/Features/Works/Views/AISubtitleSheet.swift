@@ -91,26 +91,29 @@ struct AISubtitleSheet: View {
 
     init(
         context: AISubtitleSheetContext,
-        store: AISubtitleStore = .shared,
-        accountStore: OpenRouterAccountStore = .shared,
-        preferences: AISubtitlePreferences = .shared
+        store: AISubtitleStore? = nil,
+        accountStore: OpenRouterAccountStore? = nil,
+        preferences: AISubtitlePreferences? = nil
     ) {
+        let resolvedStore = store ?? .shared
+        let resolvedAccountStore = accountStore ?? .shared
+        let resolvedPreferences = preferences ?? .shared
         self.context = context
-        self.store = store
-        self.accountStore = accountStore
-        self.preferences = preferences
+        self.store = resolvedStore
+        self.accountStore = resolvedAccountStore
+        self.preferences = resolvedPreferences
         _selectedTrackIDs = State(initialValue: context.preselectedTrackIDs)
-        _sourceLanguage = State(initialValue: preferences.defaultSourceLanguage)
-        _translateToChinese = State(initialValue: context.forcedMode == .translateExistingSubtitle ? true : preferences.defaultTranslateToChinese)
-        _asrEngine = State(initialValue: preferences.defaultASREngine)
-        _multimodalModelPreset = State(initialValue: preferences.multimodalModelPreset)
-        _customMultimodalModelID = State(initialValue: preferences.customMultimodalModelID)
-        _translationEngine = State(initialValue: preferences.defaultTranslationEngine)
-        _modelPreset = State(initialValue: preferences.translationModelPreset)
-        _customModelID = State(initialValue: preferences.customTranslationModelID)
-        _translationStyle = State(initialValue: preferences.translationStyle)
-        _temperature = State(initialValue: preferences.temperature)
-        _providerSort = State(initialValue: preferences.providerSort)
+        _sourceLanguage = State(initialValue: resolvedPreferences.defaultSourceLanguage)
+        _translateToChinese = State(initialValue: context.forcedMode == .translateExistingSubtitle ? true : resolvedPreferences.defaultTranslateToChinese)
+        _asrEngine = State(initialValue: resolvedPreferences.defaultASREngine)
+        _multimodalModelPreset = State(initialValue: resolvedPreferences.multimodalModelPreset)
+        _customMultimodalModelID = State(initialValue: resolvedPreferences.customMultimodalModelID)
+        _translationEngine = State(initialValue: resolvedPreferences.defaultTranslationEngine)
+        _modelPreset = State(initialValue: resolvedPreferences.translationModelPreset)
+        _customModelID = State(initialValue: resolvedPreferences.customTranslationModelID)
+        _translationStyle = State(initialValue: resolvedPreferences.translationStyle)
+        _temperature = State(initialValue: resolvedPreferences.temperature)
+        _providerSort = State(initialValue: resolvedPreferences.providerSort)
     }
 
     private var selectedCandidates: [AISubtitleCandidate] {
@@ -159,11 +162,7 @@ struct AISubtitleSheet: View {
     }
 
     private var effectiveMultimodalModelID: String {
-        if multimodalModelPreset == .custom {
-            let trimmed = customMultimodalModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? AIMultimodalAudioModelPreset.gemini38Flash.rawValue : trimmed
-        }
-        return multimodalModelPreset.rawValue
+        multimodalModelPreset.resolvedModelID(custom: customMultimodalModelID)
     }
 
     private var shouldConfirmLongPaidTask: Bool {
@@ -171,11 +170,7 @@ struct AISubtitleSheet: View {
     }
 
     private var effectiveModelID: String {
-        if modelPreset == .custom {
-            let trimmed = customModelID.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? AITranslationModelPreset.deepseekChat.rawValue : trimmed
-        }
-        return modelPreset.rawValue
+        modelPreset.resolvedModelID(custom: customModelID)
     }
 
     private var summaryTaskText: String {
@@ -283,9 +278,9 @@ struct AISubtitleSheet: View {
                         if translationEngine == .appleOffline {
                             Text("使用 iOS 系统离线翻译，免费且无联网风控；需已在系统「翻译」中下载对应语言包。")
                         } else if totalDuration > 1800 {
-                            Text("所选音频总时长超过 30 分钟，使用 OpenRouter 将消耗个人账户额度；遇到策略限制的片段会自动降级。")
+                            Text("所选音频总时长超过 30 分钟，使用 OpenRouter 将消耗个人账户额度；遇到策略限制会暂停并提示原因，可更换模型重试。")
                         } else {
-                            Text("推荐 DeepSeek / Qwen 处理 ACG 日语对白；遇到策略限制的片段会自动降级。")
+                            Text("推荐 DeepSeek / Qwen 处理 ACG 日语对白；遇到策略限制会暂停并提示原因，不做隐蔽自动降级。")
                         }
                     }
                 }

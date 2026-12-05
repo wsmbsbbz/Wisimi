@@ -177,21 +177,18 @@ nonisolated struct AppleTranslationEngine: SubtitleTranslating {
 nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, @unchecked Sendable {
     private static let endpoint = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
     private let session: URLSession
-    private let tokenProvider: @Sendable () throws -> String?
-    private let fallbackEngine: any SubtitleTranslating
+    private let tokenProvider: @Sendable () async throws -> String?
     private let defaultOptions: AITranslationOptions
     private let batchSize = 25
 
     init(
         session: URLSession = .shared,
         model: String = AITranslationOptions.default.modelID,
-        tokenProvider: (@Sendable () throws -> String?)? = nil,
-        fallbackEngine: any SubtitleTranslating = AppleTranslationEngine()
+        tokenProvider: (@Sendable () async throws -> String?)? = nil
     ) {
         self.session = session
         self.defaultOptions = AITranslationOptions(modelID: model)
-        self.tokenProvider = tokenProvider ?? { try OpenRouterTokenStore().load() }
-        self.fallbackEngine = fallbackEngine
+        self.tokenProvider = tokenProvider ?? { try await MainActor.run { try OpenRouterTokenStore().load() } }
     }
 
     func translate(
@@ -201,14 +198,13 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, @unche
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> TranslationBatchResult {
         guard !lines.isEmpty else { return TranslationBatchResult(lines: [], degradedCount: 0) }
-        guard let credential = try tokenProvider(), !credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard let credential = try await tokenProvider(), !credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AISubtitleError.openRouterTokenMissing
         }
         let effectiveOptions = options.modelID.isEmpty ? defaultOptions : options
 
         var output: [SubtitleLine] = []
         output.reserveCapacity(lines.count)
-        var degradedCount = 0
 
         for batchStart in stride(from: 0, to: lines.count, by: batchSize) {
             try Task.checkCancellation()
@@ -217,50 +213,28 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, @unche
             let contextStart = max(0, batchStart - 2)
             let contextLines = Array(lines[contextStart..<batchStart]).map(\.originalText)
 
-            do {
-                let mapped = try await translateBatch(
-                    batch,
-                    contextLines: contextLines,
-                    sourceLanguage: sourceLanguage,
-                    options: effectiveOptions,
-                    credential: credential
+            let mapped = try await translateBatch(
+                batch,
+                contextLines: contextLines,
+                sourceLanguage: sourceLanguage,
+                options: effectiveOptions,
+                credential: credential
+            )
+            for (index, line) in batch.enumerated() {
+                guard let translated = mapped[index],
+                      !translated.isEmpty,
+                      !RefusalDetector.isRefusalText(translated) else {
+                    throw AISubtitleError.translationFailed("模型拒绝处理或漏译第 \(batchStart + index + 1) 句，请更换模型重试")
+                }
+                output.append(
+                    SubtitleLine(id: line.id, start: line.start, end: line.end, originalText: line.originalText, translatedText: translated)
                 )
-                for (index, line) in batch.enumerated() {
-                    if let translated = mapped[index],
-                       !translated.isEmpty,
-                       !RefusalDetector.isRefusalText(translated) {
-                        output.append(
-                            SubtitleLine(id: line.id, start: line.start, end: line.end, originalText: line.originalText, translatedText: translated)
-                        )
-                    } else {
-                        let fallbackResult = try? await fallbackEngine.translate([line], sourceLanguage: sourceLanguage, options: effectiveOptions) { _ in }
-                        if let fallbackLine = fallbackResult?.lines.first, fallbackLine.isBilingual {
-                            output.append(fallbackLine)
-                        } else {
-                            output.append(line)
-                        }
-                        degradedCount += 1
-                    }
-                }
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch let error as AISubtitleError where error == .openRouterInvalidCredential || error == .openRouterInsufficientCredit {
-                throw error
-            } catch {
-                // Content-filter refusal, malformed JSON, or transient batch failure: degrade only this batch.
-                if let fallbackResult = try? await fallbackEngine.translate(batch, sourceLanguage: sourceLanguage, options: effectiveOptions, onProgress: { _ in }) {
-                    output.append(contentsOf: fallbackResult.lines)
-                    degradedCount += batch.count
-                } else {
-                    output.append(contentsOf: batch)
-                    degradedCount += batch.count
-                }
             }
 
             onProgress(Double(batchEnd) / Double(lines.count))
         }
 
-        return TranslationBatchResult(lines: output, degradedCount: degradedCount)
+        return TranslationBatchResult(lines: output, degradedCount: 0)
     }
 
     private func translateBatch(

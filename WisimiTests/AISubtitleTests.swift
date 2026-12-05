@@ -91,23 +91,15 @@ struct AISubtitleTests {
         #expect(processed[1].originalText == "ゆっくり休んで")
     }
 
-    @Test func openRouterTranslationParsingRefusalAndFallback() async throws {
+    @Test func openRouterTranslationParsingAndStrictRefusal() async throws {
         defer { AISubtitleHTTPStub.reset() }
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [AISubtitleHTTPStub.self]
         let session = URLSession(configuration: config)
 
-        let fallback = StubTranslator(resultHandler: { lines in
-            let converted = lines.map {
-                SubtitleLine(id: $0.id, start: $0.start, end: $0.end, originalText: $0.originalText, translatedText: "兜底：\($0.originalText)")
-            }
-            return TranslationBatchResult(lines: converted, degradedCount: 0)
-        })
-
         let engine = OpenRouterTranslationEngine(
             session: session,
-            tokenProvider: { "test-openrouter-key" },
-            fallbackEngine: fallback
+            tokenProvider: { "test-openrouter-key" }
         )
 
         // 1. Normal JSON response wrapped in markdown code fences
@@ -124,15 +116,21 @@ struct AISubtitleTests {
         #expect(normalResult.degradedCount == 0)
         #expect(normalResult.lines.map(\.translatedText) == ["你好呀", "晚安"])
 
-        // 2. Content-filter refusal degrades cleanly without writing refusal prose
+        // 2. Content-filter refusal throws explicitly without silent fallback
         AISubtitleHTTPStub.respond = { _ in
             let body = #"{"choices":[{"message":{"content":"I'm sorry, I cannot translate explicit content."},"finish_reason":"content_filter"}]}"#
             return (200, body)
         }
-        let degradedResult = try await engine.translate(sample, sourceLanguage: .japanese) { _ in }
-        #expect(degradedResult.degradedCount == 2)
-        #expect(degradedResult.lines[0].translatedText == "兜底：こんにちは")
-        #expect(!degradedResult.lines[0].text.contains("sorry"))
+        do {
+            _ = try await engine.translate(sample, sourceLanguage: .japanese) { _ in }
+            Issue.record("Expected content_filter to throw explicitly")
+        } catch let error as AISubtitleError {
+            if case .translationFailed = error {
+                // Expected explicit failure
+            } else {
+                Issue.record("Unexpected error: \(error)")
+            }
+        }
 
         // 3. Fatal 401 propagates credential error
         AISubtitleHTTPStub.respond = { _ in (401, "{}") }
@@ -708,6 +706,24 @@ struct AISubtitleTests {
         #expect(merged.contains { $0.originalText == "それはちがうよ" })
         #expect(!merged.contains { $0.originalText == "それはち" })
 
+        // 2b. Non-overlapping monotonic timestamp normalization
+        let dummyChunk = EncodedAudioChunk(
+            index: 0,
+            totalCount: 1,
+            startOffset: 100.0,
+            duration: 20.0,
+            overlapLeadSeconds: 0,
+            m4aData: Data(),
+            speechIntervals: []
+        )
+        let overlappingCues = [
+            RawMultimodalCue(start: 1.0, end: 5.0, orig: "一句目", zh: "第一句"),
+            RawMultimodalCue(start: 3.0, end: 7.0, orig: "二句目", zh: "第二句")
+        ]
+        let normalizedCues = OpenRouterMultimodalSubtitleEngine.normalizeChunkCues(overlappingCues, chunk: dummyChunk)
+        #expect(normalizedCues.count == 2)
+        #expect(normalizedCues[1].start >= normalizedCues[0].end)
+
         // 3. Long cue splitting preserves <=28 CJK char guardrail
         let longLine = SubtitleLine(
             start: 0.0,
@@ -935,6 +951,49 @@ struct AISubtitleTests {
             trackKey: AISubtitleKey.trackKey(for: track)
         )
         #expect(loaded?.first?.translatedText == "呐，小M。")
+
+        // Verify retryFailed preserves progress on openRouter job and refreshes options from preferences
+        let failedJob = AISubtitleJob(
+            id: UUID(),
+            localWorkID: imported.id,
+            workTitle: imported.title,
+            trackID: track.id,
+            trackKey: AISubtitleKey.trackKey(for: track),
+            trackTitle: track.title,
+            audioURLString: try #require(track.playbackURL?.absoluteString),
+            existingSubtitleURLString: nil,
+            duration: 180,
+            mode: .transcribeAudio,
+            sourceLanguage: .japanese,
+            translateToChinese: true,
+            asrEngine: .openRouter,
+            multimodalOptions: AIMultimodalSubtitleOptions(modelID: "google/gemini-3.8-flash"),
+            translationEngine: .appleOffline,
+            status: .failed,
+            progress: 0.52,
+            errorMessage: "failed",
+            degradedCueCount: 0,
+            hasIntermediateTranscript: false,
+            createdAt: Date()
+        )
+        let retryQueueURL = root.appendingPathComponent("retry-queue.json")
+        try JSONEncoder().encode([failedJob]).write(to: retryQueueURL, options: .atomic)
+        let retryPrefs = AISubtitlePreferences(defaults: defaults)
+        retryPrefs.applySelectedMultimodalModelSlug("google/gemini-4-hydrogen")
+        let retryStore = AISubtitleStore(
+            storage: AISubtitleStorage(directory: libraryDir),
+            transcriber: appleStub,
+            multimodalEngine: multimodalStub,
+            appleTranslator: translatorStub,
+            openRouterTranslator: translatorStub,
+            queueURL: retryQueueURL,
+            library: library,
+            preferences: retryPrefs
+        )
+        #expect(retryStore.jobs.first?.progress == 0.52)
+        retryStore.retryFailed(localWorkID: imported.id)
+        try await waitUntil { retryStore.jobs.first?.status == .completed }
+        #expect(retryStore.jobs.first?.multimodalOptions.modelID == "google/gemini-4-hydrogen")
     }
 
     private static func chatCompletionJSON(content: String, finishReason: String) throws -> String {

@@ -58,13 +58,14 @@ final class OpenRouterAccountStore {
     @ObservationIgnored private let session: URLSession
 
     init(
-        tokenStore: OpenRouterTokenStore = OpenRouterTokenStore(),
+        tokenStore: OpenRouterTokenStore? = nil,
         session: URLSession = .shared
     ) {
-        self.tokenStore = tokenStore
+        let store = tokenStore ?? OpenRouterTokenStore()
+        self.tokenStore = store
         self.session = session
-        try? tokenStore.prepareForBackgroundAccess()
-        self.isConfigured = tokenStore.isConfigured
+        try? store.prepareForBackgroundAccess()
+        self.isConfigured = store.isConfigured
     }
 
     func token() throws -> String? {
