@@ -179,18 +179,6 @@ struct AISubtitleSheet: View {
         modelPreset.resolvedModelID(custom: customModelID)
     }
 
-    private var summaryTaskText: String {
-        let transcodeCount = selectedCandidates.filter { effectiveMode(for: $0) == .transcribeAudio }.count
-        let translateCount = selectedCandidates.count - transcodeCount
-        if transcodeCount > 0 && translateCount > 0 {
-            return "\(transcodeCount) 条语音转字幕，\(translateCount) 条翻译现有字幕"
-        } else if translateCount > 0 {
-            return "翻译现有外文字幕"
-        } else {
-            return "音频语音识别生成字幕"
-        }
-    }
-
     var body: some View {
         NavigationStack {
             Form {
@@ -216,9 +204,6 @@ struct AISubtitleSheet: View {
                 }
 
                 Section {
-                    LabeledContent("处理方式", value: summaryTaskText)
-                        .font(.subheadline)
-
                     Picker("原声语言", selection: $sourceLanguage) {
                         ForEach(AISubtitleLanguage.allCases) { lang in
                             Text(lang.displayName).tag(lang)
@@ -256,10 +241,8 @@ struct AISubtitleSheet: View {
                 } header: {
                     Text("识别与语言")
                 } footer: {
-                    if usesCloudMultimodal {
-                        Text("会在静音停顿处切分为 48kbps 单声道 M4A 上传至 OpenRouter 原生音频模型，一次推理完成听写、去噪与中文意译，支持按切片断点续传（不做隐蔽自动降级）。")
-                    } else {
-                        Text("AI 字幕独立保存，不会覆盖作品原配字幕；耳语、气音或纯声效段落可能留白。")
+                    if usesCloudMultimodal && totalDuration > 900 {
+                        Text("所选音频超过 15 分钟，将按 OpenRouter 账户额度计费。")
                     }
                 }
 
@@ -286,11 +269,9 @@ struct AISubtitleSheet: View {
                         Text("翻译设置")
                     } footer: {
                         if translationEngine == .appleOffline {
-                            Text("使用 iOS 系统离线翻译，免费且无联网风控；需已在系统「翻译」中下载对应语言包。")
+                            Text("需已在系统「翻译」中下载对应语言包。")
                         } else if totalDuration > 1800 {
-                            Text("所选音频总时长超过 30 分钟，使用 OpenRouter 将消耗个人账户额度；遇到策略限制会暂停并提示原因，可更换模型重试。")
-                        } else {
-                            Text("推荐 DeepSeek / Qwen 处理 ACG 日语对白；遇到策略限制会暂停并提示原因，不做隐蔽自动降级。")
+                            Text("所选音频超过 30 分钟，将消耗个人 OpenRouter 账户额度。")
                         }
                     }
                 }
@@ -418,17 +399,6 @@ struct AISubtitleSheet: View {
     private func submitAndDismiss() {
         guard !isSubmitting else { return }
         isSubmitting = true
-        preferences.defaultSourceLanguage = sourceLanguage
-        preferences.defaultTranslateToChinese = translateToChinese
-        preferences.defaultASREngine = asrEngine
-        preferences.multimodalModelPreset = multimodalModelPreset
-        preferences.customMultimodalModelID = customMultimodalModelID
-        preferences.defaultTranslationEngine = translationEngine
-        preferences.translationModelPreset = modelPreset
-        preferences.customTranslationModelID = customModelID
-        preferences.translationStyle = translationStyle
-        preferences.temperature = temperature
-        preferences.providerSort = providerSort
 
         let items = selectedCandidates.map { candidate in
             AISubtitleRequestItem(
@@ -484,22 +454,27 @@ struct AISubtitleStatusCard: View {
                     }
                 }
 
+                let firstError = store.jobs(forLocalWork: localWorkID).first(where: { $0.status == .failed })?.errorMessage
                 if let currentTitle = summary.currentTitle {
                     Text(summary.statusLine.map { "\(currentTitle) · \($0)" } ?? currentTitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 } else if summary.failedCount > 0 {
-                    Text("有 \(summary.failedCount) 条音轨生成失败，可点击重试。")
+                    let message = firstError.map {
+                        summary.failedCount > 1 ? "\(summary.failedCount) 条失败 · \($0)" : $0
+                    } ?? "有 \(summary.failedCount) 条音轨生成失败。"
+                    Text(message)
                         .font(.caption)
                         .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 } else if summary.pausedCount > 0 {
-                    Text("有 \(summary.pausedCount) 条音轨已暂停。")
+                    Text("\(summary.pausedCount) 条已暂停")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
-                if let firstError = store.jobs(forLocalWork: localWorkID).first(where: { $0.status == .failed })?.errorMessage {
+                if summary.currentTitle != nil, let firstError {
                     Text(firstError)
                         .font(.caption)
                         .foregroundStyle(.red)

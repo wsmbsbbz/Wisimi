@@ -1,7 +1,6 @@
 import SwiftUI
 
-private let maxTagRows = 10
-private let tagRowHeight: CGFloat = 30
+private let maxCardTags = 4
 
 struct WorkRow: View {
     let work: WorkCardSummary
@@ -60,7 +59,7 @@ private struct TitleBlock: View {
     var body: some View {
         Text(work.title)
             .font(.subheadline.weight(.semibold))
-            .lineLimit(10)
+            .lineLimit(3)
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -70,7 +69,6 @@ private struct TitleBlock: View {
 private struct WorkChipsFlow: View {
     let work: WorkCardSummary
     let maxWidth: CGFloat
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         ChipFlowLayout(spacing: 6) {
@@ -97,13 +95,14 @@ private struct WorkChipsFlow: View {
                 CircleChip(text: circle)
             }
 
-            ForEach(work.tags) { tag in
+            ForEach(work.tags.prefix(maxCardTags)) { tag in
                 TagChip(text: tag.name)
+            }
+            if work.tags.count > maxCardTags {
+                TagChip(text: "+\(work.tags.count - maxCardTags)")
             }
         }
         .frame(width: maxWidth, alignment: .leading)
-        .frame(maxHeight: dynamicTypeSize.isAccessibilitySize ? nil : CGFloat(maxTagRows) * tagRowHeight, alignment: .top)
-        .clipped()
     }
 }
 

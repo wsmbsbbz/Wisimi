@@ -588,8 +588,7 @@ private struct SubtitleToolbarView: View {
     private var shouldShow: Bool {
         guard player.workReference?.localID != nil, !player.subtitles.isEmpty else { return false }
         return player.availableSubtitleSources.count > 1
-            || player.hasBilingualSubtitles
-            || player.activeSubtitleSource == .original
+            || (!player.hasBilingualSubtitles && player.activeSubtitleSource == .original)
     }
 
     var body: some View {
@@ -629,7 +628,7 @@ private struct SubtitleToolbarView: View {
             .pickerStyle(.segmented)
             .frame(maxWidth: 150)
         } else {
-            Text(player.activeSubtitleSource == .aiGenerated ? "AI 字幕" : "原配字幕")
+            Text("原配字幕")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
         }
@@ -637,18 +636,7 @@ private struct SubtitleToolbarView: View {
 
     @ViewBuilder
     private var modeOrTranslateControls: some View {
-        if player.hasBilingualSubtitles {
-            Button {
-                player.cycleSubtitleDisplayMode()
-            } label: {
-                Label(player.subtitleDisplayMode.displayName, systemImage: "textformat")
-                    .font(.caption.weight(.medium))
-                    .frame(minHeight: 32)
-            }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("subtitle-list-mode-cycle")
-            .sensoryFeedback(.selection, trigger: player.subtitleDisplayMode)
-        } else if player.activeSubtitleSource == .original {
+        if !player.hasBilingualSubtitles && player.activeSubtitleSource == .original {
             Button("译为中文", systemImage: "character.bubble", action: translateCurrent)
                 .font(.caption.weight(.medium))
                 .buttonStyle(.bordered)

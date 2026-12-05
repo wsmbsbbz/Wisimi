@@ -13,6 +13,8 @@ struct TrackBrowserView: View {
     var onOpenLocalLibrary: (() -> Void)? = nil
     var onDeleteEntries: (([DownloadEntry]) -> Void)? = nil
     var onRequestAISubtitle: ((TrackNode, AISubtitleTaskMode?) -> Void)? = nil
+    var batchSubtitleActionTitle: String? = nil
+    var onOpenBatchAISubtitle: (() -> Void)? = nil
     @State private var activePreview: TrackPreview?
     @State private var downloads = DownloadStore.shared
     @State private var aiSubtitles = AISubtitleStore.shared
@@ -340,6 +342,14 @@ struct TrackBrowserView: View {
                 .foregroundStyle(.secondary)
 
             Spacer()
+
+            if let batchSubtitleActionTitle, let onOpenBatchAISubtitle {
+                Button(batchSubtitleActionTitle, systemImage: "captions.bubble", action: onOpenBatchAISubtitle)
+                    .font(.subheadline)
+                    .labelStyle(.titleAndIcon)
+                    .frame(minHeight: 44)
+                    .disabled(isSelecting)
+            }
 
             if onlineWork != nil || (downloadManagedWorkID != nil && onDeleteEntries != nil) {
                 Button(isSelecting ? "完成" : "选择") {

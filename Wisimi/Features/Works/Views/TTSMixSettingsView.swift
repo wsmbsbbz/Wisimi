@@ -24,7 +24,7 @@ struct TTSMixSettingsSheet: View {
                 Section {
                     Toggle("开启混音", isOn: $settings.isEnabled)
                 } footer: {
-                    Text("开启后会预先生成当前字幕和接下来的五条旁白；付费服务不可用时会回退到 Edge TTS。")
+                    Text("预生成接下来 5 条旁白；付费服务不可用时回退 Edge TTS。")
                 }
 
                 TTSModelSettingsSection(settings: settings)
@@ -126,10 +126,6 @@ private struct TTSVoiceSettingsSection: View {
                 }
             } header: {
                 Text(settings.model.capabilities.supportsExpressionSelection ? "音色与表达" : "音色")
-            } footer: {
-                if settings.model.capabilities.supportsExpressionSelection {
-                    Text("只显示当前模型已经验证可用的表达选项。")
-                }
             }
         }
     }
@@ -181,10 +177,6 @@ private struct TTSAudioControlsSection: View {
             }
         } header: {
             Text("声音")
-        } footer: {
-            if settings.model == .minimaxTurbo || settings.model == .minimaxHD {
-                Text("MiniMax 语速可在 0.5x～2.0x 之间调整。")
-            }
         }
     }
 
@@ -270,8 +262,6 @@ private struct AISubtitleSettingsSection: View {
             }
         } header: {
             Text("字幕生成与翻译")
-        } footer: {
-            Text("OpenRouter 云端模式使用原生音频大模型一次推理完成听写、去噪与中文意译；系统离线模式完全免费但对耳语较弱。")
         }
     }
 }

@@ -298,7 +298,20 @@ struct LocalWorkDetailView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         DetailHero(work: loaded.work)
-                        sourceSection
+                        if let onlineID = onlineWorkID {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 12) {
+                                    onlineSourceLabel(onlineID)
+                                    Spacer(minLength: 8)
+                                    onlineDetailButton(onlineID)
+                                }
+                                VStack(alignment: .leading, spacing: 8) {
+                                    onlineSourceLabel(onlineID)
+                                    onlineDetailButton(onlineID)
+                                }
+                            }
+                            .padding(.horizontal, 4)
+                        }
                         if let warning = loaded.metadataWarning {
                             Text(warning).font(.footnote).foregroundStyle(.secondary)
                         }
@@ -309,9 +322,11 @@ struct LocalWorkDetailView: View {
                         if aiSummary.hasVisibleActivity {
                             AISubtitleStatusCard(summary: aiSummary, localWorkID: id, store: aiSubtitles)
                         }
-                        if !playableCandidates(in: loaded.tracks).isEmpty {
-                            aiSubtitleActionCard(work: loaded)
-                        }
+                        let candidates = playableCandidates(in: loaded.tracks)
+                        let incompleteCount = candidates.filter(\.needsCompletion).count
+                        let subtitleActionTitle: String? = candidates.isEmpty
+                            ? nil
+                            : (incompleteCount > 0 ? "AI 字幕" : "管理字幕")
                         InfoCard {
                             TrackBrowserView(
                                 work: loaded.work,
@@ -324,6 +339,10 @@ struct LocalWorkDetailView: View {
                                 onDeleteEntries: { entries in pendingEntriesDeletion = entries },
                                 onRequestAISubtitle: { track, forcedMode in
                                     openSubtitleSheet(for: loaded, singleTrack: track, forcedMode: forcedMode)
+                                },
+                                batchSubtitleActionTitle: subtitleActionTitle,
+                                onOpenBatchAISubtitle: subtitleActionTitle == nil ? nil : {
+                                    openSubtitleSheet(for: loaded, singleTrack: nil, forcedMode: nil)
                                 }
                             )
                         }
@@ -409,36 +428,6 @@ struct LocalWorkDetailView: View {
         }
     }
 
-    @ViewBuilder
-    private var sourceSection: some View {
-        if let onlineID = onlineWorkID {
-            InfoCard {
-                if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 10) {
-                        onlineSourceLabel(onlineID)
-                        onlineDetailButton(onlineID)
-                    }
-                } else {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 12) {
-                            onlineSourceLabel(onlineID)
-                            Spacer(minLength: 8)
-                            onlineDetailButton(onlineID)
-                        }
-                        VStack(alignment: .leading, spacing: 10) {
-                            onlineSourceLabel(onlineID)
-                            onlineDetailButton(onlineID)
-                        }
-                    }
-                }
-            }
-        } else {
-            Label("从文件导入", systemImage: "folder")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-    }
-
     private func onlineSourceLabel(_ onlineID: Int) -> some View {
         Label("来自 asmr.one · RJ\(String(onlineID))", systemImage: "arrow.down.circle")
             .font(.subheadline)
@@ -451,7 +440,7 @@ struct LocalWorkDetailView: View {
         if let onOpenOnlineWork {
             Button("查看在线详情") { onOpenOnlineWork(onlineID) }
                 .buttonStyle(.bordered)
-                .frame(minHeight: 44)
+                .controlSize(.small)
         }
     }
 
@@ -484,55 +473,6 @@ struct LocalWorkDetailView: View {
     private func playableCandidates(in tracks: [TrackNode]) -> [AISubtitleCandidate] {
         let records = aiSubtitles.recordsByWork[id] ?? [:]
         return AISubtitleCandidate.collect(in: tracks, records: records)
-    }
-
-    private func aiSubtitleActionCard(work: SourceWork) -> some View {
-        let candidates = playableCandidates(in: work.tracks)
-        let incompleteCount = candidates.filter(\.needsCompletion).count
-        let subtitleText = incompleteCount > 0
-            ? "有 \(incompleteCount) 条音轨可生成或翻译中文字幕"
-            : "已全部生成 AI 字幕，可随时重新生成"
-        let buttonTitle = incompleteCount > 0 ? "AI 补齐字幕" : "管理 AI 字幕"
-
-        return InfoCard {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 10) {
-                    aiSubtitleCardLabel(subtitleText)
-                    aiSubtitleActionButton(buttonTitle, work: work)
-                }
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) {
-                        aiSubtitleCardLabel(subtitleText)
-                        Spacer(minLength: 8)
-                        aiSubtitleActionButton(buttonTitle, work: work)
-                    }
-                    VStack(alignment: .leading, spacing: 10) {
-                        aiSubtitleCardLabel(subtitleText)
-                        aiSubtitleActionButton(buttonTitle, work: work)
-                    }
-                }
-            }
-        }
-    }
-
-    private func aiSubtitleCardLabel(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label("AI 字幕增强", systemImage: "captions.bubble")
-                .font(.subheadline.weight(.medium))
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func aiSubtitleActionButton(_ title: String, work: SourceWork) -> some View {
-        Button(title) {
-            openSubtitleSheet(for: work, singleTrack: nil, forcedMode: nil)
-        }
-        .buttonStyle(.borderedProminent)
-        .frame(minHeight: 44)
     }
 
     private func openSubtitleSheet(

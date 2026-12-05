@@ -493,10 +493,21 @@ private struct MiniPlayerBar: View {
                         Text(player.currentTrack?.title ?? "未播放")
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
-                        Text(player.playbackError ?? (player.playbackState == .preparing ? "正在准备播放…" : player.currentSubtitle?.text ?? player.workTitle))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        if let error = player.playbackError {
+                            Label(error, systemImage: "exclamationmark.circle")
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                                .lineLimit(2)
+                        } else {
+                            let subtitleLine = player.currentSubtitle.map {
+                                $0.displayText(for: player.subtitleDisplayMode)
+                                    .replacingOccurrences(of: "\n", with: " · ")
+                            }
+                            Text(player.playbackState == .preparing ? "正在准备播放…" : subtitleLine ?? player.workTitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
 
                     Spacer()
