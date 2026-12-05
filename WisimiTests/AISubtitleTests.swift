@@ -1038,6 +1038,167 @@ struct AISubtitleTests {
         #expect(job.statusLine == "翻译中 45%")
     }
 
+    @Test func openRouterTranslationCheckpointResumesRemainingBatch() async throws {
+        defer { AISubtitleHTTPStub.reset() }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AISubtitleHTTPStub.self]
+        let session = URLSession(configuration: config)
+        let engine = OpenRouterTranslationEngine(session: session) { "sk-or-test" }
+
+        let lines = (0..<30).map { i in
+            SubtitleLine(start: Double(i), end: Double(i) + 0.8, text: "line-\(i)")
+        }
+
+        var requestBatchSizes: [Int] = []
+        AISubtitleHTTPStub.respond = { request in
+            let data = request.httpBody ?? Data()
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let messages = json?["messages"] as? [[String: Any]]
+            let userContent = messages?.last?["content"] as? String ?? "{}"
+            let payload = try JSONSerialization.jsonObject(with: Data(userContent.utf8)) as? [String: Any]
+            let items = payload?["items"] as? [[String: Any]] ?? []
+            requestBatchSizes.append(items.count)
+
+            if requestBatchSizes.count == 1 {
+                let translated = items.enumerated().map { idx, _ in ["i": idx, "t": "译文-\(idx)"] }
+                let content = String(decoding: try JSONSerialization.data(withJSONObject: translated), as: UTF8.self)
+                return (200, try Self.chatCompletionJSON(content: content, finishReason: "stop"))
+            }
+            return (429, #"{"error":{"message":"rate limited"}}"#)
+        }
+
+        let recorded = TranslationCheckpointRecorder()
+        do {
+            _ = try await engine.translate(
+                lines,
+                sourceLanguage: .japanese,
+                options: .default,
+                checkpoint: nil,
+                onCheckpoint: { await recorded.append($0) },
+                onProgress: { _ in }
+            )
+            Issue.record("Expected batch 2 HTTP 429 error")
+        } catch let error as AISubtitleError {
+            #expect(error == .openRouterRateLimited)
+        }
+
+        let savedCheckpoints = await recorded.items
+        #expect(savedCheckpoints.count == 1)
+        #expect(savedCheckpoints[0].completedCount == 25)
+        #expect(savedCheckpoints[0].totalCount == 30)
+        #expect(requestBatchSizes == [25, 5])
+
+        requestBatchSizes.removeAll()
+        AISubtitleHTTPStub.respond = { request in
+            let data = request.httpBody ?? Data()
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let messages = json?["messages"] as? [[String: Any]]
+            let userContent = messages?.last?["content"] as? String ?? "{}"
+            let payload = try JSONSerialization.jsonObject(with: Data(userContent.utf8)) as? [String: Any]
+            let items = payload?["items"] as? [[String: Any]] ?? []
+            requestBatchSizes.append(items.count)
+            let translated = items.enumerated().map { idx, _ in ["i": idx, "t": "续译-\(idx)"] }
+            let content = String(decoding: try JSONSerialization.data(withJSONObject: translated), as: UTF8.self)
+            return (200, try Self.chatCompletionJSON(content: content, finishReason: "stop"))
+        }
+
+        let resumed = try await engine.translate(
+            lines,
+            sourceLanguage: .japanese,
+            options: .default,
+            checkpoint: savedCheckpoints[0],
+            onCheckpoint: { await recorded.append($0) },
+            onProgress: { _ in }
+        )
+        #expect(requestBatchSizes == [5])
+        #expect(resumed.lines.count == 30)
+        #expect(resumed.lines[0].translatedText == "译文-0")
+        #expect(resumed.lines[29].translatedText == "续译-4")
+    }
+
+    @Test func backgroundSystemSuspensionAutoResumesWhileUserPauseStaysPaused() async throws {
+        let root = try Self.makeTempDir("bg-resume")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let importInput = root.appendingPathComponent("input/作品", isDirectory: true)
+        try FileManager.default.createDirectory(at: importInput, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: importInput.appendingPathComponent("01.mp3"))
+        try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: importInput.appendingPathComponent("02.mp3"))
+
+        let libraryDir = root.appendingPathComponent("LocalWorks", isDirectory: true)
+        let library = LocalWorkLibrary(directory: libraryDir, requiresSecurityScope: false)
+        let imported = try await library.importWork(try await library.inspect(importInput))
+        let tracks = try await library.loadWork(imported.id).tracks
+        let track1 = try #require(tracks.first)
+        let track2 = try #require(tracks.last)
+
+        let bgStub = StubBackgroundExecutor()
+        var startedTrack1 = false
+        let gatedTranscriber = GatedStubTranscriber(
+            lines: [SubtitleLine(start: 0, end: 2, text: "おはよう")],
+            onStarted: { startedTrack1 = true }
+        )
+        let translator = StubTranslator(resultHandler: { lines in
+            let out = lines.map {
+                SubtitleLine(id: $0.id, start: $0.start, end: $0.end, originalText: $0.originalText, translatedText: "早上好")
+            }
+            return TranslationBatchResult(lines: out, degradedCount: 0)
+        })
+
+        let queueURL = root.appendingPathComponent("bg-queue.json")
+        let store = AISubtitleStore(
+            storage: AISubtitleStorage(directory: libraryDir),
+            transcriber: gatedTranscriber,
+            appleTranslator: translator,
+            openRouterTranslator: translator,
+            backgroundExecutor: bgStub,
+            queueURL: queueURL,
+            library: library
+        )
+
+        store.enqueue(
+            items: [
+                AISubtitleRequestItem(localWorkID: imported.id, workTitle: imported.title, track: track1, existingSubtitleURL: nil, mode: .transcribeAudio),
+                AISubtitleRequestItem(localWorkID: imported.id, workTitle: imported.title, track: track2, existingSubtitleURL: nil, mode: .transcribeAudio)
+            ],
+            sourceLanguage: .japanese,
+            translateToChinese: true,
+            translationEngine: .appleOffline
+        )
+        #expect(bgStub.preparePermissionCount == 1)
+
+        try await waitUntil { startedTrack1 && store.jobs.first(where: { $0.trackID == track1.id })?.status == .transcribing }
+
+        // User explicitly pauses track2 while track1 is active
+        let job2ID = try #require(store.jobs.first(where: { $0.trackID == track2.id })?.id)
+        store.pause(jobID: job2ID)
+        #expect(store.jobs.first(where: { $0.id == job2ID })?.pauseReason == .userInitiated)
+
+        // Simulate OS expiring background window while track1 is running
+        bgStub.simulateExpiration()
+        let job1ID = try #require(store.jobs.first(where: { $0.trackID == track1.id })?.id)
+        let suspendedJob1 = try #require(store.jobs.first(where: { $0.id == job1ID }))
+        #expect(suspendedJob1.status == .paused)
+        #expect(suspendedJob1.pauseReason == .systemSuspended)
+        #expect(suspendedJob1.statusLine == "等待自动继续")
+        #expect(store.summary(forLocalWork: imported.id).systemSuspendedCount == 1)
+
+        // Returning to foreground auto-resumes track1 (systemSuspended) while keeping track2 (userInitiated) paused
+        await gatedTranscriber.releaseGate()
+        store.handleAppDidBecomeActive()
+        try await waitUntil { store.jobs.first(where: { $0.id == job1ID })?.status == .completed }
+
+        let finalJob2 = try #require(store.jobs.first(where: { $0.id == job2ID }))
+        #expect(finalJob2.status == .paused)
+        #expect(finalJob2.pauseReason == .userInitiated)
+        #expect(bgStub.endRunSuccessHistory.contains(true))
+        #expect(bgStub.completedNotifications.count == 1)
+
+        // Playback stopping while active triggers grace window hook
+        store.handlePlaybackStateChanged(wantsPlayback: false)
+        #expect(bgStub.graceWindowRequestCount == 1)
+    }
+
     private static func chatCompletionJSON(content: String, finishReason: String) throws -> String {
         let obj: [String: Any] = [
             "choices": [
@@ -1095,11 +1256,45 @@ private actor StubTranscriber: AudioTranscriptionProviding {
         audioURL: URL,
         language: AISubtitleLanguage,
         modelID: String?,
+        checkpoint: AISubtitleChunkCheckpoint?,
+        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
         callCount += 1
         lastModelID = modelID
         onProgress(0.5)
+        onProgress(1.0)
+        return lines
+    }
+}
+
+private actor GatedStubTranscriber: AudioTranscriptionProviding {
+    private let lines: [SubtitleLine]
+    private let onStarted: @MainActor @Sendable () -> Void
+    private var released = false
+
+    init(lines: [SubtitleLine], onStarted: @escaping @MainActor @Sendable () -> Void) {
+        self.lines = lines
+        self.onStarted = onStarted
+    }
+
+    func releaseGate() {
+        released = true
+    }
+
+    func transcribe(
+        audioURL: URL,
+        language: AISubtitleLanguage,
+        modelID: String?,
+        checkpoint: AISubtitleChunkCheckpoint?,
+        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async -> Void,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> [SubtitleLine] {
+        await onStarted()
+        while !released {
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(20))
+        }
         onProgress(1.0)
         return lines
     }
@@ -1112,10 +1307,57 @@ nonisolated private struct StubTranslator: SubtitleTranslating {
         _ lines: [SubtitleLine],
         sourceLanguage: AISubtitleLanguage,
         options: AITranslationOptions,
+        checkpoint: AITranslationCheckpoint?,
+        onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> TranslationBatchResult {
         onProgress(1.0)
         return try resultHandler(lines)
+    }
+}
+
+@MainActor
+private final class StubBackgroundExecutor: AISubtitleBackgroundExecuting {
+    private(set) var preparePermissionCount = 0
+    private(set) var beginRunCount = 0
+    private(set) var graceWindowRequestCount = 0
+    private(set) var endRunSuccessHistory: [Bool] = []
+    private(set) var completedNotifications: [(workTitle: String, trackTitle: String, count: Int)] = []
+    private var expireHandler: (@MainActor () -> Void)?
+
+    func preparePermissionIfNeeded() {
+        preparePermissionCount += 1
+    }
+
+    func beginRun(
+        title: String,
+        subtitle: String,
+        isAudioPlaybackActive: @escaping @MainActor () -> Bool,
+        onExpire: @escaping @MainActor () -> Void
+    ) {
+        beginRunCount += 1
+        expireHandler = onExpire
+    }
+
+    func ensureGraceWindowIfNeeded() {
+        graceWindowRequestCount += 1
+    }
+
+    func updateProgress(fraction: Double, title: String, subtitle: String) {}
+
+    func endRun(success: Bool) {
+        endRunSuccessHistory.append(success)
+        expireHandler = nil
+    }
+
+    func notifyCompletionIfBackgrounded(workTitle: String, trackTitle: String, completedCount: Int) async {
+        completedNotifications.append((workTitle, trackTitle, completedCount))
+    }
+
+    func simulateExpiration() {
+        let handler = expireHandler
+        endRun(success: false)
+        handler?()
     }
 }
 
@@ -1168,6 +1410,14 @@ private actor CheckpointRecorder {
     var items: [AISubtitleChunkCheckpoint] = []
 
     func append(_ item: AISubtitleChunkCheckpoint) {
+        items.append(item)
+    }
+}
+
+private actor TranslationCheckpointRecorder {
+    var items: [AITranslationCheckpoint] = []
+
+    func append(_ item: AITranslationCheckpoint) {
         items.append(item)
     }
 }

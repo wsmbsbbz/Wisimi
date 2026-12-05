@@ -28,6 +28,10 @@ actor AISubtitleStorage {
         subtitleDirectory(for: localWorkID).appendingPathComponent("\(trackKey).chunks.json")
     }
 
+    nonisolated func translationCheckpointFileURL(for localWorkID: UUID, trackKey: String) -> URL {
+        subtitleDirectory(for: localWorkID).appendingPathComponent("\(trackKey).translation.json")
+    }
+
     private func manifestURL(for localWorkID: UUID) -> URL {
         subtitleDirectory(for: localWorkID).appendingPathComponent("manifest.json")
     }
@@ -89,42 +93,54 @@ actor AISubtitleStorage {
     }
 
     func saveIntermediate(lines: [SubtitleLine], for localWorkID: UUID, trackKey: String) throws {
-        let dir = subtitleDirectory(for: localWorkID)
-        try files.createDirectory(at: dir, withIntermediateDirectories: true)
-        let data = try JSONEncoder().encode(lines)
-        try data.write(to: intermediateFileURL(for: localWorkID, trackKey: trackKey), options: .atomic)
+        try saveJSON(lines, to: intermediateFileURL(for: localWorkID, trackKey: trackKey), localWorkID: localWorkID)
     }
 
     func loadIntermediate(for localWorkID: UUID, trackKey: String) -> [SubtitleLine]? {
-        let url = intermediateFileURL(for: localWorkID, trackKey: trackKey)
-        guard files.fileExists(atPath: url.path),
-              let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode([SubtitleLine].self, from: data)
+        loadJSON([SubtitleLine].self, from: intermediateFileURL(for: localWorkID, trackKey: trackKey))
     }
 
     func clearIntermediate(for localWorkID: UUID, trackKey: String) {
-        let url = intermediateFileURL(for: localWorkID, trackKey: trackKey)
-        try? files.removeItem(at: url)
+        try? files.removeItem(at: intermediateFileURL(for: localWorkID, trackKey: trackKey))
         clearChunkCheckpoint(for: localWorkID, trackKey: trackKey)
+        clearTranslationCheckpoint(for: localWorkID, trackKey: trackKey)
     }
 
     func saveChunkCheckpoint(_ checkpoint: AISubtitleChunkCheckpoint, for localWorkID: UUID, trackKey: String) throws {
-        let dir = subtitleDirectory(for: localWorkID)
-        try files.createDirectory(at: dir, withIntermediateDirectories: true)
-        let data = try JSONEncoder().encode(checkpoint)
-        try data.write(to: chunkCheckpointFileURL(for: localWorkID, trackKey: trackKey), options: .atomic)
+        try saveJSON(checkpoint, to: chunkCheckpointFileURL(for: localWorkID, trackKey: trackKey), localWorkID: localWorkID)
     }
 
     func loadChunkCheckpoint(for localWorkID: UUID, trackKey: String) -> AISubtitleChunkCheckpoint? {
-        let url = chunkCheckpointFileURL(for: localWorkID, trackKey: trackKey)
-        guard files.fileExists(atPath: url.path),
-              let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(AISubtitleChunkCheckpoint.self, from: data)
+        loadJSON(AISubtitleChunkCheckpoint.self, from: chunkCheckpointFileURL(for: localWorkID, trackKey: trackKey))
     }
 
     func clearChunkCheckpoint(for localWorkID: UUID, trackKey: String) {
-        let url = chunkCheckpointFileURL(for: localWorkID, trackKey: trackKey)
-        try? files.removeItem(at: url)
+        try? files.removeItem(at: chunkCheckpointFileURL(for: localWorkID, trackKey: trackKey))
+    }
+
+    func saveTranslationCheckpoint(_ checkpoint: AITranslationCheckpoint, for localWorkID: UUID, trackKey: String) throws {
+        try saveJSON(checkpoint, to: translationCheckpointFileURL(for: localWorkID, trackKey: trackKey), localWorkID: localWorkID)
+    }
+
+    func loadTranslationCheckpoint(for localWorkID: UUID, trackKey: String) -> AITranslationCheckpoint? {
+        loadJSON(AITranslationCheckpoint.self, from: translationCheckpointFileURL(for: localWorkID, trackKey: trackKey))
+    }
+
+    func clearTranslationCheckpoint(for localWorkID: UUID, trackKey: String) {
+        try? files.removeItem(at: translationCheckpointFileURL(for: localWorkID, trackKey: trackKey))
+    }
+
+    private func saveJSON<T: Encodable>(_ value: T, to url: URL, localWorkID: UUID) throws {
+        let dir = subtitleDirectory(for: localWorkID)
+        try files.createDirectory(at: dir, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(value)
+        try data.write(to: url, options: .atomic)
+    }
+
+    private func loadJSON<T: Decodable>(_ type: T.Type, from url: URL) -> T? {
+        guard files.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
     }
 
     func remove(localWorkID: UUID, trackKey: String) throws {

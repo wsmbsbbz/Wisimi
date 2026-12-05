@@ -1,14 +1,12 @@
 import Foundation
 import Observation
-#if os(iOS)
-import UIKit
-#endif
 
 struct AISubtitleSummary: Equatable {
     let totalCount: Int
     let activeCount: Int
     let queuedCount: Int
     let pausedCount: Int
+    let systemSuspendedCount: Int
     let failedCount: Int
     let completedCount: Int
     let progress: Double?
@@ -25,6 +23,7 @@ struct AISubtitleSummary: Equatable {
         activeCount = jobs.filter { $0.status == .preparing || $0.status == .transcribing || $0.status == .translating }.count
         queuedCount = jobs.filter { $0.status == .queued }.count
         pausedCount = jobs.filter { $0.status == .paused }.count
+        systemSuspendedCount = jobs.filter { $0.status == .paused && $0.pauseReason == .systemSuspended }.count
         failedCount = jobs.filter { $0.status == .failed }.count
         completedCount = jobs.filter { $0.status == .completed }.count
         degradedCueCount = jobs.reduce(0) { $0 + $1.degradedCueCount }
@@ -54,16 +53,20 @@ final class AISubtitleStore {
     var noticeMessage: String?
 
     @ObservationIgnored var onSubtitleUpdated: ((UUID, String) -> Void)?
+    @ObservationIgnored var isAudioPlaybackActiveProvider: (@MainActor () -> Bool)?
     @ObservationIgnored private let storage: AISubtitleStorage
     @ObservationIgnored private let appleTranscriber: any AudioTranscriptionProviding
     @ObservationIgnored private let multimodalEngine: any MultimodalSubtitleProviding
     @ObservationIgnored private let appleTranslator: any SubtitleTranslating
     @ObservationIgnored private let openRouterTranslator: any SubtitleTranslating
+    @ObservationIgnored private let backgroundExecutor: any AISubtitleBackgroundExecuting
     @ObservationIgnored private let queueURL: URL
     @ObservationIgnored private let library: LocalWorkLibrary?
     @ObservationIgnored private let preferences: AISubtitlePreferences?
     @ObservationIgnored private var processingTask: Task<Void, Never>?
+    @ObservationIgnored private var activeRunID: UUID?
     @ObservationIgnored private var activeJobID: UUID?
+    @ObservationIgnored private var didSuspendCurrentRun = false
 
     init(
         storage: AISubtitleStorage = .shared,
@@ -71,6 +74,7 @@ final class AISubtitleStore {
         multimodalEngine: any MultimodalSubtitleProviding = OpenRouterMultimodalSubtitleEngine(),
         appleTranslator: any SubtitleTranslating = AppleTranslationEngine(),
         openRouterTranslator: any SubtitleTranslating = OpenRouterTranslationEngine(),
+        backgroundExecutor: (any AISubtitleBackgroundExecuting)? = nil,
         queueURL: URL? = nil,
         library: LocalWorkLibrary? = nil,
         preferences: AISubtitlePreferences? = nil,
@@ -81,6 +85,7 @@ final class AISubtitleStore {
         self.multimodalEngine = multimodalEngine
         self.appleTranslator = appleTranslator
         self.openRouterTranslator = openRouterTranslator
+        self.backgroundExecutor = backgroundExecutor ?? IOSAISubtitleBackgroundExecutor()
         let defaultQueueURL = URL.applicationSupportDirectory.appendingPathComponent("AISubtitleQueue.json")
         self.queueURL = queueURL ?? defaultQueueURL
         self.library = library ?? (queueURL == nil ? .shared : nil)
@@ -162,6 +167,9 @@ final class AISubtitleStore {
             added = true
         }
         guard added || jobs.contains(where: { $0.status == .queued }) else { return }
+        if added {
+            backgroundExecutor.preparePermissionIfNeeded()
+        }
         persistQueue()
         startProcessingIfNeeded()
     }
@@ -170,6 +178,7 @@ final class AISubtitleStore {
         guard let index = jobs.firstIndex(where: { $0.id == jobID }) else { return }
         guard jobs[index].status.isActive else { return }
         jobs[index].status = .paused
+        jobs[index].pauseReason = .userInitiated
         jobs[index].errorMessage = nil
         if activeJobID == jobID {
             processingTask?.cancel()
@@ -185,6 +194,7 @@ final class AISubtitleStore {
         guard jobs[index].status == .paused || jobs[index].status == .failed else { return }
         refreshOptionsForResume(at: index, override: updatedMultimodalOptions)
         jobs[index].status = .queued
+        jobs[index].pauseReason = nil
         jobs[index].errorMessage = nil
         persistQueue()
         startProcessingIfNeeded()
@@ -204,18 +214,45 @@ final class AISubtitleStore {
     }
 
     func pauseAll(localWorkID: UUID? = nil) {
-        var stoppedActive = false
-        for index in jobs.indices where (localWorkID == nil || jobs[index].localWorkID == localWorkID) && jobs[index].status.isActive {
-            jobs[index].status = .paused
+        pauseMatchingJobs(reason: .userInitiated, clearStageDetail: false) { job in
+            localWorkID == nil || job.localWorkID == localWorkID
+        }
+    }
+
+    func suspendActiveForSystem() {
+        if processingTask != nil {
+            didSuspendCurrentRun = true
+        }
+        pauseMatchingJobs(reason: .systemSuspended, clearStageDetail: true) { _ in true }
+    }
+
+    func handleAppDidBecomeActive() {
+        resumeSystemSuspended()
+    }
+
+    func handlePlaybackStateChanged(wantsPlayback: Bool) {
+        if wantsPlayback {
+            resumeSystemSuspended()
+        } else {
+            backgroundExecutor.ensureGraceWindowIfNeeded()
+        }
+    }
+
+    @discardableResult
+    func resumeSystemSuspended() -> Int {
+        var resumedCount = 0
+        for index in jobs.indices where jobs[index].status == .paused && jobs[index].pauseReason == .systemSuspended {
+            refreshOptionsForResume(at: index, override: nil)
+            jobs[index].status = .queued
+            jobs[index].pauseReason = nil
             jobs[index].errorMessage = nil
-            if jobs[index].id == activeJobID { stoppedActive = true }
+            resumedCount += 1
         }
-        if stoppedActive {
-            processingTask?.cancel()
-            processingTask = nil
-            activeJobID = nil
+        if resumedCount > 0 {
+            persistQueue()
+            startProcessingIfNeeded()
         }
-        persistQueue()
+        return resumedCount
     }
 
     func resumeAll(localWorkID: UUID? = nil, updatedMultimodalOptions: AIMultimodalSubtitleOptions? = nil) {
@@ -224,6 +261,7 @@ final class AISubtitleStore {
             && (jobs[index].status == .paused || jobs[index].status == .failed) {
             refreshOptionsForResume(at: index, override: updatedMultimodalOptions)
             jobs[index].status = .queued
+            jobs[index].pauseReason = nil
             jobs[index].errorMessage = nil
             changed = true
         }
@@ -238,6 +276,7 @@ final class AISubtitleStore {
         for index in jobs.indices where (localWorkID == nil || jobs[index].localWorkID == localWorkID) && jobs[index].status == .failed {
             refreshOptionsForResume(at: index, override: updatedMultimodalOptions)
             jobs[index].status = .queued
+            jobs[index].pauseReason = nil
             jobs[index].errorMessage = nil
             if jobs[index].asrEngine != .openRouter {
                 jobs[index].progress = jobs[index].hasIntermediateTranscript ? 0.5 : 0
@@ -248,6 +287,29 @@ final class AISubtitleStore {
             persistQueue()
             startProcessingIfNeeded()
         }
+    }
+
+    private func pauseMatchingJobs(
+        reason: AISubtitlePauseReason,
+        clearStageDetail: Bool,
+        matching predicate: (AISubtitleJob) -> Bool
+    ) {
+        var stoppedActive = false
+        for index in jobs.indices where predicate(jobs[index]) && jobs[index].status.isActive {
+            jobs[index].status = .paused
+            jobs[index].pauseReason = reason
+            jobs[index].errorMessage = nil
+            if clearStageDetail {
+                jobs[index].stageDetail = nil
+            }
+            if jobs[index].id == activeJobID { stoppedActive = true }
+        }
+        if stoppedActive {
+            processingTask?.cancel()
+            processingTask = nil
+            activeJobID = nil
+        }
+        persistQueue()
     }
 
     private func refreshOptionsForResume(at index: Int, override: AIMultimodalSubtitleOptions?) {
@@ -313,45 +375,75 @@ final class AISubtitleStore {
         guard processingTask == nil else { return }
         guard let nextJob = jobs.first(where: { $0.status == .queued }) else { return }
 
+        let runID = UUID()
+        activeRunID = runID
         activeJobID = nextJob.id
         processingTask = Task { [weak self] in
-            await self?.runQueue()
+            await self?.runQueue(runID: runID)
         }
     }
 
-    private func runQueue() async {
-        #if os(iOS)
-        var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
-        backgroundTaskID = UIApplication.shared.beginBackgroundTask(withName: "WisimiAISubtitle") { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.pauseAll()
-                if backgroundTaskID != .invalid {
-                    UIApplication.shared.endBackgroundTask(backgroundTaskID)
-                    backgroundTaskID = .invalid
-                }
+    private func runQueue(runID: UUID) async {
+        didSuspendCurrentRun = false
+        let initialJob = jobs.first(where: { $0.status == .queued })
+        let initialTitle = initialJob?.trackTitle ?? "AI 字幕生成"
+        backgroundExecutor.beginRun(
+            title: initialTitle,
+            subtitle: "正在准备生成字幕…",
+            isAudioPlaybackActive: { [weak self] in
+                self?.isAudioPlaybackActiveProvider?() ?? false
+            },
+            onExpire: { [weak self] in
+                self?.suspendActiveForSystem()
             }
-        }
-        defer {
-            if backgroundTaskID != .invalid {
-                UIApplication.shared.endBackgroundTask(backgroundTaskID)
-            }
-        }
-        #endif
+        )
 
-        while !Task.isCancelled {
+        var completedJobsInRun: [(workTitle: String, trackTitle: String)] = []
+        while !Task.isCancelled && activeRunID == runID {
             guard let next = jobs.first(where: { $0.status == .queued }) else { break }
             activeJobID = next.id
+            syncBackgroundProgress()
             await processJob(id: next.id)
+            if job(withID: next.id)?.status == .completed {
+                completedJobsInRun.append((next.workTitle, next.trackTitle))
+            }
+            syncBackgroundProgress()
         }
 
+        let suspendedBySystem = didSuspendCurrentRun
+        guard activeRunID == runID else { return }
+        didSuspendCurrentRun = false
+        activeRunID = nil
         activeJobID = nil
         processingTask = nil
+
+        if !suspendedBySystem {
+            let hasUnfinished = jobs.contains {
+                $0.status.isActive || ($0.status == .paused && $0.pauseReason == .systemSuspended)
+            }
+            backgroundExecutor.endRun(success: !hasUnfinished)
+            if let last = completedJobsInRun.last {
+                await backgroundExecutor.notifyCompletionIfBackgrounded(
+                    workTitle: last.workTitle,
+                    trackTitle: last.trackTitle,
+                    completedCount: completedJobsInRun.count
+                )
+            }
+        }
+    }
+
+    private func syncBackgroundProgress() {
+        let currentSummary = AISubtitleSummary(jobs: jobs)
+        let title = currentSummary.currentTitle ?? "AI 字幕生成"
+        let subtitle = currentSummary.statusLine ?? "正在后台处理…"
+        backgroundExecutor.updateProgress(fraction: currentSummary.progress ?? 0, title: title, subtitle: subtitle)
     }
 
     private func processJob(id: UUID) async {
         guard let initial = job(withID: id) else { return }
         updateJob(id) {
             $0.status = .preparing
+            $0.pauseReason = nil
             $0.errorMessage = nil
         }
 
@@ -375,6 +467,7 @@ final class AISubtitleStore {
                         "第 \($0.completedChunkCount + 1)/\($0.totalChunkCount) 片续传中…"
                     } ?? "声学切片与听译中…"
                 }
+                syncBackgroundProgress()
                 let workContext = AISubtitleWorkContext(workTitle: initial.workTitle, trackTitle: initial.trackTitle)
                 let localWorkID = initial.localWorkID
                 let trackKey = initial.trackKey
@@ -393,6 +486,7 @@ final class AISubtitleStore {
                                     job.stageDetail = "第 \(updated.completedChunkCount)/\(updated.totalChunkCount) 片 · 已出 \(updated.accumulatedLines.count) 条"
                                 }
                             }
+                            self?.syncBackgroundProgress()
                         }
                     },
                     onProgress: { [weak self] fraction in
@@ -402,12 +496,15 @@ final class AISubtitleStore {
                                     job.progress = max(job.progress, min(0.98, fraction))
                                 }
                             }
+                            self?.syncBackgroundProgress()
                         }
                     }
                 )
 
             case .transcribeAudio, .translateExistingSubtitle:
                 var sourceLines: [SubtitleLine]
+                let localWorkID = initial.localWorkID
+                let trackKey = initial.trackKey
                 switch initial.mode {
                 case .transcribeAudio:
                     if initial.hasIntermediateTranscript,
@@ -418,30 +515,52 @@ final class AISubtitleStore {
                         guard let audioURL = resolvedURLs.audioURL else {
                             throw AISubtitleError.missingAudioFile
                         }
+                        let asrCheckpoint = await storage.loadChunkCheckpoint(for: localWorkID, trackKey: trackKey)
                         updateJob(id) {
                             $0.status = .transcribing
-                            $0.progress = 0.02
+                            $0.progress = max($0.progress, 0.02)
+                            $0.stageDetail = asrCheckpoint.map {
+                                "第 \($0.completedChunkCount + 1)/\($0.totalChunkCount) 段续传中…"
+                            } ?? "离线语音识别中…"
                         }
+                        syncBackgroundProgress()
                         let weight = initial.translateToChinese && !initial.sourceLanguage.isChinese ? 0.6 : 0.95
                         sourceLines = try await appleTranscriber.transcribe(
                             audioURL: audioURL,
                             language: initial.sourceLanguage,
-                            modelID: nil
-                        ) { [weak self] fraction in
-                            Task { @MainActor [weak self] in
-                                self?.updateJob(id) { job in
-                                    if job.status == .transcribing {
-                                        job.progress = max(job.progress, fraction * weight)
+                            modelID: nil,
+                            checkpoint: asrCheckpoint,
+                            onCheckpoint: { [weak self, storage] updated in
+                                try? await storage.saveChunkCheckpoint(updated, for: localWorkID, trackKey: trackKey)
+                                await MainActor.run { [weak self] in
+                                    self?.updateJob(id) { job in
+                                        if job.status == .transcribing {
+                                            job.stageDetail = "第 \(updated.completedChunkCount)/\(updated.totalChunkCount) 段 · 已出 \(updated.accumulatedLines.count) 条"
+                                        }
                                     }
+                                    self?.syncBackgroundProgress()
+                                }
+                            },
+                            onProgress: { [weak self] fraction in
+                                Task { @MainActor [weak self] in
+                                    self?.updateJob(id) { job in
+                                        if job.status == .transcribing {
+                                            job.progress = max(job.progress, fraction * weight)
+                                        }
+                                    }
+                                    self?.syncBackgroundProgress()
                                 }
                             }
-                        }
+                        )
                         try Task.checkCancellation()
                         try await storage.saveIntermediate(lines: sourceLines, for: initial.localWorkID, trackKey: initial.trackKey)
+                        await storage.clearChunkCheckpoint(for: localWorkID, trackKey: trackKey)
                         updateJob(id) {
                             $0.hasIntermediateTranscript = true
+                            $0.stageDetail = nil
                             $0.progress = weight
                         }
+                        syncBackgroundProgress()
                     }
 
                 case .translateExistingSubtitle:
@@ -465,27 +584,46 @@ final class AISubtitleStore {
                 finalLines = sourceLines
                 if shouldTranslate {
                     let startProgress = initial.mode == .transcribeAudio ? 0.6 : 0.05
+                    let translationCheckpoint = await storage.loadTranslationCheckpoint(for: localWorkID, trackKey: trackKey)
                     updateJob(id) {
                         $0.status = .translating
                         $0.progress = max($0.progress, startProgress)
+                        $0.stageDetail = translationCheckpoint.map {
+                            "第 \($0.completedCount)/\($0.totalCount) 句翻译续传中…"
+                        }
                     }
+                    syncBackgroundProgress()
                     let engine: any SubtitleTranslating = initial.translationEngine == .openRouter
                         ? openRouterTranslator
                         : appleTranslator
                     let result = try await engine.translate(
                         sourceLines,
                         sourceLanguage: initial.sourceLanguage,
-                        options: initial.translationOptions
-                    ) { [weak self] fraction in
-                        Task { @MainActor [weak self] in
-                            self?.updateJob(id) { job in
-                                if job.status == .translating {
-                                    let mapped = startProgress + fraction * (0.98 - startProgress)
-                                    job.progress = max(job.progress, mapped)
+                        options: initial.translationOptions,
+                        checkpoint: translationCheckpoint,
+                        onCheckpoint: { [weak self, storage] updated in
+                            try? await storage.saveTranslationCheckpoint(updated, for: localWorkID, trackKey: trackKey)
+                            await MainActor.run { [weak self] in
+                                self?.updateJob(id) { job in
+                                    if job.status == .translating {
+                                        job.stageDetail = "已译 \(updated.completedCount)/\(updated.totalCount) 句"
+                                    }
                                 }
+                                self?.syncBackgroundProgress()
+                            }
+                        },
+                        onProgress: { [weak self] fraction in
+                            Task { @MainActor [weak self] in
+                                self?.updateJob(id) { job in
+                                    if job.status == .translating {
+                                        let mapped = startProgress + fraction * (0.98 - startProgress)
+                                        job.progress = max(job.progress, mapped)
+                                    }
+                                }
+                                self?.syncBackgroundProgress()
                             }
                         }
-                    }
+                    )
                     finalLines = result.lines
                     degradedCount = result.degradedCount
                 }
@@ -622,7 +760,9 @@ final class AISubtitleStore {
         }
         for index in decoded.indices where decoded[index].status.isActive && decoded[index].status != .queued {
             decoded[index].status = .paused
-            decoded[index].errorMessage = "上次在后台中断，点击继续"
+            decoded[index].pauseReason = .systemSuspended
+            decoded[index].stageDetail = nil
+            decoded[index].errorMessage = "上次在后台中断，返回后将自动继续"
         }
         // Filter out already completed historical jobs on cold launch so the status banner stays clean.
         jobs = decoded.filter { $0.status != .completed }

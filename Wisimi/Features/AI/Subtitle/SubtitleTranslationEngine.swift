@@ -12,6 +12,8 @@ nonisolated protocol SubtitleTranslating: Sendable {
         _ lines: [SubtitleLine],
         sourceLanguage: AISubtitleLanguage,
         options: AITranslationOptions,
+        checkpoint: AITranslationCheckpoint?,
+        onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> TranslationBatchResult
 }
@@ -20,9 +22,67 @@ nonisolated extension SubtitleTranslating {
     func translate(
         _ lines: [SubtitleLine],
         sourceLanguage: AISubtitleLanguage,
+        options: AITranslationOptions = .default,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> TranslationBatchResult {
-        try await translate(lines, sourceLanguage: sourceLanguage, options: .default, onProgress: onProgress)
+        try await translate(
+            lines,
+            sourceLanguage: sourceLanguage,
+            options: options,
+            checkpoint: nil,
+            onCheckpoint: { _ in },
+            onProgress: onProgress
+        )
+    }
+}
+
+nonisolated enum SubtitleTranslationBatchRunner {
+    static func run(
+        lines: [SubtitleLine],
+        batchSize: Int,
+        engine: AISubtitleTranslationEngineKind,
+        sourceLanguage: AISubtitleLanguage,
+        checkpoint: AITranslationCheckpoint?,
+        onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async -> Void,
+        onProgress: @escaping @Sendable (Double) -> Void,
+        translateBatch: @Sendable (_ slice: [SubtitleLine], _ batchStart: Int) async throws -> (lines: [SubtitleLine], degradedCount: Int)
+    ) async throws -> TranslationBatchResult {
+        var output: [SubtitleLine]
+        var degradedCount: Int
+        let startIndex: Int
+        if let resumable = checkpoint?.resumableState(totalCount: lines.count, engine: engine, sourceLanguage: sourceLanguage) {
+            startIndex = resumable.startIndex
+            output = resumable.lines
+            degradedCount = resumable.degradedCount
+            onProgress(Double(startIndex) / Double(lines.count))
+        } else {
+            startIndex = 0
+            output = []
+            output.reserveCapacity(lines.count)
+            degradedCount = 0
+        }
+
+        for batchStart in stride(from: startIndex, to: lines.count, by: batchSize) {
+            try Task.checkCancellation()
+            let batchEnd = min(batchStart + batchSize, lines.count)
+            let slice = Array(lines[batchStart..<batchEnd])
+            let batchResult = try await translateBatch(slice, batchStart)
+            output.append(contentsOf: batchResult.lines)
+            degradedCount += batchResult.degradedCount
+
+            let updatedCheckpoint = AITranslationCheckpoint(
+                completedCount: batchEnd,
+                totalCount: lines.count,
+                translatedLines: output,
+                degradedCount: degradedCount,
+                engine: engine,
+                sourceLanguage: sourceLanguage
+            )
+            await onCheckpoint(updatedCheckpoint)
+            onProgress(Double(batchEnd) / Double(lines.count))
+        }
+
+        return TranslationBatchResult(lines: output, degradedCount: degradedCount)
     }
 }
 
@@ -92,6 +152,8 @@ nonisolated struct AppleTranslationEngine: SubtitleTranslating {
         _ lines: [SubtitleLine],
         sourceLanguage: AISubtitleLanguage,
         options: AITranslationOptions = .default,
+        checkpoint: AITranslationCheckpoint? = nil,
+        onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async -> Void = { _ in },
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> TranslationBatchResult {
         guard !lines.isEmpty else { return TranslationBatchResult(lines: [], degradedCount: 0) }
@@ -120,14 +182,15 @@ nonisolated struct AppleTranslationEngine: SubtitleTranslating {
         }
 
         let session = TranslationSession(installedSource: resolvedSource, target: target)
-        var translatedLines: [SubtitleLine] = []
-        translatedLines.reserveCapacity(lines.count)
-        var degradedCount = 0
-
-        for batchStart in stride(from: 0, to: lines.count, by: batchSize) {
-            try Task.checkCancellation()
-            let batchEnd = min(batchStart + batchSize, lines.count)
-            let slice = Array(lines[batchStart..<batchEnd])
+        return try await SubtitleTranslationBatchRunner.run(
+            lines: lines,
+            batchSize: batchSize,
+            engine: .appleOffline,
+            sourceLanguage: sourceLanguage,
+            checkpoint: checkpoint,
+            onCheckpoint: onCheckpoint,
+            onProgress: onProgress
+        ) { slice, _ in
             let requests = slice.enumerated().map { offset, line in
                 TranslationSession.Request(sourceText: line.originalText, clientIdentifier: "\(offset)")
             }
@@ -140,28 +203,27 @@ nonisolated struct AppleTranslationEngine: SubtitleTranslating {
                         byIndex[idx] = response.targetText
                     }
                 }
+                var batchLines: [SubtitleLine] = []
+                batchLines.reserveCapacity(slice.count)
+                var batchDegraded = 0
                 for (offset, line) in slice.enumerated() {
                     let text = byIndex[offset]?.trimmingCharacters(in: .whitespacesAndNewlines)
                     if let text, !text.isEmpty, !RefusalDetector.isRefusalText(text) {
-                        translatedLines.append(
+                        batchLines.append(
                             SubtitleLine(id: line.id, start: line.start, end: line.end, originalText: line.originalText, translatedText: text)
                         )
                     } else {
-                        degradedCount += 1
-                        translatedLines.append(line)
+                        batchDegraded += 1
+                        batchLines.append(line)
                     }
                 }
+                return (batchLines, batchDegraded)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                degradedCount += slice.count
-                translatedLines.append(contentsOf: slice)
+                return (slice, slice.count)
             }
-
-            onProgress(Double(batchEnd) / Double(lines.count))
         }
-
-        return TranslationBatchResult(lines: translatedLines, degradedCount: degradedCount)
     }
 
     private func displayName(for language: Locale.Language) -> String {
@@ -182,7 +244,7 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, @unche
     private let batchSize = 25
 
     init(
-        session: URLSession = .shared,
+        session: URLSession = AISubtitleNetworkSession.openRouterSession,
         model: String = AITranslationOptions.default.modelID,
         tokenProvider: (@Sendable () async throws -> String?)? = nil
     ) {
@@ -195,6 +257,8 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, @unche
         _ lines: [SubtitleLine],
         sourceLanguage: AISubtitleLanguage,
         options: AITranslationOptions = .default,
+        checkpoint: AITranslationCheckpoint? = nil,
+        onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async -> Void = { _ in },
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> TranslationBatchResult {
         guard !lines.isEmpty else { return TranslationBatchResult(lines: [], degradedCount: 0) }
@@ -203,38 +267,39 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, @unche
         }
         let effectiveOptions = options.modelID.isEmpty ? defaultOptions : options
 
-        var output: [SubtitleLine] = []
-        output.reserveCapacity(lines.count)
-
-        for batchStart in stride(from: 0, to: lines.count, by: batchSize) {
-            try Task.checkCancellation()
-            let batchEnd = min(batchStart + batchSize, lines.count)
-            let batch = Array(lines[batchStart..<batchEnd])
+        return try await SubtitleTranslationBatchRunner.run(
+            lines: lines,
+            batchSize: batchSize,
+            engine: .openRouter,
+            sourceLanguage: sourceLanguage,
+            checkpoint: checkpoint,
+            onCheckpoint: onCheckpoint,
+            onProgress: onProgress
+        ) { batch, batchStart in
             let contextStart = max(0, batchStart - 2)
             let contextLines = Array(lines[contextStart..<batchStart]).map(\.originalText)
 
-            let mapped = try await translateBatch(
+            let mapped = try await self.translateBatch(
                 batch,
                 contextLines: contextLines,
                 sourceLanguage: sourceLanguage,
                 options: effectiveOptions,
                 credential: credential
             )
+            var batchLines: [SubtitleLine] = []
+            batchLines.reserveCapacity(batch.count)
             for (index, line) in batch.enumerated() {
                 guard let translated = mapped[index],
                       !translated.isEmpty,
                       !RefusalDetector.isRefusalText(translated) else {
                     throw AISubtitleError.translationFailed("模型拒绝处理或漏译第 \(batchStart + index + 1) 句，请更换模型重试")
                 }
-                output.append(
+                batchLines.append(
                     SubtitleLine(id: line.id, start: line.start, end: line.end, originalText: line.originalText, translatedText: translated)
                 )
             }
-
-            onProgress(Double(batchEnd) / Double(lines.count))
+            return (batchLines, 0)
         }
-
-        return TranslationBatchResult(lines: output, degradedCount: 0)
     }
 
     private func translateBatch(
@@ -251,7 +316,7 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, @unche
             options: options,
             credential: credential
         )
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await AISubtitleNetworkSession.performWithTransientRetry(using: session, request: request)
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else {
             throw AISubtitleError.translationFailed("无效响应")
@@ -321,7 +386,7 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, @unche
 
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
-        request.timeoutInterval = 45
+        request.timeoutInterval = 90
         request.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)

@@ -140,6 +140,52 @@ nonisolated enum AISubtitleJobStatus: String, Codable, Sendable {
     }
 }
 
+nonisolated enum AISubtitlePauseReason: String, Codable, Equatable, Sendable {
+    case userInitiated
+    case systemSuspended
+}
+
+nonisolated struct AISubtitleChunkCheckpoint: Codable, Equatable, Sendable {
+    let completedChunkCount: Int
+    let totalChunkCount: Int
+    let accumulatedLines: [SubtitleLine]
+    let translateToChinese: Bool
+
+    func resumableState(totalChunkCount: Int, translateToChinese: Bool) -> (startIndex: Int, lines: [SubtitleLine])? {
+        guard self.totalChunkCount == totalChunkCount,
+              completedChunkCount > 0,
+              completedChunkCount < totalChunkCount,
+              self.translateToChinese == translateToChinese else {
+            return nil
+        }
+        return (completedChunkCount, accumulatedLines)
+    }
+}
+
+nonisolated struct AITranslationCheckpoint: Codable, Equatable, Sendable {
+    let completedCount: Int
+    let totalCount: Int
+    let translatedLines: [SubtitleLine]
+    let degradedCount: Int
+    let engine: AISubtitleTranslationEngineKind
+    let sourceLanguage: AISubtitleLanguage
+
+    func resumableState(
+        totalCount: Int,
+        engine: AISubtitleTranslationEngineKind,
+        sourceLanguage: AISubtitleLanguage
+    ) -> (startIndex: Int, lines: [SubtitleLine], degradedCount: Int)? {
+        guard self.totalCount == totalCount,
+              completedCount > 0,
+              completedCount < totalCount,
+              self.engine == engine,
+              self.sourceLanguage == sourceLanguage else {
+            return nil
+        }
+        return (completedCount, translatedLines, degradedCount)
+    }
+}
+
 nonisolated struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     let localWorkID: UUID
@@ -158,6 +204,7 @@ nonisolated struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
     let translationEngine: AISubtitleTranslationEngineKind
     var translationOptions: AITranslationOptions
     var status: AISubtitleJobStatus
+    var pauseReason: AISubtitlePauseReason?
     var progress: Double
     var stageDetail: String?
     var errorMessage: String?
@@ -183,6 +230,7 @@ nonisolated struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
         translationEngine: AISubtitleTranslationEngineKind,
         translationOptions: AITranslationOptions = .default,
         status: AISubtitleJobStatus,
+        pauseReason: AISubtitlePauseReason? = nil,
         progress: Double,
         stageDetail: String? = nil,
         errorMessage: String?,
@@ -207,6 +255,7 @@ nonisolated struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
         self.translationEngine = translationEngine
         self.translationOptions = translationOptions
         self.status = status
+        self.pauseReason = pauseReason
         self.progress = progress
         self.stageDetail = stageDetail
         self.errorMessage = errorMessage
@@ -234,6 +283,7 @@ nonisolated struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
         translationEngine = try container.decode(AISubtitleTranslationEngineKind.self, forKey: .translationEngine)
         translationOptions = try container.decodeIfPresent(AITranslationOptions.self, forKey: .translationOptions) ?? .default
         status = try container.decode(AISubtitleJobStatus.self, forKey: .status)
+        pauseReason = try container.decodeIfPresent(AISubtitlePauseReason.self, forKey: .pauseReason)
         progress = try container.decode(Double.self, forKey: .progress)
         stageDetail = try container.decodeIfPresent(String.self, forKey: .stageDetail)
         errorMessage = try container.decodeIfPresent(String.self, forKey: .errorMessage)
@@ -256,6 +306,8 @@ nonisolated struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
             }
             let pct = Int((min(max(progress, 0), 1) * 100).rounded())
             return "\(status.displayTitle) \(pct)%"
+        case .paused:
+            return pauseReason == .systemSuspended ? "等待自动继续" : status.displayTitle
         default:
             return status.displayTitle
         }

@@ -27,6 +27,7 @@ struct WorksListView: View {
     @State private var miniPlayerHeight: CGFloat = 0
     @State private var onlineScrollPosition = ScrollPosition()
     @FocusState private var isSearchFocused: Bool
+    @Environment(\.scenePhase) private var scenePhase
     #if DEBUG
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #endif
@@ -47,6 +48,9 @@ struct WorksListView: View {
         let player = WorkAudioPlayer(source: source, narrationSettings: narrationSettings)
         AISubtitleStore.shared.onSubtitleUpdated = { [weak player] localWorkID, trackID in
             player?.reloadSubtitlesIfNeeded(localWorkID: localWorkID, trackID: trackID)
+        }
+        AISubtitleStore.shared.isAudioPlaybackActiveProvider = { [weak player] in
+            player?.playbackState.wantsPlayback ?? false
         }
         _player = StateObject(wrappedValue: player)
         _auth = StateObject(wrappedValue: AuthSession(client: client))
@@ -131,6 +135,14 @@ struct WorksListView: View {
             .transaction { $0.animation = nil }
         }
         .onChange(of: auth.token) { catalog.reset() }
+        .onChange(of: scenePhase, initial: true) { _, newPhase in
+            if newPhase == .active {
+                AISubtitleStore.shared.handleAppDidBecomeActive()
+            }
+        }
+        .onChange(of: player.playbackState.wantsPlayback) { _, wantsPlayback in
+            AISubtitleStore.shared.handlePlaybackStateChanged(wantsPlayback: wantsPlayback)
+        }
         .task { await loadInitialContent() }
     }
 

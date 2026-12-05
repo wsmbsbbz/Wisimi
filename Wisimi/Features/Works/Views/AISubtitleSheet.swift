@@ -472,7 +472,9 @@ struct AISubtitleStatusCard: View {
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
                 } else if summary.pausedCount > 0 {
-                    Text("\(summary.pausedCount) 条已暂停")
+                    Text(summary.systemSuspendedCount == summary.pausedCount
+                         ? "\(summary.pausedCount) 条等待自动继续"
+                         : "\(summary.pausedCount) 条已暂停")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

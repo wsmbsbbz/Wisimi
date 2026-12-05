@@ -8,13 +8,6 @@ nonisolated struct AISubtitleWorkContext: Codable, Equatable, Sendable {
     // TODO: Inject work tags, circle/CV metadata, cover/character artwork, Read me, and bundled script TXT/PDF in a future iteration.
 }
 
-nonisolated struct AISubtitleChunkCheckpoint: Codable, Equatable, Sendable {
-    let completedChunkCount: Int
-    let totalChunkCount: Int
-    let accumulatedLines: [SubtitleLine]
-    let translateToChinese: Bool
-}
-
 nonisolated protocol MultimodalSubtitleProviding: Sendable {
     func generateSubtitles(
         audioURL: URL,
@@ -62,7 +55,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
     private let encodeChunk: ChunkEncoder
 
     init(
-        session: URLSession = .shared,
+        session: URLSession = AISubtitleNetworkSession.openRouterSession,
         tokenProvider: (@Sendable () async throws -> String?)? = nil,
         scanWindows: ChunkScanner? = nil,
         encodeChunk: ChunkEncoder? = nil
@@ -107,13 +100,9 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
 
         let startIndex: Int
         var accumulated: [SubtitleLine]
-        if let checkpoint,
-           checkpoint.totalChunkCount == windows.count,
-           checkpoint.completedChunkCount > 0,
-           checkpoint.completedChunkCount < windows.count,
-           checkpoint.translateToChinese == translateToChinese {
-            startIndex = checkpoint.completedChunkCount
-            accumulated = checkpoint.accumulatedLines
+        if let resumable = checkpoint?.resumableState(totalChunkCount: windows.count, translateToChinese: translateToChinese) {
+            startIndex = resumable.startIndex
+            accumulated = resumable.lines
             onProgress(0.08 + 0.88 * (Double(startIndex) / Double(windows.count)))
         } else {
             startIndex = 0
@@ -201,7 +190,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await AISubtitleNetworkSession.performWithTransientRetry(using: session, request: request)
         } catch is CancellationError {
             throw CancellationError()
         } catch {

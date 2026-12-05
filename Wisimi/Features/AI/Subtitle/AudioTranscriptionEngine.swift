@@ -64,6 +64,8 @@ nonisolated protocol AudioTranscriptionProviding: Sendable {
         audioURL: URL,
         language: AISubtitleLanguage,
         modelID: String?,
+        checkpoint: AISubtitleChunkCheckpoint?,
+        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine]
 }
@@ -72,9 +74,17 @@ nonisolated extension AudioTranscriptionProviding {
     func transcribe(
         audioURL: URL,
         language: AISubtitleLanguage,
+        modelID: String? = nil,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
-        try await transcribe(audioURL: audioURL, language: language, modelID: nil, onProgress: onProgress)
+        try await transcribe(
+            audioURL: audioURL,
+            language: language,
+            modelID: modelID,
+            checkpoint: nil,
+            onCheckpoint: { _ in },
+            onProgress: onProgress
+        )
     }
 }
 
@@ -215,10 +225,22 @@ nonisolated enum SubtitlePostProcessor {
 }
 
 nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding {
+    typealias ChunkScanner = @Sendable (URL) async throws -> (windows: [PlannedAudioWindow], totalDuration: TimeInterval)
+
+    private let scanWindows: ChunkScanner
+
+    init(scanWindows: ChunkScanner? = nil) {
+        self.scanWindows = scanWindows ?? { url in
+            try await AcousticChunker.scanAudioWindows(from: url)
+        }
+    }
+
     func transcribe(
         audioURL: URL,
         language: AISubtitleLanguage,
         modelID: String? = nil,
+        checkpoint: AISubtitleChunkCheckpoint? = nil,
+        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async -> Void = { _ in },
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
         guard FileManager.default.fileExists(atPath: audioURL.path) else {
@@ -231,25 +253,99 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding {
             throw AISubtitleError.unsupportedLanguage(language.shortName)
         }
 
-        let transcriber = SpeechTranscriber(
+        let probeTranscriber = SpeechTranscriber(
             locale: resolvedLocale,
             transcriptionOptions: [],
             reportingOptions: [],
             attributeOptions: [.audioTimeRange]
         )
 
-        try await ensureAssetsInstalled(for: transcriber, locale: resolvedLocale)
+        try await ensureAssetsInstalled(for: probeTranscriber, locale: resolvedLocale)
         try Task.checkCancellation()
 
-        let preferredFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
+        let preferredFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [probeTranscriber])
         let targetFormat = Self.resolvedPCMFormat(from: preferredFormat)
-        let (inputSequence, totalDuration) = try await Self.makePCMInputSequence(
+        let (windows, _) = try await scanWindows(audioURL)
+        guard !windows.isEmpty else {
+            throw AISubtitleError.audioExtractionFailed
+        }
+
+        let startIndex: Int
+        var accumulated: [SubtitleLine]
+        if let resumable = checkpoint?.resumableState(totalChunkCount: windows.count, translateToChinese: false) {
+            startIndex = resumable.startIndex
+            accumulated = resumable.lines
+            onProgress(0.05 + 0.90 * (Double(startIndex) / Double(windows.count)))
+        } else {
+            startIndex = 0
+            accumulated = []
+        }
+
+        for index in startIndex..<windows.count {
+            try Task.checkCancellation()
+            let window = windows[index]
+            let windowLines = try await transcribeWindow(
+                audioURL: audioURL,
+                window: window,
+                windowIndex: index,
+                totalWindows: windows.count,
+                locale: resolvedLocale,
+                targetFormat: targetFormat,
+                onProgress: onProgress
+            )
+
+            if window.overlapLeadSeconds > 0, !accumulated.isEmpty {
+                let boundaryTime = window.startOffset + window.overlapLeadSeconds * 0.5
+                accumulated = SubtitleCueSegmenter.deduplicateOverlap(
+                    previous: accumulated,
+                    incoming: windowLines,
+                    boundaryTime: boundaryTime,
+                    overlapSeconds: window.overlapLeadSeconds
+                )
+            } else {
+                accumulated.append(contentsOf: windowLines)
+            }
+
+            let updatedCheckpoint = AISubtitleChunkCheckpoint(
+                completedChunkCount: index + 1,
+                totalChunkCount: windows.count,
+                accumulatedLines: accumulated,
+                translateToChinese: false
+            )
+            await onCheckpoint(updatedCheckpoint)
+            onProgress(min(0.95, 0.05 + 0.90 * (Double(index + 1) / Double(windows.count))))
+        }
+
+        onProgress(1.0)
+        let processed = SubtitlePostProcessor.process(accumulated)
+        guard !processed.isEmpty else {
+            throw AISubtitleError.noSpeechDetected
+        }
+        return processed
+    }
+
+    private func transcribeWindow(
+        audioURL: URL,
+        window: PlannedAudioWindow,
+        windowIndex: Int,
+        totalWindows: Int,
+        locale: Locale,
+        targetFormat: AVAudioFormat,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> [SubtitleLine] {
+        let transcriber = SpeechTranscriber(
+            locale: locale,
+            transcriptionOptions: [],
+            reportingOptions: [],
+            attributeOptions: [.audioTimeRange]
+        )
+        let (inputSequence, windowDuration) = try await Self.makePCMInputSequence(
             for: audioURL,
-            format: targetFormat
+            format: targetFormat,
+            window: window
         )
 
         let analyzer = SpeechAnalyzer(modules: [transcriber])
-
         let collectorTask = Task<[SubtitleLine], Error> {
             var collected: [SubtitleLine] = []
             for try await result in transcriber.results {
@@ -259,7 +355,9 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding {
                 let end = result.range.end.seconds
                 if start.isFinite, end.isFinite {
                     collected.append(SubtitleLine(start: max(0, start), end: max(start + 0.3, end), text: text))
-                    onProgress(min(0.95, max(0.05, end / totalDuration)))
+                    let inWindow = min(1.0, max(0.0, end / max(1.0, windowDuration)))
+                    let overall = (Double(windowIndex) + inWindow) / Double(totalWindows)
+                    onProgress(min(0.95, max(0.05, 0.05 + overall * 0.90)))
                 }
             }
             return collected
@@ -270,12 +368,16 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding {
             _ = try await analyzer.analyzeSequence(inputSequence)
             try await analyzer.finalizeAndFinishThroughEndOfInput()
             let rawLines = try await collectorTask.value
-            onProgress(1.0)
-            let processed = SubtitlePostProcessor.process(rawLines)
-            guard !processed.isEmpty else {
-                throw AISubtitleError.noSpeechDetected
+            let baseOffset = inputSequence.resolvedStartOffset(fallback: window.startOffset)
+            return rawLines.map { line in
+                SubtitleLine(
+                    id: line.id,
+                    start: baseOffset + line.start,
+                    end: baseOffset + line.end,
+                    originalText: line.originalText,
+                    translatedText: line.translatedText
+                )
             }
-            return processed
         } catch is CancellationError {
             collectorTask.cancel()
             await analyzer.cancelAndFinishNow()
@@ -353,14 +455,20 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding {
 
     static func makePCMInputSequence(
         for url: URL,
-        format: AVAudioFormat
+        format: AVAudioFormat,
+        window: PlannedAudioWindow? = nil
     ) async throws -> (
         sequence: PCMAnalyzerInputSequence,
         durationSeconds: Double
     ) {
         let asset = AVURLAsset(url: url)
         let loadedDuration = (try? await asset.load(.duration).seconds) ?? 0
-        let durationSeconds = (loadedDuration.isFinite && loadedDuration > 0) ? loadedDuration : 1
+        let durationSeconds: Double
+        if let window {
+            durationSeconds = max(1, window.duration)
+        } else {
+            durationSeconds = (loadedDuration.isFinite && loadedDuration > 0) ? loadedDuration : 1
+        }
         guard let audioTrack = try? await asset.loadTracks(withMediaType: .audio).first else {
             throw AISubtitleError.audioExtractionFailed
         }
@@ -370,6 +478,12 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding {
             reader = try AVAssetReader(asset: asset)
         } catch {
             throw AISubtitleError.audioExtractionFailed
+        }
+
+        if let window {
+            let start = CMTime(seconds: max(0, window.startOffset), preferredTimescale: 48_000)
+            let dur = CMTime(seconds: max(0.1, window.duration), preferredTimescale: 48_000)
+            reader.timeRange = CMTimeRange(start: start, duration: dur)
         }
 
         let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: pcmOutputSettings(for: format))
@@ -396,6 +510,10 @@ nonisolated struct PCMAnalyzerInputSequence: AsyncSequence, Sendable {
     init(box: PCMReaderBox, format: AVAudioFormat) {
         self.box = box
         self.format = format
+    }
+
+    func resolvedStartOffset(fallback: TimeInterval) -> TimeInterval {
+        box.resolvedStartOffset(fallback: fallback)
     }
 
     func makeAsyncIterator() -> AsyncIterator {
@@ -443,7 +561,8 @@ nonisolated struct PCMAnalyzerInputSequence: AsyncSequence, Sendable {
                 guard status == noErr else { continue }
                 decodedFrames += numSamples
                 let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-                return AnalyzerInput(buffer: pcmBuffer, bufferStartTime: timestamp)
+                let relative = box.relativeTimestamp(from: timestamp)
+                return AnalyzerInput(buffer: pcmBuffer, bufferStartTime: relative)
             }
         }
     }
@@ -452,9 +571,25 @@ nonisolated struct PCMAnalyzerInputSequence: AsyncSequence, Sendable {
 nonisolated final class PCMReaderBox: @unchecked Sendable {
     let reader: AVAssetReader
     let output: AVAssetReaderTrackOutput
+    private var anchorTimestamp: CMTime?
 
     init(reader: AVAssetReader, output: AVAssetReaderTrackOutput) {
         self.reader = reader
         self.output = output
+    }
+
+    func relativeTimestamp(from presentationTimestamp: CMTime) -> CMTime {
+        if anchorTimestamp == nil, presentationTimestamp.isValid, presentationTimestamp.isNumeric {
+            anchorTimestamp = presentationTimestamp
+        }
+        guard let anchorTimestamp else { return presentationTimestamp }
+        let delta = CMTimeSubtract(presentationTimestamp, anchorTimestamp)
+        return delta.seconds >= 0 ? delta : .zero
+    }
+
+    func resolvedStartOffset(fallback: TimeInterval) -> TimeInterval {
+        guard let anchorTimestamp, anchorTimestamp.isNumeric else { return fallback }
+        let sec = anchorTimestamp.seconds
+        return (sec.isFinite && sec >= 0) ? sec : fallback
     }
 }
