@@ -48,16 +48,18 @@ struct DebugLaunchConfig {
             screen == "tts-settings" ||
             screen == "local-detail" ||
             screen?.hasPrefix("downloads") == true ||
-            screen == "download-local-detail"
+            screen == "download-local-detail" ||
+            screen == "ai-subtitle-sheet"
         )
         if screen == "local-detail",
            let rawID = env["WISIMI_DEBUG_LOCAL_ID"],
            let uuid = UUID(uuidString: rawID) {
             state.path = [.detail(.local(uuid))]
         }
-        if screen == "player" || screen == "mini-player" || screen == "video" || screen == "narration" {
+        if screen == "player" || screen == "mini-player" || screen == "video" || screen == "narration" || screen == "ai-subtitle" {
             try? player.prepareDebugPlayback()
             if screen == "narration" { try? player.prepareDebugNarrationPreview() }
+            if screen == "ai-subtitle" { try? player.prepareDebugAISubtitlePreview() }
             if env["WISIMI_SLEEP_TIMER"] == "1" {
                 player.setSleepTimer(.deadline(.now.addingTimeInterval(1800)))
             }
@@ -76,11 +78,12 @@ struct DebugLaunchConfig {
         player: WorkAudioPlayer
     ) async -> InitialLoadResult {
         if screen == "local-library" { return .handled() }
-        if let screen, screen.hasPrefix("download") {
+        if let screen, screen.hasPrefix("download") || screen == "ai-subtitle-sheet" {
             var newPath: [WorksRoute]?
             do {
                 try await DownloadStore.shared.prepareDebugDownloads()
-                if screen == "download-local-detail", let saved = DownloadStore.shared.savedWork(id: 99999999) {
+                if (screen == "download-local-detail" || screen == "ai-subtitle-sheet"),
+                   let saved = DownloadStore.shared.savedWork(id: 99999999) {
                     newPath = [.detail(.local(saved.localWorkID))]
                 }
             } catch {

@@ -1,29 +1,224 @@
 import Foundation
 
-struct SubtitleLine: Identifiable, Hashable {
-    let id = UUID()
-    let start: TimeInterval
-    var end: TimeInterval
-    let text: String
+nonisolated enum SubtitleDisplayMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case bilingual
+    case chineseOnly
+    case originalOnly
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .bilingual: "双语"
+        case .chineseOnly: "仅中文"
+        case .originalOnly: "仅原文"
+        }
+    }
 }
 
-enum SubtitleParser {
-    static func parse(_ content: String) -> [SubtitleLine] {
-        content.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("WEBVTT")
-            ? parseVTT(content)
-            : parseLRC(content)
+nonisolated enum SubtitleSourceKind: String, Codable, Sendable, Equatable {
+    case original
+    case aiGenerated
+
+    var displayName: String {
+        switch self {
+        case .original: "原配"
+        case .aiGenerated: "AI"
+        }
+    }
+}
+
+nonisolated enum AISubtitleVTTOrigin: String, Codable, Sendable, Equatable {
+    case asr
+    case translate
+}
+
+nonisolated struct AISubtitleVTTHeader: Codable, Sendable, Equatable {
+    var bilingual: Bool
+    var source: AISubtitleVTTOrigin
+    var languageCode: String
+    var degradedCount: Int
+
+    init(bilingual: Bool, source: AISubtitleVTTOrigin, languageCode: String, degradedCount: Int = 0) {
+        self.bilingual = bilingual
+        self.source = source
+        self.languageCode = languageCode
+        self.degradedCount = max(0, degradedCount)
     }
 
-    private static func parseVTT(_ content: String) -> [SubtitleLine] {
-        let blocks = content.components(separatedBy: "\n\n")
-        return blocks.compactMap { block in
-            let lines = block.split(whereSeparator: \.isNewline).map(String.init)
-            guard let timing = lines.first(where: { $0.contains("-->") }) else { return nil }
-            let parts = timing.components(separatedBy: "-->")
-            guard parts.count == 2, let start = parseTimestamp(parts[0]), let end = parseTimestamp(parts[1]) else { return nil }
-            let text = lines.drop(while: { !$0.contains("-->") }).dropFirst().joined(separator: "\n")
-            return text.isEmpty ? nil : SubtitleLine(start: start, end: end, text: text)
+    var noteLine: String {
+        "NOTE wisimi-ai-subtitle: v1; bilingual=\(bilingual); source=\(source.rawValue); lang=\(languageCode); degraded=\(degradedCount)"
+    }
+
+    static func parse(from noteBlock: String) -> AISubtitleVTTHeader? {
+        let trimmed = noteBlock.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let prefixRange = trimmed.range(of: "NOTE wisimi-ai-subtitle:") else { return nil }
+        let payload = trimmed[prefixRange.upperBound...]
+        var bilingual = false
+        var source: AISubtitleVTTOrigin = .asr
+        var languageCode = "auto"
+        var degradedCount = 0
+
+        for part in payload.split(separator: ";") {
+            let pair = part.split(separator: "=", maxSplits: 1).map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard pair.count == 2 else { continue }
+            switch pair[0] {
+            case "bilingual":
+                bilingual = (pair[1].lowercased() == "true")
+            case "source":
+                source = AISubtitleVTTOrigin(rawValue: pair[1].lowercased()) ?? .asr
+            case "lang":
+                if !pair[1].isEmpty { languageCode = pair[1] }
+            case "degraded":
+                degradedCount = Int(pair[1]) ?? 0
+            default:
+                break
+            }
         }
+        return AISubtitleVTTHeader(
+            bilingual: bilingual,
+            source: source,
+            languageCode: languageCode,
+            degradedCount: degradedCount
+        )
+    }
+}
+
+nonisolated struct SubtitleLine: Identifiable, Hashable, Codable, Sendable {
+    let id: UUID
+    let start: TimeInterval
+    var end: TimeInterval
+    let originalText: String
+    let translatedText: String?
+
+    var isBilingual: Bool {
+        guard let translatedText else { return false }
+        return !translatedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var text: String {
+        displayText(for: .bilingual)
+    }
+
+    init(id: UUID = UUID(), start: TimeInterval, end: TimeInterval, text: String) {
+        self.id = id
+        self.start = start
+        self.end = end
+        self.originalText = text
+        self.translatedText = nil
+    }
+
+    init(id: UUID = UUID(), start: TimeInterval, end: TimeInterval, originalText: String, translatedText: String?) {
+        self.id = id
+        self.start = start
+        self.end = end
+        self.originalText = originalText
+        let trimmedTranslation = translatedText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.translatedText = (trimmedTranslation?.isEmpty == false) ? trimmedTranslation : nil
+    }
+
+    func displayText(for mode: SubtitleDisplayMode) -> String {
+        switch mode {
+        case .bilingual:
+            if let translatedText, !translatedText.isEmpty {
+                return "\(translatedText)\n\(originalText)"
+            }
+            return originalText
+        case .chineseOnly:
+            if let translatedText, !translatedText.isEmpty {
+                return translatedText
+            }
+            return originalText
+        case .originalOnly:
+            return originalText
+        }
+    }
+
+    var narrationText: String {
+        let base = (translatedText?.isEmpty == false ? translatedText : nil) ?? originalText
+        return Self.cleanedForNarration(base)
+    }
+
+    static func cleanedForNarration(_ raw: String) -> String {
+        var result = raw
+        let annotationPatterns = [
+            #"\[[^\]]*\]"#,
+            #"【[^】]*】"#,
+            #"（[^）]*）"#,
+            #"\([^\)]*\)"#
+        ]
+        for pattern in annotationPatterns {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(result.startIndex..<result.endIndex, in: result)
+                result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: " ")
+            }
+        }
+        for symbol in ["♪", "♫", "〜", "～"] {
+            result = result.replacingOccurrences(of: symbol, with: " ")
+        }
+        let collapsed = result.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return collapsed
+    }
+}
+
+nonisolated struct ParsedSubtitleDocument: Sendable {
+    let lines: [SubtitleLine]
+    let header: AISubtitleVTTHeader?
+}
+
+nonisolated enum SubtitleParser {
+    static func parse(_ content: String) -> [SubtitleLine] {
+        parseDocument(content).lines
+    }
+
+    static func parseDocument(_ content: String) -> ParsedSubtitleDocument {
+        let normalized = content
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        if normalized.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("WEBVTT") {
+            return parseVTT(normalized)
+        }
+        return ParsedSubtitleDocument(lines: parseLRC(normalized), header: nil)
+    }
+
+    private static func parseVTT(_ content: String) -> ParsedSubtitleDocument {
+        let blocks = content.components(separatedBy: "\n\n")
+        var header: AISubtitleVTTHeader?
+
+        for block in blocks {
+            if let parsed = AISubtitleVTTHeader.parse(from: block) {
+                header = parsed
+                break
+            }
+        }
+
+        let isBilingualDocument = header?.bilingual == true
+        let lines: [SubtitleLine] = blocks.compactMap { block in
+            let rowLines = block.split(whereSeparator: \.isNewline).map(String.init)
+            guard let timing = rowLines.first(where: { $0.contains("-->") }) else { return nil }
+            let parts = timing.components(separatedBy: "-->")
+            guard parts.count == 2,
+                  let start = parseTimestamp(parts[0]),
+                  let end = parseTimestamp(parts[1]) else { return nil }
+            let textLines = Array(rowLines.drop(while: { !$0.contains("-->") }).dropFirst())
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            guard !textLines.isEmpty else { return nil }
+
+            if isBilingualDocument {
+                let original = textLines[0]
+                let translated = textLines.count > 1 ? textLines.dropFirst().joined(separator: " ") : nil
+                return SubtitleLine(start: start, end: end, originalText: original, translatedText: translated)
+            } else {
+                return SubtitleLine(start: start, end: end, text: textLines.joined(separator: "\n"))
+            }
+        }
+        return ParsedSubtitleDocument(lines: lines, header: header)
     }
 
     private static func parseLRC(_ content: String) -> [SubtitleLine] {
@@ -64,7 +259,51 @@ enum SubtitleParser {
     }
 }
 
-private extension String {
+nonisolated enum VTTWriter {
+    static func render(_ lines: [SubtitleLine], header: AISubtitleVTTHeader? = nil) -> String {
+        var output: [String] = ["WEBVTT"]
+        if let header {
+            output.append(header.noteLine)
+        }
+        for line in lines {
+            let start = formatTimestamp(max(0, line.start))
+            let end = formatTimestamp(max(line.start + 0.1, line.end))
+            if header?.bilingual == true {
+                let original = flattenedSingleLine(line.originalText)
+                guard !original.isEmpty else { continue }
+                if let translated = line.translatedText.map(flattenedSingleLine), !translated.isEmpty {
+                    output.append("\(start) --> \(end)\n\(original)\n\(translated)")
+                } else {
+                    output.append("\(start) --> \(end)\n\(original)")
+                }
+            } else {
+                let text = line.originalText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { continue }
+                output.append("\(start) --> \(end)\n\(text)")
+            }
+        }
+        return output.joined(separator: "\n\n") + "\n"
+    }
+
+    static func formatTimestamp(_ seconds: TimeInterval) -> String {
+        let totalMillis = max(0, Int((seconds * 1000).rounded()))
+        let millis = totalMillis % 1000
+        let totalSeconds = totalMillis / 1000
+        let secs = totalSeconds % 60
+        let mins = (totalSeconds / 60) % 60
+        let hours = totalSeconds / 3600
+        return String(format: "%02d:%02d:%02d.%03d", hours, mins, secs, millis)
+    }
+
+    private static func flattenedSingleLine(_ text: String) -> String {
+        text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+    }
+}
+
+nonisolated private extension String {
     subscript(_ range: NSRange) -> String {
         guard let range = Range(range, in: self) else { return "" }
         return String(self[range])

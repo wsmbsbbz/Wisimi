@@ -28,6 +28,7 @@ struct TrackDownloadStatus: Equatable {
 struct TrackNodeRow: View {
     let track: TrackNode
     var status: TrackDownloadStatus? = nil
+    var subtitleBadge: String? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -106,10 +107,17 @@ struct TrackNodeRow: View {
     }
 
     private var playableSubtitle: String? {
+        var parts: [String] = []
         if track.isVideo {
-            return track.duration == nil ? "视频" : "视频 · \(track.durationText)"
+            parts.append("视频")
         }
-        return track.duration == nil ? nil : track.durationText
+        if track.duration != nil {
+            parts.append(track.durationText)
+        }
+        if let subtitleBadge {
+            parts.append(subtitleBadge)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var iconName: String {

@@ -41,7 +41,8 @@ struct PlayerView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             #if DEBUG
-            if ProcessInfo.processInfo.environment["WISIMI_DEBUG_SCREEN"] == "narration" { isShowingSubtitles = true }
+            let screen = ProcessInfo.processInfo.environment["WISIMI_DEBUG_SCREEN"]
+            if screen == "narration" || screen == "ai-subtitle" { isShowingSubtitles = true }
             #endif
         }
         .toolbar {
@@ -175,9 +176,10 @@ private struct VideoFullscreenView: View {
                 Spacer(minLength: 0)
                 VStack(spacing: 12) {
                     if let subtitle = player.currentSubtitle, player.position < subtitle.end {
-                        Text(subtitle.text)
+                        Text(subtitle.displayText(for: player.subtitleDisplayMode))
                             .font(.subheadline)
                             .multilineTextAlignment(.center)
+                            .lineLimit(2)
                             .padding(10)
                             .background(.black.opacity(0.7), in: .rect(cornerRadius: 8))
                     }
@@ -334,14 +336,23 @@ private struct PlayerControls: View {
 private struct SubtitleListView: View {
     @ObservedObject var player: WorkAudioPlayer
     let hideSubtitles: () -> Void
+    @State private var aiSubtitles = AISubtitleStore.shared
+    @State private var subtitleSheetContext: AISubtitleSheetContext?
     @State private var scrollPhase: ScrollPhase = .idle
     @State private var lastScrollEndedAt = Date.distantPast
     @State private var subtitleAutoScrollResumeAt = Date.distantPast
     @State private var subtitleInteractionToken = 0
     @State private var subtitleFrames: [UUID: CGRect] = [:]
+    @State private var emptyActionFrame: CGRect = .null
 
     private var isInteractingWithScrollView: Bool {
         scrollPhase != .idle
+    }
+
+    private var localTrackJob: AISubtitleJob? {
+        guard let localWorkID = player.workReference?.localID,
+              let track = player.currentTrack else { return nil }
+        return aiSubtitles.activeJob(localWorkID: localWorkID, track: track)
     }
 
     var body: some View {
@@ -350,16 +361,19 @@ private struct SubtitleListView: View {
                 Color.clear
 
                 if player.subtitles.isEmpty {
-                    Text("暂无字幕")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    emptySubtitleContent
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 10) {
                             ForEach(Array(player.subtitles.enumerated()), id: \.element.id) { index, subtitle in
-                                SubtitleRow(subtitle: subtitle, isCurrent: index == player.currentSubtitleIndex, frameChanged: { frame in
-                                    subtitleFrames[subtitle.id] = frame.isNull ? nil : frame
-                                }) {
+                                SubtitleRow(
+                                    subtitle: subtitle,
+                                    displayMode: player.subtitleDisplayMode,
+                                    isCurrent: index == player.currentSubtitleIndex,
+                                    frameChanged: { frame in
+                                        subtitleFrames[subtitle.id] = frame.isNull ? nil : frame
+                                    }
+                                ) {
                                     player.seek(to: subtitle)
                                 }
                                 .id(index)
@@ -385,6 +399,7 @@ private struct SubtitleListView: View {
                         guard case .second(let value) = result else { return }
                         guard !isInteractingWithScrollView,
                               Date().timeIntervalSince(lastScrollEndedAt) > 0.15,
+                              !emptyActionFrame.contains(value.location),
                               !subtitleFrames.values.contains(where: { $0.contains(value.location) }) else { return }
                         hideSubtitles()
                     }
@@ -395,8 +410,17 @@ private struct SubtitleListView: View {
                     .stroke(.quaternary, lineWidth: 1)
             }
             .clipShape(.rect(cornerRadius: 20))
+            .safeAreaInset(edge: .top, spacing: 0) {
+                SubtitleToolbarView(player: player) {
+                    openSubtitleSheet(forcedMode: .translateExistingSubtitle)
+                }
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 MixStatusView(state: player.narrationState, retry: player.retryNarration)
+            }
+            .sheet(item: $subtitleSheetContext) { context in
+                AISubtitleSheet(context: context, store: aiSubtitles)
+                    .presentationDetents([.large])
             }
             .task {
                 await Task.yield()
@@ -413,6 +437,81 @@ private struct SubtitleListView: View {
                 await scrollToCurrentSubtitleAfterIdle(with: proxy)
             }
         }
+    }
+
+    @ViewBuilder
+    private var emptySubtitleContent: some View {
+        if player.workReference?.localID != nil,
+           let track = player.currentTrack,
+           track.playbackURL != nil {
+            VStack(spacing: 12) {
+                if let job = localTrackJob {
+                    Label(job.statusLine, systemImage: "captions.bubble")
+                        .font(.subheadline.weight(.medium))
+                    if job.status.isActive {
+                        ProgressView(value: job.progress)
+                            .frame(maxWidth: 220)
+                    }
+                    if let error = job.errorMessage {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .multilineTextAlignment(.center)
+                    }
+                    HStack(spacing: 10) {
+                        if job.status.isActive {
+                            Button("暂停") { aiSubtitles.pause(jobID: job.id) }
+                                .buttonStyle(.bordered)
+                                .frame(minHeight: 44)
+                        } else if job.status == .paused || job.status == .failed {
+                            Button(job.status == .failed ? "重试" : "继续") {
+                                aiSubtitles.resume(jobID: job.id)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .frame(minHeight: 44)
+                        }
+                        Button("取消", role: .destructive) { aiSubtitles.cancel(jobID: job.id) }
+                            .buttonStyle(.bordered)
+                            .frame(minHeight: 44)
+                    }
+                } else {
+                    Text("暂无字幕")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Button("AI 生成字幕", systemImage: "captions.bubble") {
+                        openSubtitleSheet(forcedMode: .transcribeAudio)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .frame(minHeight: 44)
+                }
+            }
+            .padding(20)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("subtitle-list")) } action: { emptyActionFrame = $0 }
+            .onDisappear { emptyActionFrame = .null }
+        } else {
+            Text("暂无字幕")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func openSubtitleSheet(forcedMode: AISubtitleTaskMode) {
+        guard let localWorkID = player.workReference?.localID,
+              let track = player.currentTrack,
+              track.playbackURL != nil else { return }
+        let candidate = AISubtitleCandidate(
+            track: track,
+            existingSubtitleURL: player.currentTrackMatchingSubtitleURL,
+            aiRecord: aiSubtitles.record(localWorkID: localWorkID, track: track)
+        )
+        subtitleSheetContext = AISubtitleSheetContext(
+            localWorkID: localWorkID,
+            workTitle: player.workTitle,
+            candidates: [candidate],
+            preselectedTrackIDs: [track.id],
+            isBatchMode: false,
+            forcedMode: forcedMode
+        )
     }
 
     private var canAutoScrollToCurrentSubtitle: Bool {
@@ -446,25 +545,123 @@ private struct SubtitleListView: View {
     }
 }
 
+private struct SubtitleToolbarView: View {
+    @ObservedObject var player: WorkAudioPlayer
+    let translateCurrent: () -> Void
+
+    private var shouldShow: Bool {
+        guard player.workReference?.localID != nil, !player.subtitles.isEmpty else { return false }
+        return player.availableSubtitleSources.count > 1
+            || player.hasBilingualSubtitles
+            || player.activeSubtitleSource == .original
+    }
+
+    var body: some View {
+        if shouldShow {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    sourceControls
+                    Spacer(minLength: 4)
+                    modeOrTranslateControls
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    sourceControls
+                    modeOrTranslateControls
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(.ultraThinMaterial)
+            .overlay(alignment: .bottom) {
+                Divider()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var sourceControls: some View {
+        if player.availableSubtitleSources.count > 1 {
+            Picker("字幕来源", selection: Binding(
+                get: { player.activeSubtitleSource },
+                set: { player.selectSubtitleSource($0) }
+            )) {
+                ForEach(player.availableSubtitleSources, id: \.self) { source in
+                    Text(source.displayName).tag(source)
+                }
+            }
+            .pickerStyle(.segmented)
+            .frame(maxWidth: 150)
+        } else {
+            Text(player.activeSubtitleSource == .aiGenerated ? "AI 字幕" : "原配字幕")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var modeOrTranslateControls: some View {
+        if player.hasBilingualSubtitles {
+            Menu {
+                ForEach(SubtitleDisplayMode.allCases) { mode in
+                    Button {
+                        player.setSubtitleDisplayMode(mode)
+                    } label: {
+                        if player.subtitleDisplayMode == mode {
+                            Label(mode.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(mode.displayName)
+                        }
+                    }
+                }
+            } label: {
+                Label(player.subtitleDisplayMode.displayName, systemImage: "textformat")
+                    .font(.caption.weight(.medium))
+                    .frame(minHeight: 32)
+            }
+            .buttonStyle(.bordered)
+        } else if player.activeSubtitleSource == .original {
+            Button("译为中文", systemImage: "character.bubble", action: translateCurrent)
+                .font(.caption.weight(.medium))
+                .buttonStyle(.bordered)
+                .frame(minHeight: 32)
+        }
+    }
+}
+
 private struct SubtitleRow: View {
     let subtitle: SubtitleLine
+    let displayMode: SubtitleDisplayMode
     let isCurrent: Bool
     let frameChanged: (CGRect) -> Void
     let seek: () -> Void
 
     var body: some View {
         Button(action: seek) {
-            Text(subtitle.text)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(isCurrent ? .primary : .secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .contentShape(.rect)
+            Group {
+                if displayMode == .bilingual, let translated = subtitle.translatedText, !translated.isEmpty {
+                    VStack(spacing: 4) {
+                        Text(translated)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(isCurrent ? .primary : .secondary)
+                        Text(subtitle.originalText)
+                            .font(.footnote)
+                            .foregroundStyle(isCurrent ? .secondary : .tertiary)
+                    }
+                } else {
+                    Text(subtitle.displayText(for: displayMode))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(isCurrent ? .primary : .secondary)
+                }
+            }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .copyContextMenu(subtitle.text, label: "字幕")
+        .copyContextMenu(subtitle.displayText(for: displayMode), label: "字幕")
         .accessibilityValue(isCurrent ? "当前字幕" : "")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("subtitle-list")) } action: { frameChanged($0) }
         .onDisappear { frameChanged(.null) }

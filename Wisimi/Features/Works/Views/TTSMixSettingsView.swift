@@ -3,6 +3,9 @@ import SwiftUI
 struct TTSMixSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var settings: TTSMixSettings
+    @State private var accountStore = OpenRouterAccountStore.shared
+    @State private var preferences = AISubtitlePreferences.shared
+    @State private var modelCatalog: [OpenRouterModelInfo] = []
     @State private var path: [TTSMixSettingsRoute]
 
     init(settings: TTSMixSettings) {
@@ -28,7 +31,8 @@ struct TTSMixSettingsSheet: View {
                 TTSVoiceSettingsSection(settings: settings)
                 TTSInlineEffectSettingsSection(settings: settings)
                 TTSAudioControlsSection(settings: settings)
-                OpenRouterCredentialSummarySection(settings: settings)
+                AISubtitleSettingsSection(preferences: preferences, catalog: modelCatalog)
+                OpenRouterCredentialSummarySection(settings: settings, accountStore: accountStore)
 
                 if let runtimeNotice = settings.runtimeNotice {
                     Section("播放状态") {
@@ -38,8 +42,12 @@ struct TTSMixSettingsSheet: View {
                     }
                 }
             }
-            .navigationTitle("混音")
+            .navigationTitle("AI 与混音")
             .navigationBarTitleDisplayMode(.inline)
+            .task {
+                modelCatalog = await OpenRouterCatalogService.shared.loadModels()
+                await accountStore.refreshKeyInfoIfConfigured()
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
@@ -211,8 +219,66 @@ private struct TTSValueSliderRow: View {
     }
 }
 
+private struct AISubtitleSettingsSection: View {
+    @Bindable var preferences: AISubtitlePreferences
+    let catalog: [OpenRouterModelInfo]
+
+    var body: some View {
+        Section {
+            Picker("默认原声语言", selection: $preferences.defaultSourceLanguage) {
+                ForEach(AISubtitleLanguage.allCases) { lang in
+                    Text(lang.displayName).tag(lang)
+                }
+            }
+
+            Picker("默认生成引擎", selection: $preferences.defaultASREngine) {
+                ForEach(AISubtitleASREngineKind.allCases) { engine in
+                    Text(engine.displayName).tag(engine)
+                }
+            }
+
+            if preferences.defaultASREngine == .openRouter {
+                AIMultimodalAudioConfigurationRows(
+                    preset: $preferences.multimodalModelPreset,
+                    customModelID: $preferences.customMultimodalModelID,
+                    style: $preferences.translationStyle,
+                    temperature: $preferences.temperature,
+                    providerSort: $preferences.providerSort,
+                    catalog: catalog
+                )
+            }
+
+            Toggle("默认同步翻译中文", isOn: $preferences.defaultTranslateToChinese)
+
+            if preferences.defaultASREngine == .appleOffline {
+                Picker("离线识别后翻译", selection: $preferences.defaultTranslationEngine) {
+                    ForEach(AISubtitleTranslationEngineKind.allCases) { engine in
+                        Text(engine.displayName).tag(engine)
+                    }
+                }
+
+                if preferences.defaultTranslationEngine == .openRouter {
+                    AITranslationConfigurationRows(
+                        preset: $preferences.translationModelPreset,
+                        customModelID: $preferences.customTranslationModelID,
+                        style: $preferences.translationStyle,
+                        temperature: $preferences.temperature,
+                        providerSort: $preferences.providerSort,
+                        catalog: catalog
+                    )
+                }
+            }
+        } header: {
+            Text("字幕生成与翻译")
+        } footer: {
+            Text("OpenRouter 云端模式使用原生音频大模型一次推理完成听写、去噪与中文意译；系统离线模式完全免费但对耳语较弱。")
+        }
+    }
+}
+
 private struct OpenRouterCredentialSummarySection: View {
     @ObservedObject var settings: TTSMixSettings
+    var accountStore: OpenRouterAccountStore
 
     var body: some View {
         Section {
@@ -228,7 +294,11 @@ private struct OpenRouterCredentialSummarySection: View {
             .accessibilityValue(settings.isOpenRouterConfigured ? "已配置" : "未配置")
             .accessibilityHint("打开凭据管理")
         } footer: {
-            Text("Token 只保存在本机 Keychain，可随时测试、替换或删除。")
+            if let summary = accountStore.keyInfo?.summaryText, settings.isOpenRouterConfigured {
+                Text("\(summary)。Token 只保存在本机 Keychain，可随时验证、替换或删除。")
+            } else {
+                Text("Token 只保存在本机 Keychain，可免费验证连通性或随时替换与删除。")
+            }
         }
     }
 
@@ -252,23 +322,35 @@ private enum TTSMixSettingsRoute: Hashable {
     case openRouterCredentials
 }
 
-private struct OpenRouterCredentialsView: View {
+struct OpenRouterCredentialsView: View {
     @ObservedObject var settings: TTSMixSettings
+    @State private var accountStore = OpenRouterAccountStore.shared
     @State private var tokenDraft = ""
     @State private var isPaidTestConfirmationPresented = false
     @State private var isDeleteConfirmationPresented = false
     @FocusState private var isTokenFocused: Bool
 
+    private var effectiveConfigured: Bool {
+        accountStore.isConfigured || settings.isOpenRouterConfigured
+    }
+
     var body: some View {
         Form {
             Section("配置状态") {
                 LabeledContent("OpenRouter") {
-                    Label(settings.openRouterStatusText, systemImage: settings.openRouterStatusImage)
-                        .foregroundStyle(settings.openRouterStatusColor)
+                    Label(effectiveConfigured ? "已保存 ••••••••" : "未配置",
+                          systemImage: effectiveConfigured ? "checkmark.shield" : "exclamationmark.shield")
+                        .foregroundStyle(effectiveConfigured ? .green : .secondary)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("OpenRouter 配置状态")
-                .accessibilityValue(settings.isOpenRouterConfigured ? "已配置" : "未配置")
+                .accessibilityValue(effectiveConfigured ? "已配置" : "未配置")
+
+                if let info = accountStore.keyInfo, effectiveConfigured {
+                    LabeledContent("Key 状态", value: info.summaryText)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Section {
@@ -278,35 +360,49 @@ private struct OpenRouterCredentialsView: View {
                     .autocorrectionDisabled()
                     .focused($isTokenFocused)
                     .accessibilityLabel("OpenRouter Token")
-                    .accessibilityHint(settings.isOpenRouterConfigured ? "留空会使用已保存的 Token" : "输入具有消费限额的 OpenRouter Token")
+                    .accessibilityHint(effectiveConfigured ? "留空会使用已保存的 Token" : "输入具有消费限额的 OpenRouter Token")
+
+                Button(freeVerifyButtonTitle) {
+                    verifyFreeKey()
+                }
+                .disabled(isVerifyDisabled)
 
                 Button(testButtonTitle, action: prepareConnectionTest)
                     .disabled(isConnectionTestDisabled)
                     .accessibilityHint("会合成一句简短中文，可能产生少量 OpenRouter 费用")
             } header: {
-                Text(settings.isOpenRouterConfigured ? "测试或替换" : "配置 Token")
+                Text(effectiveConfigured ? "验证或替换" : "配置 Token")
             } footer: {
-                Text("建议使用独立且设置消费限额的 Key。连接测试会生成一句短中文并产生极少量费用。")
+                Text("推荐使用「保存并验证（免费）」，仅查询 Key 状态与剩余额度，不产生费用；如需试听 TTS 音色再使用下方付费测试。")
+            }
+
+            if accountStore.validationState != .idle {
+                Section("Key 验证结果") {
+                    OpenRouterKeyValidationRow(state: accountStore.validationState)
+                }
             }
 
             if settings.connectionTestState != .idle {
-                Section("连接测试") {
+                Section("TTS 音频测试") {
                     OpenRouterConnectionStatusRow(state: settings.connectionTestState)
                 }
             }
 
-            if settings.isOpenRouterConfigured {
+            if effectiveConfigured {
                 Section {
                     Button("删除 Token", role: .destructive) {
                         isDeleteConfirmationPresented = true
                     }
                 } footer: {
-                    Text("删除后会立即切换到免费的 Edge TTS。")
+                    Text("删除后会立即切换到免费的 Edge TTS，字幕翻译改用系统离线翻译。")
                 }
             }
         }
         .navigationTitle("OpenRouter 凭据")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await accountStore.refreshKeyInfoIfConfigured()
+        }
         .alert("将进行一次付费测试", isPresented: $isPaidTestConfirmationPresented) {
             Button("取消", role: .cancel) {}
             Button("继续测试", action: runConnectionTest)
@@ -322,20 +418,45 @@ private struct OpenRouterCredentialsView: View {
     }
 
     private var tokenPlaceholder: String {
-        settings.isOpenRouterConfigured ? "输入新 Token 以替换（可留空）" : "输入 OpenRouter Token"
+        effectiveConfigured ? "输入新 Token 以替换（可留空）" : "输入 OpenRouter Token"
+    }
+
+    private var freeVerifyButtonTitle: String {
+        let tokenIsEmpty = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !tokenIsEmpty || !effectiveConfigured {
+            return "保存并验证（免费）"
+        }
+        return "刷新 Key 额度（免费）"
     }
 
     private var testButtonTitle: String {
         let tokenIsEmpty = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if !tokenIsEmpty || !settings.isOpenRouterConfigured {
-            return "保存并测试"
+        if !tokenIsEmpty || !effectiveConfigured {
+            return "试听短旁白并保存（付费）"
         }
-        return "测试已保存的 Token"
+        return "试听短旁白（付费测试）"
+    }
+
+    private var isVerifyDisabled: Bool {
+        if case .verifying = accountStore.validationState { return true }
+        return tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !effectiveConfigured
     }
 
     private var isConnectionTestDisabled: Bool {
         if case .testing = settings.connectionTestState { return true }
-        return tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !settings.isOpenRouterConfigured
+        return tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !effectiveConfigured
+    }
+
+    private func verifyFreeKey() {
+        isTokenFocused = false
+        let candidate = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            await accountStore.verifyAndSave(candidateToken: candidate.isEmpty ? nil : candidate)
+            if case .valid = accountStore.validationState {
+                settings.refreshCredentialFromKeychain()
+                tokenDraft = ""
+            }
+        }
     }
 
     private func prepareConnectionTest() {
@@ -348,14 +469,38 @@ private struct OpenRouterCredentialsView: View {
         Task {
             await settings.testOpenRouterConnection(candidateToken: candidate.isEmpty ? nil : candidate)
             if case .success = settings.connectionTestState {
+                await accountStore.refreshKeyInfoIfConfigured()
                 tokenDraft = ""
             }
         }
     }
 
     private func deleteToken() {
+        try? accountStore.deleteToken()
         settings.deleteOpenRouterToken()
         tokenDraft = ""
+    }
+}
+
+private struct OpenRouterKeyValidationRow: View {
+    let state: OpenRouterAccountValidationState
+
+    var body: some View {
+        switch state {
+        case .idle:
+            EmptyView()
+        case .verifying:
+            HStack(spacing: 10) {
+                ProgressView()
+                Text("正在免费验证 OpenRouter Key…")
+            }
+        case .valid(let info):
+            Label("验证成功：\(info.summaryText)", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+        case .invalid(let message):
+            Label(message, systemImage: "xmark.circle.fill")
+                .foregroundStyle(.red)
+        }
     }
 }
 

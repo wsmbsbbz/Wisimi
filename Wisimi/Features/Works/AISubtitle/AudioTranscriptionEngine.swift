@@ -1,0 +1,460 @@
+import AVFoundation
+import CoreMedia
+import Foundation
+import Speech
+
+nonisolated enum AISubtitleError: LocalizedError, Equatable {
+    case missingAudioFile
+    case speechUnavailableOnDevice
+    case unsupportedLanguage(String)
+    case speechAssetDownloadFailed(String)
+    case transcriptionFailed(String)
+    case audioExtractionFailed
+    case noSpeechDetected
+    case missingExistingSubtitle
+    case existingSubtitleUnreadable
+    case translationLanguagePackMissing(String)
+    case openRouterTokenMissing
+    case openRouterInvalidCredential
+    case openRouterInsufficientCredit
+    case openRouterRateLimited
+    case translationFailed(String)
+    case multimodalChunkFailed(chunkIndex: Int, totalChunks: Int, reason: String)
+
+    var errorDescription: String? {
+        switch self {
+        case .missingAudioFile:
+            "找不到本地音频文件，请确认文件未被移除。"
+        case .speechUnavailableOnDevice:
+            "当前设备暂不支持离线语音识别。"
+        case .unsupportedLanguage(let name):
+            "暂不支持识别「\(name)」语音。"
+        case .speechAssetDownloadFailed(let detail):
+            "离线语音模型准备失败：\(detail)"
+        case .transcriptionFailed(let detail):
+            "离线语音识别失败：\(detail)"
+        case .audioExtractionFailed:
+            "无法提取音轨进行字幕识别。"
+        case .noSpeechDetected:
+            "未识别到有效人声对白，可能为纯声效或音量过低。"
+        case .missingExistingSubtitle:
+            "找不到该音轨的原配字幕文件。"
+        case .existingSubtitleUnreadable:
+            "原配字幕文件无法解析。"
+        case .translationLanguagePackMissing(let name):
+            "系统离线「\(name) → 中文」语言包尚未下载，请在系统「设置 > App > 翻译」中下载，或改用 OpenRouter AI 润色。"
+        case .openRouterTokenMissing:
+            "尚未配置 OpenRouter Token，请先配置 Token 或改用系统离线翻译。"
+        case .openRouterInvalidCredential:
+            "OpenRouter Token 无效，请在混音设置中重新配置。"
+        case .openRouterInsufficientCredit:
+            "OpenRouter 账户额度不足，请充值或改用系统离线翻译。"
+        case .openRouterRateLimited:
+            "OpenRouter 请求过于频繁，请稍后重试。"
+        case .translationFailed(let detail):
+            "字幕翻译失败：\(detail)"
+        case .multimodalChunkFailed(let chunkIndex, let totalChunks, let reason):
+            "第 \(chunkIndex)/\(totalChunks) 段生成失败：\(reason)（已保存此前进度，可切换模型后点击继续）"
+        }
+    }
+}
+
+nonisolated protocol AudioTranscriptionProviding: Sendable {
+    func transcribe(
+        audioURL: URL,
+        language: AISubtitleLanguage,
+        modelID: String?,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> [SubtitleLine]
+}
+
+nonisolated extension AudioTranscriptionProviding {
+    func transcribe(
+        audioURL: URL,
+        language: AISubtitleLanguage,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> [SubtitleLine] {
+        try await transcribe(audioURL: audioURL, language: language, modelID: nil, onProgress: onProgress)
+    }
+}
+
+nonisolated enum SubtitlePostProcessor {
+    static let maxMergeGap: TimeInterval = 0.45
+    static let maxCueDuration: TimeInterval = 6.0
+    static let maxCueCharacters = 28
+    static let minCueDuration: TimeInterval = 0.3
+
+    static func process(_ rawLines: [SubtitleLine]) -> [SubtitleLine] {
+        let cleaned = rawLines.compactMap { line -> SubtitleLine? in
+            let text = normalizeWhitespace(line.originalText)
+            guard isMeaningfulText(text) else { return nil }
+            let start = max(0, line.start)
+            let end = max(start + minCueDuration, line.end)
+            return SubtitleLine(id: line.id, start: start, end: end, originalText: text, translatedText: line.translatedText)
+        }
+        .sorted { ($0.start, $0.end) < ($1.start, $1.end) }
+
+        let deduplicated = filterRepetitionHallucinations(cleaned)
+        let merged = mergeShortFragments(deduplicated)
+        return SubtitleCueSegmenter.splitLongCues(
+            merged,
+            maxCJKCharacters: maxCueCharacters,
+            maxDuration: maxCueDuration
+        )
+    }
+
+    static func normalizeWhitespace(_ text: String) -> String {
+        text.components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func isMeaningfulText(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let stripped = trimmed.unicodeScalars.filter {
+            !CharacterSet.punctuationCharacters.contains($0) &&
+            !CharacterSet.symbols.contains($0) &&
+            !CharacterSet.whitespacesAndNewlines.contains($0)
+        }
+        return !stripped.isEmpty
+    }
+
+    static func filterRepetitionHallucinations(_ lines: [SubtitleLine]) -> [SubtitleLine] {
+        guard !lines.isEmpty else { return [] }
+        var result: [SubtitleLine] = []
+        var run: [SubtitleLine] = []
+        var runKey = ""
+
+        func flushRun() {
+            if run.count < 4 {
+                result.append(contentsOf: run)
+            }
+            run.removeAll(keepingCapacity: true)
+        }
+
+        for line in lines {
+            if hasExcessiveInternalRepetition(line.originalText) {
+                continue
+            }
+            let key = comparisonKey(line.originalText)
+            if key == runKey, !key.isEmpty {
+                run.append(line)
+            } else {
+                flushRun()
+                runKey = key
+                run = [line]
+            }
+        }
+        flushRun()
+        return result
+    }
+
+    static func mergeShortFragments(_ lines: [SubtitleLine]) -> [SubtitleLine] {
+        guard !lines.isEmpty else { return [] }
+        var merged: [SubtitleLine] = []
+        var current = lines[0]
+
+        for next in lines.dropFirst() {
+            let gap = next.start - current.end
+            let combinedDuration = max(next.end, current.end) - current.start
+            let joined = joinFragments(current.originalText, next.originalText)
+            let endsWithSentenceStop = current.originalText.last.map { "。！？.!?".contains($0) } ?? false
+
+            if !endsWithSentenceStop,
+               gap <= maxMergeGap,
+               combinedDuration <= maxCueDuration,
+               joined.count <= maxCueCharacters {
+                current = SubtitleLine(
+                    start: current.start,
+                    end: max(current.end, next.end),
+                    text: joined
+                )
+            } else {
+                merged.append(current)
+                current = next
+            }
+        }
+        merged.append(current)
+        return merged
+    }
+
+    private static func joinFragments(_ first: String, _ second: String) -> String {
+        guard let firstLast = first.unicodeScalars.last, let secondFirst = second.unicodeScalars.first else {
+            return first + second
+        }
+        if firstLast.isASCII && secondFirst.isASCII {
+            return "\(first) \(second)"
+        }
+        return first + second
+    }
+
+    private static func comparisonKey(_ text: String) -> String {
+        String(text.lowercased().unicodeScalars.filter {
+            !CharacterSet.punctuationCharacters.contains($0) &&
+            !CharacterSet.symbols.contains($0) &&
+            !CharacterSet.whitespacesAndNewlines.contains($0)
+        })
+    }
+
+    private static func hasExcessiveInternalRepetition(_ text: String) -> Bool {
+        let chars = Array(text.replacingOccurrences(of: " ", with: ""))
+        guard chars.count >= 12 else { return false }
+        var consecutive = 1
+        for index in 1..<chars.count {
+            if chars[index] == chars[index - 1] {
+                consecutive += 1
+                if consecutive >= 8 { return true }
+            } else {
+                consecutive = 1
+            }
+        }
+        return false
+    }
+}
+
+nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding {
+    func transcribe(
+        audioURL: URL,
+        language: AISubtitleLanguage,
+        modelID: String? = nil,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> [SubtitleLine] {
+        guard FileManager.default.fileExists(atPath: audioURL.path) else {
+            throw AISubtitleError.missingAudioFile
+        }
+        guard SpeechTranscriber.isAvailable else {
+            throw AISubtitleError.speechUnavailableOnDevice
+        }
+        guard let resolvedLocale = await SpeechTranscriber.supportedLocale(equivalentTo: language.speechLocale) else {
+            throw AISubtitleError.unsupportedLanguage(language.shortName)
+        }
+
+        let transcriber = SpeechTranscriber(
+            locale: resolvedLocale,
+            transcriptionOptions: [],
+            reportingOptions: [],
+            attributeOptions: [.audioTimeRange]
+        )
+
+        try await ensureAssetsInstalled(for: transcriber, locale: resolvedLocale)
+        try Task.checkCancellation()
+
+        let preferredFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
+        let targetFormat = Self.resolvedPCMFormat(from: preferredFormat)
+        let (inputSequence, totalDuration) = try await Self.makePCMInputSequence(
+            for: audioURL,
+            format: targetFormat
+        )
+
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+
+        let collectorTask = Task<[SubtitleLine], Error> {
+            var collected: [SubtitleLine] = []
+            for try await result in transcriber.results {
+                try Task.checkCancellation()
+                let text = String(result.text.characters)
+                let start = result.range.start.seconds
+                let end = result.range.end.seconds
+                if start.isFinite, end.isFinite {
+                    collected.append(SubtitleLine(start: max(0, start), end: max(start + 0.3, end), text: text))
+                    onProgress(min(0.95, max(0.05, end / totalDuration)))
+                }
+            }
+            return collected
+        }
+
+        do {
+            try await analyzer.prepareToAnalyze(in: targetFormat)
+            _ = try await analyzer.analyzeSequence(inputSequence)
+            try await analyzer.finalizeAndFinishThroughEndOfInput()
+            let rawLines = try await collectorTask.value
+            onProgress(1.0)
+            let processed = SubtitlePostProcessor.process(rawLines)
+            guard !processed.isEmpty else {
+                throw AISubtitleError.noSpeechDetected
+            }
+            return processed
+        } catch is CancellationError {
+            collectorTask.cancel()
+            await analyzer.cancelAndFinishNow()
+            throw CancellationError()
+        } catch let error as AISubtitleError {
+            collectorTask.cancel()
+            await analyzer.cancelAndFinishNow()
+            throw error
+        } catch {
+            collectorTask.cancel()
+            await analyzer.cancelAndFinishNow()
+            throw AISubtitleError.transcriptionFailed(error.localizedDescription)
+        }
+    }
+
+    private func ensureAssetsInstalled(for transcriber: SpeechTranscriber, locale: Locale) async throws {
+        let status = await AssetInventory.status(forModules: [transcriber])
+        switch status {
+        case .installed:
+            return
+        case .unsupported:
+            throw AISubtitleError.unsupportedLanguage(locale.identifier)
+        case .supported, .downloading:
+            do {
+                _ = try? await AssetInventory.reserve(locale: locale)
+                if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                    try await request.downloadAndInstall()
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw AISubtitleError.speechAssetDownloadFailed(error.localizedDescription)
+            }
+        @unknown default:
+            throw AISubtitleError.speechUnavailableOnDevice
+        }
+    }
+
+    private static func resolvedPCMFormat(from preferred: AVAudioFormat?) -> AVAudioFormat {
+        if let preferred {
+            switch preferred.commonFormat {
+            case .pcmFormatInt16, .pcmFormatInt32, .pcmFormatFloat32:
+                return preferred
+            default:
+                break
+            }
+        }
+        return AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
+    }
+
+    static func pcmOutputSettings(for format: AVAudioFormat) -> [String: Any] {
+        let bitDepth: Int
+        let isFloat: Bool
+        switch format.commonFormat {
+        case .pcmFormatFloat32:
+            bitDepth = 32
+            isFloat = true
+        case .pcmFormatInt32:
+            bitDepth = 32
+            isFloat = false
+        default:
+            bitDepth = 16
+            isFloat = false
+        }
+        return [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: Int(format.channelCount),
+            AVLinearPCMBitDepthKey: bitDepth,
+            AVLinearPCMIsFloatKey: isFloat,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: !format.isInterleaved
+        ]
+    }
+
+    static func makePCMInputSequence(
+        for url: URL,
+        format: AVAudioFormat
+    ) async throws -> (
+        sequence: PCMAnalyzerInputSequence,
+        durationSeconds: Double
+    ) {
+        let asset = AVURLAsset(url: url)
+        let loadedDuration = (try? await asset.load(.duration).seconds) ?? 0
+        let durationSeconds = (loadedDuration.isFinite && loadedDuration > 0) ? loadedDuration : 1
+        guard let audioTrack = try? await asset.loadTracks(withMediaType: .audio).first else {
+            throw AISubtitleError.audioExtractionFailed
+        }
+
+        let reader: AVAssetReader
+        do {
+            reader = try AVAssetReader(asset: asset)
+        } catch {
+            throw AISubtitleError.audioExtractionFailed
+        }
+
+        let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: pcmOutputSettings(for: format))
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else {
+            throw AISubtitleError.audioExtractionFailed
+        }
+        reader.add(output)
+        guard reader.startReading() else {
+            throw AISubtitleError.audioExtractionFailed
+        }
+
+        let box = PCMReaderBox(reader: reader, output: output)
+        return (PCMAnalyzerInputSequence(box: box, format: format), durationSeconds)
+    }
+}
+
+nonisolated struct PCMAnalyzerInputSequence: AsyncSequence, Sendable {
+    typealias Element = AnalyzerInput
+
+    private let box: PCMReaderBox
+    private let format: AVAudioFormat
+
+    init(box: PCMReaderBox, format: AVAudioFormat) {
+        self.box = box
+        self.format = format
+    }
+
+    func makeAsyncIterator() -> AsyncIterator {
+        AsyncIterator(box: box, format: format)
+    }
+
+    struct AsyncIterator: AsyncIteratorProtocol {
+        private let box: PCMReaderBox
+        private let format: AVAudioFormat
+        private var decodedFrames = 0
+        private var isFinished = false
+
+        init(box: PCMReaderBox, format: AVAudioFormat) {
+            self.box = box
+            self.format = format
+        }
+
+        mutating func next() async throws -> AnalyzerInput? {
+            guard !isFinished else { return nil }
+            while true {
+                if Task.isCancelled {
+                    isFinished = true
+                    box.reader.cancelReading()
+                    throw CancellationError()
+                }
+                guard let sampleBuffer = box.output.copyNextSampleBuffer() else {
+                    isFinished = true
+                    if decodedFrames == 0 && box.reader.status == .failed {
+                        throw AISubtitleError.audioExtractionFailed
+                    }
+                    return nil
+                }
+                let numSamples = CMSampleBufferGetNumSamples(sampleBuffer)
+                guard numSamples > 0,
+                      let pcmBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(numSamples)) else {
+                    continue
+                }
+                pcmBuffer.frameLength = AVAudioFrameCount(numSamples)
+                let status = CMSampleBufferCopyPCMDataIntoAudioBufferList(
+                    sampleBuffer,
+                    at: 0,
+                    frameCount: Int32(numSamples),
+                    into: pcmBuffer.mutableAudioBufferList
+                )
+                guard status == noErr else { continue }
+                decodedFrames += numSamples
+                let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                return AnalyzerInput(buffer: pcmBuffer, bufferStartTime: timestamp)
+            }
+        }
+    }
+}
+
+nonisolated final class PCMReaderBox: @unchecked Sendable {
+    let reader: AVAssetReader
+    let output: AVAssetReaderTrackOutput
+
+    init(reader: AVAssetReader, output: AVAssetReaderTrackOutput) {
+        self.reader = reader
+        self.output = output
+    }
+}

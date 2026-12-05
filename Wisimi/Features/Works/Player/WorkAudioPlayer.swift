@@ -22,10 +22,14 @@ final class WorkAudioPlayer: ObservableObject {
     private var sleepTimerTask: Task<Void, Never>?
     @Published private(set) var subtitles: [SubtitleLine] = []
     @Published private(set) var currentSubtitleIndex: Int?
+    @Published private(set) var subtitleDisplayMode: SubtitleDisplayMode
+    @Published private(set) var activeSubtitleSource: SubtitleSourceKind = .original
+    @Published private(set) var availableSubtitleSources: [SubtitleSourceKind] = []
     @Published private(set) var narrationState: NarrationState = .off
 
     private let source: WorkSource
     private let ttsSettings: TTSMixSettings
+    private let subtitleController: SubtitleTrackController
     private let synthesis = TTSCoordinator()
     private let player = AVPlayer()
     private let narrationPlayer = AVPlayer()
@@ -53,9 +57,12 @@ final class WorkAudioPlayer: ObservableObject {
     private var activeSeekID: UInt64 = 0
     private var isSeekingPlayer = false
 
-    init(source: WorkSource, ttsSettings: TTSMixSettings) {
+    init(source: WorkSource, ttsSettings: TTSMixSettings, subtitleStorage: AISubtitleStorage = .shared) {
         self.source = source
         self.ttsSettings = ttsSettings
+        let controller = SubtitleTrackController(source: source, storage: subtitleStorage)
+        self.subtitleController = controller
+        self.subtitleDisplayMode = controller.displayMode
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         configureAudioSession()
         configureRemoteCommands()
@@ -134,6 +141,53 @@ final class WorkAudioPlayer: ObservableObject {
         return subtitles[currentSubtitleIndex]
     }
 
+    var hasBilingualSubtitles: Bool {
+        subtitles.contains(where: \.isBilingual)
+    }
+
+    var currentTrackMatchingSubtitleURL: URL? {
+        guard let currentTrack else { return nil }
+        return siblings.matchingSubtitle(for: currentTrack)?.downloadSourceURL
+    }
+
+    func selectSubtitleSource(_ kind: SubtitleSourceKind) {
+        let updated = subtitleController.selectSource(kind)
+        guard activeSubtitleSource != subtitleController.activeSource || subtitles != updated else { return }
+        activeSubtitleSource = subtitleController.activeSource
+        applyLoadedSubtitles(updated)
+    }
+
+    func setSubtitleDisplayMode(_ mode: SubtitleDisplayMode) {
+        guard subtitleDisplayMode != mode else { return }
+        subtitleController.setDisplayMode(mode)
+        subtitleDisplayMode = mode
+    }
+
+    func reloadSubtitlesIfNeeded(localWorkID: UUID, trackID: String) {
+        guard workReference == .local(localWorkID), let track = currentTrack, track.id == trackID else { return }
+        let currentSiblings = siblings
+        loadTask?.cancel()
+        loadTask = Task {
+            let lines = await subtitleController.load(track: track, siblings: currentSiblings, localWorkID: localWorkID)
+            guard !Task.isCancelled,
+                  self.workReference == .local(localWorkID),
+                  self.currentTrack?.id == trackID else { return }
+            self.availableSubtitleSources = self.subtitleController.availableSources
+            self.activeSubtitleSource = self.subtitleController.activeSource
+            self.applyLoadedSubtitles(lines)
+        }
+    }
+
+    private func applyLoadedSubtitles(_ lines: [SubtitleLine]) {
+        subtitles = lines
+        updateSubtitle()
+        stopNarration(clearLast: true)
+        cancelPrefetchTasks()
+        synthesis.reset()
+        syncNarration()
+        prefetchUpcomingNarration()
+    }
+
     func play(queue: [TrackNode], start track: TrackNode, siblings: [TrackNode], work: WorkPresentation) {
         guard let index = queue.firstIndex(where: { $0.id == track.id }), queue[index].playbackURL != nil else { return }
         if sleepTimer == .endOfTrack { setSleepTimer(.off) }
@@ -173,6 +227,9 @@ final class WorkAudioPlayer: ObservableObject {
                 duration = 0
                 subtitles = []
                 currentSubtitleIndex = nil
+                availableSubtitleSources = []
+                activeSubtitleSource = .original
+                subtitleController.reset()
                 playbackError = nil
                 #if os(iOS)
                 artworkTask?.cancel()
@@ -279,6 +336,9 @@ final class WorkAudioPlayer: ObservableObject {
         }
         subtitles = []
         currentSubtitleIndex = nil
+        availableSubtitleSources = []
+        activeSubtitleSource = .original
+        subtitleController.reset()
         seekPlayer(to: position)
         savePlayback(force: true)
         endObserver = NotificationCenter.default.addObserver(
@@ -311,17 +371,16 @@ final class WorkAudioPlayer: ObservableObject {
             }
         }
 
+        let localWorkID = workReference?.localID
         loadTask = Task {
-            guard let subtitle = siblings.matchingSubtitle(for: track),
-                  let url = subtitle.downloadSourceURL,
-                  let content = try? await source.subtitleText(at: url), !Task.isCancelled else { return }
-            let lines = SubtitleParser.parse(content)
-            await MainActor.run {
-                guard self.currentTrack?.id == track.id else { return }
-                self.subtitles = lines
-                self.updateSubtitle()
-                self.syncNarration()
-            }
+            let lines = await subtitleController.load(track: track, siblings: siblings, localWorkID: localWorkID)
+            guard !Task.isCancelled, self.currentTrack?.id == track.id else { return }
+            self.availableSubtitleSources = self.subtitleController.availableSources
+            self.activeSubtitleSource = self.subtitleController.activeSource
+            self.subtitles = lines
+            self.updateSubtitle()
+            self.syncNarration()
+            self.prefetchUpcomingNarration()
         }
 
         if autoPlay {
@@ -595,8 +654,12 @@ final class WorkAudioPlayer: ObservableObject {
         }
 
         let subtitle = subtitles[currentSubtitleIndex]
-        let text = subtitle.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        let text = subtitle.narrationText
+        guard !text.isEmpty else {
+            stopNarration(clearLast: true)
+            narrationState = .enabled
+            return
+        }
 
         let synthesisRequest = ttsSettings.synthesisRequest(text: text)
         let narrationID = "\(currentTrack.id)|\(subtitle.start)|\(TTSCache.fingerprint(for: synthesisRequest))"
@@ -652,7 +715,7 @@ final class WorkAudioPlayer: ObservableObject {
     private func prefetchNarration(at index: Int) {
         guard subtitles.indices.contains(index) else { return }
         let subtitle = subtitles[index]
-        let text = subtitle.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = subtitle.narrationText
         guard !text.isEmpty else { return }
 
         let synthesisRequest = ttsSettings.synthesisRequest(text: text)
@@ -713,7 +776,7 @@ final class WorkAudioPlayer: ObservableObject {
               let currentSubtitleIndex,
               subtitles.indices.contains(currentSubtitleIndex) else { return nil }
         let subtitle = subtitles[currentSubtitleIndex]
-        let text = subtitle.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = subtitle.narrationText
         guard !text.isEmpty else { return nil }
         let request = ttsSettings.synthesisRequest(text: text)
         return "\(currentTrack.id)|\(subtitle.start)|\(TTSCache.fingerprint(for: request))"
@@ -884,6 +947,53 @@ final class WorkAudioPlayer: ObservableObject {
     }
 
     #if DEBUG
+    func prepareDebugAISubtitlePreview() throws {
+        try prepareDebugPlayback()
+        workReference = .local(UUID(uuidString: "00000000-0000-0000-0000-0000000000A1")!)
+        workTitle = "雨夜森林的耳语与篝火"
+        circleName = "静夜工坊"
+        let original = [
+            SubtitleLine(start: 0, end: 6, text: "今夜は静かな雨音が森を包んでいます。"),
+            SubtitleLine(start: 6, end: 13, text: "深く息を吸って、ゆっくり肩の力を抜いていきましょう。")
+        ]
+        let ai = [
+            SubtitleLine(
+                start: 0, end: 6,
+                originalText: "今夜は静かな雨音が森を包んでいます。",
+                translatedText: "今晚，安静的雨声正轻轻包裹着整片森林。"
+            ),
+            SubtitleLine(
+                start: 6, end: 13,
+                originalText: "深く息を吸って、ゆっくり肩の力を抜いていきましょう。",
+                translatedText: "深呼吸一下，慢慢放松肩膀的力气吧。"
+            ),
+            SubtitleLine(
+                start: 13, end: 20,
+                originalText: "パチパチと揺れる焚き火の音に、ただ耳を澄ませてみてください。",
+                translatedText: "试着静下心来，只去聆听噼啪摇曳的篝火声。"
+            ),
+            SubtitleLine(
+                start: 20, end: 26,
+                originalText: "今日の疲れは、雨の音と一緒にそっと手放して大丈夫ですよ。",
+                translatedText: "今天的疲惫，就和雨声一起轻轻放下吧，没关系的。"
+            ),
+            SubtitleLine(
+                start: 26, end: 30,
+                originalText: "おやすみなさい、どうぞ穏やかな夢を。",
+                translatedText: "晚安，祝你做个温柔的好梦。"
+            )
+        ]
+        subtitles = subtitleController.configureDebugSubtitles(
+            original: original,
+            ai: ai,
+            preferredSource: .aiGenerated
+        )
+        availableSubtitleSources = subtitleController.availableSources
+        activeSubtitleSource = subtitleController.activeSource
+        currentSubtitleIndex = 1
+        narrationState = .enabled
+    }
+
     func prepareDebugNarrationPreview() throws {
         try prepareDebugPlayback()
         if ProcessInfo.processInfo.environment["WISIMI_DEBUG_NARRATION_DEMO"] == "1" {

@@ -45,6 +45,9 @@ struct WorksListView: View {
         _browser = State(initialValue: WorksBrowserState(client: client, catalog: PlaylistCatalog(client: client)))
         _ttsSettings = StateObject(wrappedValue: ttsSettings)
         let player = WorkAudioPlayer(source: source, ttsSettings: ttsSettings)
+        AISubtitleStore.shared.onSubtitleUpdated = { [weak player] localWorkID, trackID in
+            player?.reloadSubtitlesIfNeeded(localWorkID: localWorkID, trackID: trackID)
+        }
         _player = StateObject(wrappedValue: player)
         _auth = StateObject(wrappedValue: AuthSession(client: client))
         #if DEBUG
@@ -203,7 +206,7 @@ struct WorksListView: View {
                 Button {
                     isNarrationSettingsPresented = true
                 } label: {
-                    Label("混音", systemImage: "speaker.wave.2")
+                    Label("AI 与混音", systemImage: "speaker.wave.2")
                 }
             } label: {
                 if showsLocalLibrary {

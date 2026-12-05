@@ -26,13 +26,19 @@ nonisolated struct LocalWorkEntry: Codable, Identifiable, Sendable {
 
     var title: String { Self.text(metadata.title) ?? folderName }
 
-    func updating(metadata: LocalWorkMetadata, needsDLsiteSync: Bool, warning: String?, byteCount: Int64? = nil) -> LocalWorkEntry {
+    func updating(
+        metadata: LocalWorkMetadata,
+        hasSubtitle: Bool? = nil,
+        needsDLsiteSync: Bool,
+        warning: String?,
+        byteCount: Int64? = nil
+    ) -> LocalWorkEntry {
         LocalWorkEntry(
             id: id,
             importedAt: importedAt,
             folderName: folderName,
             metadata: metadata,
-            hasSubtitle: hasSubtitle,
+            hasSubtitle: hasSubtitle ?? self.hasSubtitle,
             metadataWarning: warning,
             needsDLsiteSync: needsDLsiteSync,
             onlineWorkID: onlineWorkID,
@@ -206,6 +212,28 @@ actor LocalWorkLibrary: WorkCatalog {
             try? files.removeItem(at: staging)
         }
         catalog?.removeAll { $0.id == id }
+    }
+
+    func refreshSubtitleAvailability(for id: UUID, storage: AISubtitleStorage = .shared) async {
+        guard let manifest = try? read(id) else { return }
+        let hasOriginal = Self.containsSubtitleFile(in: manifest.tracks)
+        let hasAI = await storage.hasAnySubtitle(for: id)
+        let updatedHasSubtitle = hasOriginal || hasAI
+        guard updatedHasSubtitle != manifest.entry.hasSubtitle else { return }
+        let updatedEntry = manifest.entry.updating(
+            metadata: manifest.entry.metadata,
+            hasSubtitle: updatedHasSubtitle,
+            needsDLsiteSync: manifest.entry.needsDLsiteSync,
+            warning: manifest.entry.metadataWarning
+        )
+        try? persistUpdatedEntry(updatedEntry, manifest: manifest)
+    }
+
+    private static func containsSubtitleFile(in tracks: [TrackNode]) -> Bool {
+        tracks.contains { track in
+            if track.isSubtitle { return true }
+            return track.children.map(containsSubtitleFile(in:)) ?? false
+        }
     }
 
     func syncPendingDLsiteMetadataIfNeeded() async -> Bool {

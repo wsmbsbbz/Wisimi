@@ -487,7 +487,9 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
             importedAt: saved.importedAt,
             folderName: saved.work.title,
             metadata: metadata,
-            hasSubtitle: Self.containsSubtitle(in: saved.tracks) || saved.work.hasSubtitle,
+            hasSubtitle: Self.containsSubtitle(in: saved.tracks)
+                || saved.work.hasSubtitle
+                || AISubtitleStorage.hasStoredSubtitles(in: workDir),
             metadataWarning: nil,
             needsDLsiteSync: false,
             onlineWorkID: saved.work.id,

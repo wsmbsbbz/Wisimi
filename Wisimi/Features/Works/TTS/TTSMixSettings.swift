@@ -56,6 +56,7 @@ final class TTSMixSettings: ObservableObject {
     private let defaults: UserDefaults
     private let tokenStore: OpenRouterTokenStore
     private let openRouterClient: OpenRouterTTSClient
+    private let usesSharedTokenStore: Bool
 
     init(
         defaults: UserDefaults = .standard,
@@ -63,6 +64,7 @@ final class TTSMixSettings: ObservableObject {
         openRouterClient: OpenRouterTTSClient? = nil
     ) {
         self.defaults = defaults
+        self.usesSharedTokenStore = (tokenStore == nil)
         let resolvedTokenStore = tokenStore ?? OpenRouterTokenStore()
         self.tokenStore = resolvedTokenStore
         self.openRouterClient = openRouterClient ?? OpenRouterTTSClient()
@@ -128,6 +130,9 @@ final class TTSMixSettings: ObservableObject {
             if normalizedCandidate?.isEmpty == false {
                 try tokenStore.save(token)
                 isOpenRouterConfigured = true
+                if usesSharedTokenStore {
+                    OpenRouterAccountStore.shared.syncFromKeychain()
+                }
             }
             if model == .edge {
                 model = .minimaxTurbo
@@ -140,6 +145,20 @@ final class TTSMixSettings: ObservableObject {
         }
     }
 
+    func refreshCredentialFromKeychain() {
+        isOpenRouterConfigured = tokenStore.isConfigured
+        if isOpenRouterConfigured {
+            if model == .edge {
+                model = .minimaxTurbo
+            }
+            runtimeNotice = nil
+        } else {
+            model = .edge
+            connectionTestState = .idle
+        }
+        credentialRevision += 1
+    }
+
     func deleteOpenRouterToken() {
         do {
             try tokenStore.delete()
@@ -148,6 +167,9 @@ final class TTSMixSettings: ObservableObject {
             connectionTestState = .idle
             runtimeNotice = "OpenRouter Token 已删除，已切换到 Edge TTS"
             credentialRevision += 1
+            if usesSharedTokenStore {
+                OpenRouterAccountStore.shared.syncFromKeychain()
+            }
         } catch {
             connectionTestState = .failure(error.localizedDescription)
         }

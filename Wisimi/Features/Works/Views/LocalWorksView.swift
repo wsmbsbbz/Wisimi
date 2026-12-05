@@ -10,6 +10,7 @@ struct LocalWorksView: View {
     let openWork: (WorkReference) -> Void
 
     @State private var downloads = DownloadStore.shared
+    @State private var aiSubtitles = AISubtitleStore.shared
     @State private var pageState = PagedState<WorkCardSummary>()
     @State private var unreadableCount = 0
     @State private var totalBytes: Int64 = 0
@@ -24,6 +25,7 @@ struct LocalWorksView: View {
 
     var body: some View {
         let globalSummary = DownloadSummary(entries: downloads.entries)
+        let aiSummary = aiSubtitles.summary()
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 storageSummary
@@ -39,6 +41,22 @@ struct LocalWorksView: View {
 
                 if globalSummary.hasUnfinished {
                     LocalDownloadStatusCard(summary: globalSummary, downloads: downloads)
+                }
+
+                if aiSummary.hasVisibleActivity {
+                    AISubtitleStatusCard(summary: aiSummary, store: aiSubtitles)
+                }
+
+                if let aiNotice = aiSubtitles.noticeMessage {
+                    InfoCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(aiNotice)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Button("知道了") { aiSubtitles.noticeMessage = nil }
+                                .frame(minHeight: 44)
+                        }
+                    }
                 }
 
                 if let downloadMessage = downloads.message {
@@ -95,6 +113,9 @@ struct LocalWorksView: View {
             }
         }
         .onChange(of: downloads.catalogRevision) {
+            Task { await load(pageState.currentPage, refresh: true) }
+        }
+        .onChange(of: aiSubtitles.revision) {
             Task { await load(pageState.currentPage, refresh: true) }
         }
         .onChange(of: importTrigger) {
@@ -256,6 +277,7 @@ struct LocalWorkDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var downloads = DownloadStore.shared
+    @State private var aiSubtitles = AISubtitleStore.shared
     @State private var loaded: SourceWork?
     @State private var currentPath: [TrackNode] = []
     @State private var isPathMenuExpanded = false
@@ -264,6 +286,7 @@ struct LocalWorkDetailView: View {
     @State private var confirmsRemoval = false
     @State private var isRemoving = false
     @State private var pendingEntriesDeletion: [DownloadEntry] = []
+    @State private var subtitleSheetContext: AISubtitleSheetContext?
 
     private var onlineWorkID: Int? {
         loaded?.onlineWorkID ?? downloads.savedWork(localWorkID: id)?.work.id
@@ -282,6 +305,13 @@ struct LocalWorkDetailView: View {
                         if let summary = downloads.summary(forLocalWork: id), summary.hasUnfinished {
                             LocalDownloadStatusCard(summary: summary, downloads: downloads, localWorkID: id)
                         }
+                        let aiSummary = aiSubtitles.summary(forLocalWork: id)
+                        if aiSummary.hasVisibleActivity {
+                            AISubtitleStatusCard(summary: aiSummary, localWorkID: id, store: aiSubtitles)
+                        }
+                        if !playableCandidates(in: loaded.tracks).isEmpty {
+                            aiSubtitleActionCard(work: loaded)
+                        }
                         InfoCard {
                             TrackBrowserView(
                                 work: loaded.work,
@@ -289,8 +319,12 @@ struct LocalWorkDetailView: View {
                                 currentPath: $currentPath,
                                 isPathMenuExpanded: $isPathMenuExpanded,
                                 player: player,
-                                localWorkID: onlineWorkID != nil ? id : nil,
-                                onDeleteEntries: { entries in pendingEntriesDeletion = entries }
+                                localWorkID: id,
+                                downloadManagedWorkID: onlineWorkID != nil ? id : nil,
+                                onDeleteEntries: { entries in pendingEntriesDeletion = entries },
+                                onRequestAISubtitle: { track, forcedMode in
+                                    openSubtitleSheet(for: loaded, singleTrack: track, forcedMode: forcedMode)
+                                }
                             )
                         }
                         if reservesMiniPlayerSpace {
@@ -347,10 +381,31 @@ struct LocalWorkDetailView: View {
         } message: {
             Text(deleteError ?? "")
         }
-        .task { if loaded == nil { await load() } }
+        .task {
+            await aiSubtitles.loadRecordsIfNeeded(for: id)
+            if loaded == nil { await load() }
+            #if DEBUG
+            if ProcessInfo.processInfo.environment["WISIMI_DEBUG_SCREEN"] == "ai-subtitle-sheet",
+               let loaded,
+               subtitleSheetContext == nil {
+                openSubtitleSheet(for: loaded, singleTrack: nil, forcedMode: nil)
+            }
+            #endif
+        }
         .onChange(of: downloads.catalogRevision) {
             guard loaded != nil, !isRemoving else { return }
             Task { await reloadPreservingPath() }
+        }
+        .onChange(of: aiSubtitles.revision) {
+            guard loaded != nil, !isRemoving else { return }
+            Task {
+                await aiSubtitles.loadRecordsIfNeeded(for: id)
+                await reloadPreservingPath()
+            }
+        }
+        .sheet(item: $subtitleSheetContext) { context in
+            AISubtitleSheet(context: context, store: aiSubtitles)
+                .presentationDetents([.large])
         }
     }
 
@@ -426,6 +481,87 @@ struct LocalWorkDetailView: View {
         } catch {}
     }
 
+    private func playableCandidates(in tracks: [TrackNode]) -> [AISubtitleCandidate] {
+        let records = aiSubtitles.recordsByWork[id] ?? [:]
+        return AISubtitleCandidate.collect(in: tracks, records: records)
+    }
+
+    private func aiSubtitleActionCard(work: SourceWork) -> some View {
+        let candidates = playableCandidates(in: work.tracks)
+        let incompleteCount = candidates.filter(\.needsCompletion).count
+        let subtitleText = incompleteCount > 0
+            ? "有 \(incompleteCount) 条音轨可生成或翻译中文字幕"
+            : "已全部生成 AI 字幕，可随时重新生成"
+        let buttonTitle = incompleteCount > 0 ? "AI 补齐字幕" : "管理 AI 字幕"
+
+        return InfoCard {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    aiSubtitleCardLabel(subtitleText)
+                    aiSubtitleActionButton(buttonTitle, work: work)
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        aiSubtitleCardLabel(subtitleText)
+                        Spacer(minLength: 8)
+                        aiSubtitleActionButton(buttonTitle, work: work)
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        aiSubtitleCardLabel(subtitleText)
+                        aiSubtitleActionButton(buttonTitle, work: work)
+                    }
+                }
+            }
+        }
+    }
+
+    private func aiSubtitleCardLabel(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("AI 字幕增强", systemImage: "captions.bubble")
+                .font(.subheadline.weight(.medium))
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func aiSubtitleActionButton(_ title: String, work: SourceWork) -> some View {
+        Button(title) {
+            openSubtitleSheet(for: work, singleTrack: nil, forcedMode: nil)
+        }
+        .buttonStyle(.borderedProminent)
+        .frame(minHeight: 44)
+    }
+
+    private func openSubtitleSheet(
+        for work: SourceWork,
+        singleTrack: TrackNode?,
+        forcedMode: AISubtitleTaskMode?
+    ) {
+        let candidates = playableCandidates(in: work.tracks)
+        guard !candidates.isEmpty else { return }
+        let preselected: Set<String>
+        let isBatchMode: Bool
+        if let singleTrack {
+            preselected = [singleTrack.id]
+            isBatchMode = false
+        } else {
+            let incomplete = Set(candidates.filter(\.needsCompletion).map(\.id))
+            preselected = incomplete.isEmpty ? [] : incomplete
+            isBatchMode = true
+        }
+        subtitleSheetContext = AISubtitleSheetContext(
+            localWorkID: id,
+            workTitle: work.work.title,
+            candidates: candidates,
+            preselectedTrackIDs: preselected,
+            isBatchMode: isBatchMode,
+            forcedMode: forcedMode
+        )
+    }
+
     private func deleteEntries(_ entries: [DownloadEntry]) async {
         guard !entries.isEmpty else { return }
         downloads.message = nil
@@ -436,6 +572,8 @@ struct LocalWorkDetailView: View {
             return
         }
         for entry in entries {
+            aiSubtitles.cancelJobs(forLocalWork: id, trackID: entry.trackID)
+            try? await AISubtitleStorage.shared.remove(localWorkID: id, trackKey: AISubtitleKey.trackKey(for: entry.track))
             player.removeLocalWorkFromPlayback(id, trackID: entry.trackID)
         }
         if downloads.savedWork(localWorkID: id) == nil {
@@ -443,6 +581,8 @@ struct LocalWorkDetailView: View {
             onDeleted()
             dismiss()
         } else {
+            await aiSubtitles.loadRecordsIfNeeded(for: id)
+            await source.library.refreshSubtitleAvailability(for: id)
             await source.library.invalidateCatalog()
             await reloadPreservingPath()
         }
@@ -453,6 +593,7 @@ struct LocalWorkDetailView: View {
         isRemoving = true
         defer { isRemoving = false }
         do {
+            aiSubtitles.cancelJobs(forLocalWork: id)
             if downloads.savedWork(localWorkID: id) != nil {
                 downloads.removeWork(localWorkID: id)
             }

@@ -1,0 +1,1048 @@
+import AVFoundation
+import CoreMedia
+import Foundation
+import Speech
+import Testing
+@testable import Wisimi
+
+@Suite("AI Subtitles", .serialized)
+@MainActor
+struct AISubtitleTests {
+    private static func makeTempDir(_ name: String = UUID().uuidString) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisimi-ai-sub-tests-\(name)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static func makeLocalTrack(
+        id: String = "track-1",
+        title: String = "01.mp3",
+        audioURL: URL
+    ) throws -> TrackNode {
+        let json = """
+        {"type":"audio","title":"\(title)","hash":"\(id)","duration":30,"mediaStreamUrl":"\(audioURL.absoluteString)"}
+        """
+        return try JSONDecoder().decode(TrackNode.self, from: Data(json.utf8))
+    }
+
+    @Test func bilingualVTTAndNarrationCleaning() throws {
+        let header = AISubtitleVTTHeader(bilingual: true, source: .asr, languageCode: "ja", degradedCount: 1)
+        let lines = [
+            SubtitleLine(
+                start: 1.25,
+                end: 4.5,
+                originalText: "おやすみなさい（小声）",
+                translatedText: "晚安，做个好梦 [轻笑] ♪"
+            ),
+            SubtitleLine(
+                start: 5.0,
+                end: 8.0,
+                originalText: "（耳かき音）",
+                translatedText: nil
+            )
+        ]
+
+        let rendered = VTTWriter.render(lines, header: header)
+        #expect(rendered.contains("WEBVTT"))
+        #expect(rendered.contains("NOTE wisimi-ai-subtitle:"))
+        #expect(rendered.contains("00:00:01.250 --> 00:00:04.500"))
+
+        let parsed = SubtitleParser.parseDocument(rendered)
+        #expect(parsed.header == header)
+        #expect(parsed.lines.count == 2)
+        #expect(parsed.lines[0].originalText == "おやすみなさい（小声）")
+        #expect(parsed.lines[0].translatedText == "晚安，做个好梦 [轻笑] ♪")
+        #expect(parsed.lines[0].isBilingual)
+        #expect(parsed.lines[0].displayText(for: .originalOnly) == "おやすみなさい（小声）")
+        #expect(parsed.lines[0].displayText(for: .chineseOnly) == "晚安，做个好梦 [轻笑] ♪")
+        #expect(parsed.lines[0].displayText(for: .bilingual) == "晚安，做个好梦 [轻笑] ♪\nおやすみなさい（小声）")
+        #expect(parsed.lines[0].narrationText == "晚安，做个好梦")
+        #expect(!parsed.lines[1].isBilingual)
+        #expect(parsed.lines[1].narrationText.isEmpty)
+
+        // Legacy VTT & LRC compatibility
+        let legacyVTT = "WEBVTT\n\n00:02.000 --> 00:05.000\n第一句\n"
+        let legacyParsed = SubtitleParser.parse(legacyVTT)
+        #expect(legacyParsed.count == 1)
+        #expect(legacyParsed[0].text == "第一句")
+        #expect(!legacyParsed[0].isBilingual)
+    }
+
+    @Test func postProcessorFiltersHallucinationsAndMergesFragments() {
+        let raw = [
+            SubtitleLine(start: 0.0, end: 0.5, text: "   ...   "),
+            SubtitleLine(start: 1.0, end: 1.4, text: "今夜は"),
+            SubtitleLine(start: 1.7, end: 2.3, text: "静かですね。"),
+            SubtitleLine(start: 2.5, end: 3.1, text: "ゆっくり休んで"),
+            // 4 consecutive identical hallucinations -> filtered out
+            SubtitleLine(start: 10.0, end: 11.0, text: "ご視聴ありがとうございました"),
+            SubtitleLine(start: 11.2, end: 12.2, text: "ご視聴ありがとうございました"),
+            SubtitleLine(start: 12.4, end: 13.4, text: "ご視聴ありがとうございました"),
+            SubtitleLine(start: 13.6, end: 14.6, text: "ご視聴ありがとうございました"),
+            // Excessive internal char repetition -> filtered out
+            SubtitleLine(start: 15.0, end: 17.0, text: "ああああああああああああああ")
+        ]
+
+        let processed = SubtitlePostProcessor.process(raw)
+        #expect(processed.count == 2)
+        #expect(processed[0].originalText == "今夜は静かですね。")
+        #expect(processed[0].start == 1.0 && processed[0].end == 2.3)
+        #expect(processed[1].originalText == "ゆっくり休んで")
+    }
+
+    @Test func openRouterTranslationParsingRefusalAndFallback() async throws {
+        defer { AISubtitleHTTPStub.reset() }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AISubtitleHTTPStub.self]
+        let session = URLSession(configuration: config)
+
+        let fallback = StubTranslator(resultHandler: { lines in
+            let converted = lines.map {
+                SubtitleLine(id: $0.id, start: $0.start, end: $0.end, originalText: $0.originalText, translatedText: "兜底：\($0.originalText)")
+            }
+            return TranslationBatchResult(lines: converted, degradedCount: 0)
+        })
+
+        let engine = OpenRouterTranslationEngine(
+            session: session,
+            tokenProvider: { "test-openrouter-key" },
+            fallbackEngine: fallback
+        )
+
+        // 1. Normal JSON response wrapped in markdown code fences
+        AISubtitleHTTPStub.respond = { request in
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-openrouter-key")
+            let body = #"{"choices":[{"message":{"content":"```json\n[{\"i\":0,\"t\":\"你好呀\"},{\"i\":1,\"t\":\"晚安\"}]\n```"},"finish_reason":"stop"}]}"#
+            return (200, body)
+        }
+        let sample = [
+            SubtitleLine(start: 0, end: 2, text: "こんにちは"),
+            SubtitleLine(start: 2, end: 4, text: "おやすみ")
+        ]
+        let normalResult = try await engine.translate(sample, sourceLanguage: .japanese) { _ in }
+        #expect(normalResult.degradedCount == 0)
+        #expect(normalResult.lines.map(\.translatedText) == ["你好呀", "晚安"])
+
+        // 2. Content-filter refusal degrades cleanly without writing refusal prose
+        AISubtitleHTTPStub.respond = { _ in
+            let body = #"{"choices":[{"message":{"content":"I'm sorry, I cannot translate explicit content."},"finish_reason":"content_filter"}]}"#
+            return (200, body)
+        }
+        let degradedResult = try await engine.translate(sample, sourceLanguage: .japanese) { _ in }
+        #expect(degradedResult.degradedCount == 2)
+        #expect(degradedResult.lines[0].translatedText == "兜底：こんにちは")
+        #expect(!degradedResult.lines[0].text.contains("sorry"))
+
+        // 3. Fatal 401 propagates credential error
+        AISubtitleHTTPStub.respond = { _ in (401, "{}") }
+        await #expect(throws: AISubtitleError.openRouterInvalidCredential) {
+            _ = try await engine.translate(sample, sourceLanguage: .japanese) { _ in }
+        }
+    }
+
+    @Test func storageCRUDAndIntermediateCache() async throws {
+        let root = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let storage = AISubtitleStorage(directory: root)
+        let workID = UUID()
+        let key = "track-abc"
+        let lines = [
+            SubtitleLine(start: 0, end: 3, originalText: "おはよう", translatedText: "早安")
+        ]
+        let header = AISubtitleVTTHeader(bilingual: true, source: .asr, languageCode: "ja")
+        let record = AISubtitleTrackRecord(
+            trackKey: key,
+            trackTitle: "01.mp3",
+            fileName: "\(key).vtt",
+            bilingual: true,
+            source: .asr,
+            languageCode: "ja",
+            degradedCueCount: 0,
+            updatedAt: Date()
+        )
+
+        #expect(await !storage.hasAnySubtitle(for: workID))
+        try await storage.save(lines: lines, header: header, record: record, localWorkID: workID)
+        #expect(await storage.hasAnySubtitle(for: workID))
+        #expect(AISubtitleStorage.hasStoredSubtitles(in: root.appendingPathComponent(workID.uuidString)))
+
+        let loaded = try await storage.loadSubtitles(for: workID, trackKey: key)
+        #expect(loaded?.count == 1)
+        #expect(loaded?.first?.translatedText == "早安")
+
+        try await storage.saveIntermediate(lines: [SubtitleLine(start: 0, end: 2, text: "中間")], for: workID, trackKey: key)
+        let cached = await storage.loadIntermediate(for: workID, trackKey: key)
+        #expect(cached?.first?.originalText == "中間")
+        await storage.clearIntermediate(for: workID, trackKey: key)
+        #expect(await storage.loadIntermediate(for: workID, trackKey: key) == nil)
+
+        try await storage.remove(localWorkID: workID, trackKey: key)
+        #expect(await !storage.hasAnySubtitle(for: workID))
+    }
+
+    @Test func storeQueueLifecycleCrashRecoveryAndLibrarySync() async throws {
+        let root = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let importInput = root.appendingPathComponent("input/生肉作品", isDirectory: true)
+        try FileManager.default.createDirectory(at: importInput, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: importInput.appendingPathComponent("01.mp3"))
+
+        let libraryDir = root.appendingPathComponent("LocalWorks", isDirectory: true)
+        let library = LocalWorkLibrary(directory: libraryDir, requiresSecurityScope: false)
+        let plan = try await library.inspect(importInput)
+        let imported = try await library.importWork(plan)
+        #expect(!imported.hasSubtitle)
+
+        let loadedWork = try await library.loadWork(imported.id)
+        let track = try #require(loadedWork.tracks.first)
+
+        let storage = AISubtitleStorage(directory: libraryDir)
+        let queueURL = root.appendingPathComponent("AISubtitleQueue.json")
+
+        let transcriber = StubTranscriber(lines: [
+            SubtitleLine(start: 0, end: 4, text: "ただいま")
+        ])
+        let translator = StubTranslator(resultHandler: { lines in
+            let out = lines.map {
+                SubtitleLine(id: $0.id, start: $0.start, end: $0.end, originalText: $0.originalText, translatedText: "我回来了")
+            }
+            return TranslationBatchResult(lines: out, degradedCount: 1)
+        })
+
+        var updatedEvents: [(UUID, String)] = []
+        let store = AISubtitleStore(
+            storage: storage,
+            transcriber: transcriber,
+            appleTranslator: translator,
+            openRouterTranslator: translator,
+            queueURL: queueURL,
+            library: library,
+            onSubtitleUpdated: { updatedEvents.append(($0, $1)) }
+        )
+
+        store.enqueue(
+            items: [AISubtitleRequestItem(localWorkID: imported.id, track: track, existingSubtitleURL: nil, mode: .transcribeAudio)],
+            sourceLanguage: .japanese,
+            translateToChinese: true,
+            translationEngine: .appleOffline
+        )
+
+        try await waitUntil {
+            store.jobs.first?.status == .completed
+        }
+
+        #expect(updatedEvents.count == 1)
+        #expect(store.recordsByWork[imported.id]?.count == 1)
+        #expect(store.noticeMessage?.contains("1 句") == true)
+
+        let refreshed = try await library.loadWork(imported.id)
+        #expect(refreshed.work.hasSubtitle)
+
+        // Verify crash recovery resets active jobs to .paused and resumes translation using intermediate cache
+        let interruptedJob = AISubtitleJob(
+            id: UUID(),
+            localWorkID: imported.id,
+            trackID: track.id,
+            trackKey: AISubtitleKey.trackKey(for: track),
+            trackTitle: track.title,
+            audioURLString: try #require(track.playbackURL?.absoluteString),
+            existingSubtitleURLString: nil,
+            duration: 30,
+            mode: .transcribeAudio,
+            sourceLanguage: .japanese,
+            translateToChinese: true,
+            translationEngine: .appleOffline,
+            status: .translating,
+            progress: 0.65,
+            errorMessage: nil,
+            degradedCueCount: 0,
+            hasIntermediateTranscript: true,
+            createdAt: Date()
+        )
+        try await storage.saveIntermediate(
+            lines: [SubtitleLine(start: 0, end: 3, text: "おかえり")],
+            for: imported.id,
+            trackKey: interruptedJob.trackKey
+        )
+        try JSONEncoder().encode([interruptedJob]).write(to: queueURL, options: .atomic)
+
+        let countingTranscriber = StubTranscriber(lines: [SubtitleLine(start: 0, end: 3, text: "SHOULD_NOT_RUN")])
+        let recoveredStore = AISubtitleStore(
+            storage: storage,
+            transcriber: countingTranscriber,
+            appleTranslator: translator,
+            openRouterTranslator: translator,
+            queueURL: queueURL,
+            library: library
+        )
+        #expect(recoveredStore.jobs.count == 1)
+        #expect(recoveredStore.jobs[0].status == .paused)
+        #expect(recoveredStore.jobs[0].errorMessage?.contains("中断") == true)
+
+        recoveredStore.resume(jobID: interruptedJob.id)
+        try await waitUntil {
+            recoveredStore.jobs.first?.status == .completed
+        }
+        #expect(await countingTranscriber.callCount == 0)
+
+        // Test pause, cancel, retryFailed and .translateExistingSubtitle mode
+        let subURL = root.appendingPathComponent("02.vtt")
+        try "WEBVTT\n\n00:00.000 --> 00:04.000\nこんにちは\n".write(to: subURL, atomically: true, encoding: .utf8)
+        let track2 = try JSONDecoder().decode(
+            TrackNode.self,
+            from: Data("""
+            {"type":"audio","title":"02.mp3","hash":"track-2","duration":20,"mediaStreamUrl":"\(try #require(track.playbackURL).absoluteString)"}
+            """.utf8)
+        )
+        let failingTranslator = StubTranslator(resultHandler: { _ in
+            throw AISubtitleError.translationFailed("临时失败")
+        })
+        let retryStore = AISubtitleStore(
+            storage: storage,
+            transcriber: countingTranscriber,
+            appleTranslator: failingTranslator,
+            openRouterTranslator: failingTranslator,
+            queueURL: root.appendingPathComponent("AISubtitleQueueRetry.json"),
+            library: library
+        )
+        retryStore.enqueue(
+            items: [AISubtitleRequestItem(localWorkID: imported.id, track: track2, existingSubtitleURL: subURL, mode: .translateExistingSubtitle)],
+            sourceLanguage: .japanese,
+            translateToChinese: true,
+            translationEngine: .appleOffline
+        )
+        try await waitUntil { retryStore.jobs.first?.status == .failed }
+        #expect(retryStore.summary(forLocalWork: imported.id).failedCount == 1)
+        retryStore.retryFailed(localWorkID: imported.id)
+        if let jobID = retryStore.jobs.first?.id {
+            retryStore.pause(jobID: jobID)
+            retryStore.cancel(jobID: jobID)
+        }
+        #expect(retryStore.jobs.isEmpty)
+
+        // Verify stale sandbox container URLs re-resolve cleanly via LocalWorkLibrary on retry/resume
+        let staleAudioURL = "file:///var/mobile/Containers/Data/Application/OLD-SANDBOX-UUID/Library/Application%20Support/LocalWorks/\(imported.id.uuidString)/files/01.mp3"
+        let staleJob = AISubtitleJob(
+            id: UUID(),
+            localWorkID: imported.id,
+            trackID: track.id,
+            trackKey: AISubtitleKey.trackKey(for: track),
+            trackTitle: track.title,
+            audioURLString: staleAudioURL,
+            existingSubtitleURLString: nil,
+            duration: 30,
+            mode: .transcribeAudio,
+            sourceLanguage: .japanese,
+            translateToChinese: true,
+            translationEngine: .appleOffline,
+            status: .failed,
+            progress: 0,
+            errorMessage: AISubtitleError.missingAudioFile.localizedDescription,
+            degradedCueCount: 0,
+            hasIntermediateTranscript: false,
+            createdAt: Date()
+        )
+        try JSONEncoder().encode([staleJob]).write(to: queueURL, options: .atomic)
+
+        let freshTranscriber = StubTranscriber(lines: [SubtitleLine(start: 0, end: 3, text: "おかえりなさい")])
+        let staleRecoveryStore = AISubtitleStore(
+            storage: storage,
+            transcriber: freshTranscriber,
+            appleTranslator: translator,
+            openRouterTranslator: translator,
+            queueURL: queueURL,
+            library: library
+        )
+        staleRecoveryStore.retryFailed(localWorkID: imported.id)
+        try await waitUntil {
+            staleRecoveryStore.jobs.first?.status == .completed
+        }
+        #expect(await freshTranscriber.callCount == 1)
+
+        try await recoveredStore.deleteSubtitle(localWorkID: imported.id, track: track)
+        let afterDelete = try await library.loadWork(imported.id)
+        #expect(!afterDelete.work.hasSubtitle)
+    }
+
+    @Test func playerHotReloadAndSourceDisplayModeSwitching() async throws {
+        let root = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let workID = UUID()
+        let libraryDir = root.appendingPathComponent("LocalWorks", isDirectory: true)
+        let storage = AISubtitleStorage(directory: libraryDir)
+
+        let audioURL = root.appendingPathComponent("01.mp3")
+        let originalSubURL = root.appendingPathComponent("01.vtt")
+        try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: audioURL)
+        try "WEBVTT\n\n00:00.000 --> 00:05.000\n元の字幕\n".write(to: originalSubURL, atomically: true, encoding: .utf8)
+
+        let tracksJSON = """
+        [
+          {"type":"audio","title":"01.mp3","hash":"t1","duration":10,"mediaStreamUrl":"\(audioURL.absoluteString)"},
+          {"type":"text","title":"01.vtt","hash":"s1","mediaDownloadUrl":"\(originalSubURL.absoluteString)"}
+        ]
+        """
+        let siblings = try JSONDecoder().decode([TrackNode].self, from: Data(tracksJSON.utf8))
+        let work = WorkPresentation(
+            reference: .local(workID),
+            title: "测试作品",
+            circle: nil,
+            duration: 10,
+            rating: nil,
+            sales: nil,
+            catalogCode: nil,
+            hasSubtitle: true,
+            coverURL: nil,
+            tags: [],
+            voiceActors: []
+        )
+
+        let source = WorkSource(client: makeStubClient(), library: LocalWorkLibrary(directory: libraryDir, requiresSecurityScope: false))
+        let player = WorkAudioPlayer(source: source, ttsSettings: TTSMixSettings(), subtitleStorage: storage)
+        player.play(queue: siblings.playableTracks, start: siblings[0], siblings: siblings, work: work)
+
+        try await waitUntil { !player.subtitles.isEmpty }
+        #expect(player.activeSubtitleSource == .original)
+        #expect(player.availableSubtitleSources == [.original])
+        #expect(player.subtitles.first?.originalText == "元の字幕")
+
+        // Save AI bilingual subtitle and trigger hot reload while playing
+        let key = AISubtitleKey.trackKey(for: siblings[0])
+        let aiRecord = AISubtitleTrackRecord(
+            trackKey: key,
+            trackTitle: "01.mp3",
+            fileName: "\(key).vtt",
+            bilingual: true,
+            source: .translate,
+            languageCode: "ja",
+            degradedCueCount: 0,
+            updatedAt: Date()
+        )
+        try await storage.save(
+            lines: [SubtitleLine(start: 0, end: 5, originalText: "元の字幕", translatedText: "原配中文译文")],
+            header: AISubtitleVTTHeader(bilingual: true, source: .translate, languageCode: "ja"),
+            record: aiRecord,
+            localWorkID: workID
+        )
+
+        player.reloadSubtitlesIfNeeded(localWorkID: workID, trackID: siblings[0].id)
+        try await waitUntil { player.activeSubtitleSource == .aiGenerated }
+
+        #expect(player.availableSubtitleSources == [.original, .aiGenerated])
+        #expect(player.hasBilingualSubtitles)
+        #expect(player.subtitles.first?.translatedText == "原配中文译文")
+        #expect(player.subtitles.first?.narrationText == "原配中文译文")
+
+        player.setSubtitleDisplayMode(.chineseOnly)
+        #expect(player.subtitleDisplayMode == .chineseOnly)
+        player.selectSubtitleSource(.original)
+        #expect(player.activeSubtitleSource == .original)
+        #expect(player.subtitles.first?.translatedText == nil)
+
+        if player.playbackState.wantsPlayback {
+            player.togglePlayback()
+        }
+    }
+
+    @Test func openRouterAccountStoreFreeKeyValidation() async throws {
+        defer { AISubtitleHTTPStub.reset() }
+        let keychain = InMemoryKeychain()
+        let tokenStore = OpenRouterTokenStore(
+            service: "wisimi.account-test.\(UUID().uuidString)",
+            operations: keychain.operations
+        )
+        defer { try? tokenStore.delete() }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AISubtitleHTTPStub.self]
+        let account = OpenRouterAccountStore(tokenStore: tokenStore, session: URLSession(configuration: config))
+        #expect(!account.isConfigured)
+
+        // Missing token fails gracefully
+        await account.verifyAndSave()
+        if case .invalid = account.validationState {} else { Issue.record("Missing token should fail validation") }
+
+        // Valid /api/v1/key response saves token and decodes quota
+        AISubtitleHTTPStub.respond = { request in
+            #expect(request.url?.path == "/api/v1/key")
+            #expect(request.httpMethod == "GET")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer sk-or-free-check")
+            let json = #"{"data":{"label":"my-key","limit":100,"limit_remaining":74.5,"limit_reset":"monthly","usage":25.5,"is_free_tier":false}}"#
+            return (200, json)
+        }
+        await account.verifyAndSave(candidateToken: " sk-or-free-check ")
+        #expect(account.isConfigured)
+        #expect(try tokenStore.load() == "sk-or-free-check")
+        #expect(account.keyInfo?.limitRemaining == 74.5)
+        #expect(account.keyInfo?.summaryText.contains("74.50") == true)
+        if case .valid(let info) = account.validationState {
+            #expect(info.usage == 25.5)
+        } else {
+            Issue.record("Valid key should enter .valid state")
+        }
+
+        // 401 maps to invalid token without deleting previously saved token
+        AISubtitleHTTPStub.respond = { _ in (401, "{}") }
+        await account.verifyAndSave(candidateToken: "bad-key")
+        if case .invalid(let msg) = account.validationState {
+            #expect(msg.contains("无效"))
+        } else {
+            Issue.record("401 should fail validation")
+        }
+
+        try account.deleteToken()
+        #expect(!account.isConfigured && account.keyInfo == nil && account.validationState == .idle)
+    }
+
+    @Test func openRouterCatalogCachingAndCostEstimation() async throws {
+        defer { AISubtitleHTTPStub.reset() }
+        let root = try Self.makeTempDir("catalog")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cacheURL = root.appendingPathComponent("models-cache.json")
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AISubtitleHTTPStub.self]
+        let session = URLSession(configuration: config)
+
+        var fetchCount = 0
+        AISubtitleHTTPStub.respond = { request in
+            #expect(request.url?.path == "/api/v1/models")
+            fetchCount += 1
+            let json = """
+            {"data":[
+              {"id":"deepseek/deepseek-chat","name":"DeepSeek Chat","context_length":128000,"pricing":{"prompt":"0.00000027","completion":"0.0000011"},"architecture":{"input_modalities":["text"],"output_modalities":["text"]},"supported_parameters":["temperature"]},
+              {"id":"openai/dall-e-3","name":"DALL-E 3","context_length":4000,"pricing":{"prompt":"0","completion":"0"},"architecture":{"input_modalities":["text"],"output_modalities":["image"]}}
+            ]}
+            """
+            return (200, json)
+        }
+
+        let service = OpenRouterCatalogService(session: session, cacheURL: cacheURL, ttl: 3600)
+        let first = await service.loadModels()
+        #expect(fetchCount == 1)
+        #expect(first.count == 2)
+        let deepseek = try #require(first.first(where: { $0.id == "deepseek/deepseek-chat" }))
+        #expect(deepseek.supportsTextChat)
+        #expect(deepseek.contextLengthText == "128K ctx")
+        #expect(deepseek.hourlyTranslationPriceHint?.contains("0.01") == true)
+        #expect(first.first(where: { $0.id == "openai/dall-e-3" })?.supportsTextChat == false)
+
+        // Second call hits TTL cache without hitting network
+        let second = await service.loadModels()
+        #expect(fetchCount == 1)
+        #expect(second == first)
+
+        // Force refresh falls back to stale cache if offline
+        AISubtitleHTTPStub.respond = { _ in throw URLError(.notConnectedToInternet) }
+        let fallback = await service.loadModels(forceRefresh: true)
+        #expect(fallback == first)
+    }
+
+    @Test func subtitlePreferencesAndModelAvailability() throws {
+        let suite = "AISubtitlePrefs-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let prefs = AISubtitlePreferences(defaults: defaults)
+        #expect(prefs.defaultSourceLanguage == .japanese)
+        #expect(prefs.defaultTranslateToChinese)
+        #expect(prefs.defaultTranslationEngine == .appleOffline)
+        #expect(prefs.translationModelPreset == .deepseekChat)
+        #expect(prefs.effectiveTranslationModelID == "deepseek/deepseek-chat")
+        #expect(prefs.temperature == 0.2)
+
+        prefs.defaultTranslationEngine = .openRouter
+        prefs.applySelectedModelSlug("anthropic/claude-3.5-sonnet")
+        #expect(prefs.translationModelPreset == .claudeSonnet)
+
+        prefs.applySelectedModelSlug("meta-llama/llama-3.3-70b-instruct")
+        #expect(prefs.translationModelPreset == .custom)
+        #expect(prefs.effectiveTranslationModelID == "meta-llama/llama-3.3-70b-instruct")
+
+        prefs.temperature = 5.0
+        #expect(prefs.temperature == 0.7)
+        prefs.providerSort = .price
+
+        let restored = AISubtitlePreferences(defaults: defaults)
+        #expect(restored.defaultTranslationEngine == .openRouter)
+        #expect(restored.effectiveTranslationModelID == "meta-llama/llama-3.3-70b-instruct")
+        #expect(restored.temperature == 0.7)
+        #expect(restored.providerSort == .price)
+
+        let catalog = [
+            OpenRouterModelInfo(
+                id: "deepseek/deepseek-chat",
+                name: "DeepSeek Chat",
+                contextLength: 128_000,
+                promptPricePerToken: 0.00000027,
+                completionPricePerToken: 0.0000011,
+                audioPricePerToken: nil,
+                inputModalities: ["text"],
+                outputModalities: ["text"],
+                supportedParameters: ["temperature"]
+            )
+        ]
+        #expect(AIModelCatalog.resolveStatus(slug: "deepseek/deepseek-chat", in: []) == .unknown)
+        #expect(AIModelCatalog.resolveStatus(slug: "missing/model", in: catalog) == .notFoundInCatalog)
+        if case .available(let info) = AIModelCatalog.resolveStatus(slug: "deepseek/deepseek-chat", in: catalog) {
+            #expect(info.id == "deepseek/deepseek-chat")
+        } else {
+            Issue.record("Expected .available for catalog model")
+        }
+    }
+
+    @Test func openRouterTranslationRequestIncludesOptions() throws {
+        let options = AITranslationOptions(
+            modelID: "qwen/qwen-plus",
+            style: .gentleASMR,
+            temperature: 0.45,
+            providerSort: .price
+        )
+        let request = try OpenRouterTranslationEngine.makeRequest(
+            batch: [SubtitleLine(start: 0, end: 2, text: "おやすみ")],
+            contextLines: [],
+            sourceLanguage: .japanese,
+            options: options,
+            credential: "sk-test"
+        )
+        let body = try #require(request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+        #expect(body["model"] as? String == "qwen/qwen-plus")
+        #expect(abs((body["temperature"] as? Double ?? 0) - 0.45) < 0.001)
+        let provider = body["provider"] as? [String: Any]
+        #expect(provider?["sort"] as? String == "price")
+        let messages = body["messages"] as? [[String: Any]]
+        let sys = messages?.first?["content"] as? String ?? ""
+        #expect(sys.contains("whispered ASMR"))
+    }
+
+    @Test func pullBasedPCMSequenceDeliversAllFramesWithoutDropping() async throws {
+        let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
+        let (sequence, duration) = try await AppleSpeechTranscriber.makePCMInputSequence(
+            for: TestFixtures.silenceMP3URL,
+            format: format
+        )
+        #expect(duration > 0)
+        var totalFrames = 0
+        for try await input in sequence {
+            totalFrames += Int(input.bufferDuration.seconds * 16_000)
+        }
+        #expect(totalFrames > 0)
+    }
+
+    @Test func acousticChunkerPlansSilenceValleysAndOverlapFallback() async throws {
+        let root = try Self.makeTempDir("chunker")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. Silence valley inside [85s, 135s] produces clean non-overlapping cut
+        var rmsWithValley = Array(repeating: -22.0, count: 4_000) // 200s @ 50ms/frame
+        for i in 2_100..<2_120 { // 105.0s .. 106.0s silence valley
+            rmsWithValley[i] = -70.0
+        }
+        let valleyWindows = AcousticChunker.planWindows(rmsDB: rmsWithValley, totalDuration: 200.0)
+        #expect(valleyWindows.count == 2)
+        #expect(valleyWindows[0].startOffset == 0)
+        #expect(abs(valleyWindows[0].endOffset - 105.5) < 0.25)
+        #expect(valleyWindows[1].overlapLeadSeconds == 0)
+        #expect(abs(valleyWindows[1].startOffset - valleyWindows[0].endOffset) < 0.01)
+
+        // 2. Continuous speech without silence valley triggers 5s overlap bridge
+        let rmsContinuous = Array(repeating: -20.0, count: 4_000)
+        let overlapWindows = AcousticChunker.planWindows(rmsDB: rmsContinuous, totalDuration: 200.0)
+        #expect(overlapWindows.count == 2)
+        #expect(abs(overlapWindows[1].overlapLeadSeconds - 5.0) < 0.01)
+        #expect(overlapWindows[1].startOffset < overlapWindows[0].endOffset)
+
+        // 3. M4A 48kbps mono chunk encoding works on real audio fixtures
+        let wavURL = root.appendingPathComponent("tone.wav")
+        let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000)!
+        buffer.frameLength = 16_000
+        if let channel = buffer.int16ChannelData?[0] {
+            for i in 0..<16_000 {
+                channel[i] = Int16(sin(Double(i) * 0.08) * 12_000)
+            }
+        }
+        try AVAudioFile(forWriting: wavURL, settings: format.settings).write(from: buffer)
+        let (windows, scannedDuration) = try await AcousticChunker.scanAudioWindows(from: wavURL)
+        #expect(scannedDuration > 0.8 && windows.count == 1)
+        let encoded = try await AcousticChunker.encodeM4AChunk(from: wavURL, window: windows[0], totalCount: windows.count)
+        #expect(!encoded.m4aData.isEmpty)
+        #expect(!encoded.speechIntervals.isEmpty)
+    }
+
+    @Test func subtitleCueSegmenterSnappingOverlapDedupAndSplitting() {
+        // 1. RMS onset snapping
+        let intervals = [SpeechInterval(start: 4.70, end: 6.10), SpeechInterval(start: 10.20, end: 12.50)]
+        let snapped = SubtitleCueSegmenter.snapTimestamps(
+            [
+                SubtitleLine(start: 104.2, end: 106.5, originalText: "ねぇ", translatedText: "呐"),
+                SubtitleLine(start: 110.0, end: 112.5, originalText: "聞いて", translatedText: "听我说")
+            ],
+            to: intervals,
+            chunkOffset: 100.0
+        )
+        #expect(abs(snapped[0].start - 104.70) < 0.01)
+        #expect(abs(snapped[1].start - 110.20) < 0.01)
+
+        // 2. Overlap deduplication prefers interior cue over truncated edge cue
+        let boundary = 110.0
+        let prev = [
+            SubtitleLine(start: 103.0, end: 106.5, originalText: "最初のセリフ", translatedText: "第一句"),
+            SubtitleLine(start: 109.5, end: 112.2, originalText: "それはち", translatedText: "那个就") // right at tail edge
+        ]
+        let incoming = [
+            SubtitleLine(start: 109.4, end: 113.0, originalText: "それはちがうよ", translatedText: "才不是那样哦"),
+            SubtitleLine(start: 113.2, end: 115.5, originalText: "次のセリフ", translatedText: "下一句")
+        ]
+        let merged = SubtitleCueSegmenter.deduplicateOverlap(
+            previous: prev,
+            incoming: incoming,
+            boundaryTime: boundary,
+            overlapSeconds: 5.0
+        )
+        #expect(merged.count == 3)
+        #expect(merged.contains { $0.originalText == "それはちがうよ" })
+        #expect(!merged.contains { $0.originalText == "それはち" })
+
+        // 3. Long cue splitting preserves <=28 CJK char guardrail
+        let longLine = SubtitleLine(
+            start: 0.0,
+            end: 9.0,
+            originalText: "あんた最近毎日乳首オナニーばっかして、お射精あんましてなかったから。",
+            translatedText: "你最近天天光顾着玩弄乳头自慰，都没怎么好好射精吧。"
+        )
+        let split = SubtitleCueSegmenter.splitLongCues([longLine], maxCJKCharacters: 28, maxDuration: 6.5)
+        #expect(split.count == 2)
+        #expect(split[0].isBilingual && split[1].isBilingual)
+        #expect(abs(split[0].end - split[1].start) < 0.01)
+        #expect(split[0].start == 0.0 && split[1].end == 9.0)
+    }
+
+    @Test func openRouterMultimodalEnginePayloadCheckpointAndStrictRefusal() async throws {
+        defer { AISubtitleHTTPStub.reset() }
+        let root = try Self.makeTempDir("multimodal-engine")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dummyAudio = root.appendingPathComponent("work.wav")
+        try Data([0x52, 0x49, 0x46, 0x46]).write(to: dummyAudio)
+
+        let windows = [
+            PlannedAudioWindow(index: 0, startOffset: 0, duration: 100, overlapLeadSeconds: 0, speechIntervals: [SpeechInterval(start: 4.5, end: 6.5)]),
+            PlannedAudioWindow(index: 1, startOffset: 95, duration: 100, overlapLeadSeconds: 5.0, speechIntervals: [])
+        ]
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AISubtitleHTTPStub.self]
+        let session = URLSession(configuration: config)
+
+        var requestedChunks: [String] = []
+        var checkpointsSaved: [AISubtitleChunkCheckpoint] = []
+
+        // Chunk 1 succeeds, Chunk 2 hits content_filter -> explicit error, checkpoint preserved
+        AISubtitleHTTPStub.respond = { request in
+            #expect(request.url?.path == "/api/v1/chat/completions")
+            let bodyData = request.httpBody ?? Data()
+            let json = try JSONSerialization.jsonObject(with: bodyData) as? [String: Any]
+            let reasoning = json?["reasoning"] as? [String: Any]
+            #expect(reasoning?["effort"] as? String == "medium")
+            let messages = json?["messages"] as? [[String: Any]]
+            let userParts = messages?[1]["content"] as? [[String: Any]]
+            let userPrompt = userParts?[0]["text"] as? String ?? ""
+            let inputAudio = userParts?[1]["input_audio"] as? [String: Any]
+            #expect(inputAudio?["format"] as? String == "m4a")
+            requestedChunks.append(userPrompt)
+
+            if requestedChunks.count == 1 {
+                #expect(userPrompt.contains("Work title: テスト作品"))
+                let content = #"{"cues":[{"start":4.2,"end":6.4,"orig":"ねぇ、マゾ。","zh":"呐，小M。"}]}"#
+                return (200, try Self.chatCompletionJSON(content: content, finishReason: "stop"))
+            } else {
+                #expect(userPrompt.contains("ねぇ、マゾ。"))
+                #expect(userPrompt.contains("5.0 seconds overlap"))
+                return (200, try Self.chatCompletionJSON(content: "", finishReason: "content_filter"))
+            }
+        }
+
+        let engine = OpenRouterMultimodalSubtitleEngine(
+            session: session,
+            tokenProvider: { "sk-or-test" },
+            scanWindows: { _ in (windows, 195.0) },
+            encodeChunk: { _, window, total in
+                EncodedAudioChunk(
+                    index: window.index,
+                    totalCount: total,
+                    startOffset: window.startOffset,
+                    duration: window.duration,
+                    overlapLeadSeconds: window.overlapLeadSeconds,
+                    m4aData: Data([0x00, 0x01, 0x02]),
+                    speechIntervals: window.speechIntervals
+                )
+            }
+        )
+
+        let options = AIMultimodalSubtitleOptions(
+            modelID: AIMultimodalAudioModelPreset.gemini38Flash.rawValue,
+            style: .gentleASMR,
+            temperature: 0.2,
+            providerSort: .automatic
+        )
+        let context = AISubtitleWorkContext(workTitle: "テスト作品", trackTitle: "00_序章.wav")
+
+        do {
+            _ = try await engine.generateSubtitles(
+                audioURL: dummyAudio,
+                language: .japanese,
+                translateToChinese: true,
+                options: options,
+                context: context,
+                checkpoint: nil,
+                onCheckpoint: { checkpointsSaved.append($0) },
+                onProgress: { _ in }
+            )
+            Issue.record("Expected content_filter on chunk 2 to throw explicitly without fallback")
+        } catch let error as AISubtitleError {
+            if case .multimodalChunkFailed(let chunkIndex, let totalChunks, _) = error {
+                #expect(chunkIndex == 2 && totalChunks == 2)
+            } else {
+                Issue.record("Unexpected error case: \(error)")
+            }
+        }
+
+        #expect(checkpointsSaved.count == 1)
+        #expect(checkpointsSaved[0].completedChunkCount == 1)
+        #expect(abs(checkpointsSaved[0].accumulatedLines[0].start - 4.5) < 0.01) // Snapped to 4.5 speech onset
+
+        // Now resume from saved checkpoint with switched model -> skips chunk 1 and finishes chunk 2
+        requestedChunks.removeAll()
+        AISubtitleHTTPStub.respond = { request in
+            let bodyData = request.httpBody ?? Data()
+            let json = try JSONSerialization.jsonObject(with: bodyData) as? [String: Any]
+            #expect(json?["model"] as? String == "google/gemini-4-hydrogen")
+            let reasoning = json?["reasoning"] as? [String: Any]
+            #expect(reasoning?["effort"] as? String == "low")
+            let messages = json?["messages"] as? [[String: Any]]
+            let userParts = messages?[1]["content"] as? [[String: Any]]
+            let userPrompt = userParts?[0]["text"] as? String ?? ""
+            requestedChunks.append(userPrompt)
+            let content = #"{"cues":[{"start":5.5,"end":9.0,"orig":"続きだよ。","zh":"接下来哦。"}]}"#
+            return (200, try Self.chatCompletionJSON(content: content, finishReason: "stop"))
+        }
+
+        let switchedOptions = AIMultimodalSubtitleOptions(modelID: AIMultimodalAudioModelPreset.gemini4Hydrogen.rawValue)
+        let finalLines = try await engine.generateSubtitles(
+            audioURL: dummyAudio,
+            language: .japanese,
+            translateToChinese: true,
+            options: switchedOptions,
+            context: context,
+            checkpoint: checkpointsSaved[0],
+            onCheckpoint: { checkpointsSaved.append($0) },
+            onProgress: { _ in }
+        )
+
+        #expect(requestedChunks.count == 1) // Only chunk 2 was requested
+        #expect(finalLines.count == 2)
+        #expect(finalLines[0].originalText == "ねぇ、マゾ。")
+        #expect(finalLines[1].originalText == "続きだよ。")
+        #expect(abs(finalLines[1].start - 100.5) < 0.01)
+    }
+
+    @Test func multimodalCatalogPreferencesAndStoreSinglePassDispatch() async throws {
+        defer { AISubtitleHTTPStub.reset() }
+        let root = try Self.makeTempDir("multimodal-dispatch")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Audio catalog filter + pricing estimation
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AISubtitleHTTPStub.self]
+        let session = URLSession(configuration: config)
+        AISubtitleHTTPStub.respond = { request in
+            #expect(request.url?.path == "/api/v1/models")
+            let json = """
+            {"data":[
+              {"id":"google/gemini-3.8-flash","name":"Gemini 3.8 Flash","context_length":1048576,"pricing":{"prompt":"0.000000825","completion":"0.000004125","audio":"0.000000825"},"architecture":{"input_modalities":["text","audio"],"output_modalities":["text"]}},
+              {"id":"deepseek/deepseek-chat","name":"DeepSeek Chat","context_length":128000,"pricing":{"prompt":"0.00000027","completion":"0.0000011"},"architecture":{"input_modalities":["text"],"output_modalities":["text"]}}
+            ]}
+            """
+            return (200, json)
+        }
+        let catalog = OpenRouterCatalogService(session: session, cacheURL: root.appendingPathComponent("models.json"), ttl: 3600)
+        let models = await catalog.loadModels()
+        let audioModels = models.filter(\.supportsAudioInput)
+        #expect(audioModels.count == 1)
+        #expect(audioModels[0].id == "google/gemini-3.8-flash")
+        #expect(audioModels[0].hourlyMultimodalSubtitlePriceHint?.contains("0.20") == true)
+
+        // Preferences persistence for multimodal audio model
+        let suite = "AISubtitleMultimodalPrefs-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = AISubtitlePreferences(defaults: defaults)
+        #expect(prefs.defaultASREngine == .appleOffline)
+        #expect(prefs.effectiveMultimodalModelID == "google/gemini-3.8-flash")
+        prefs.defaultASREngine = .openRouter
+        prefs.applySelectedMultimodalModelSlug("google/gemini-4-hydrogen")
+        let restored = AISubtitlePreferences(defaults: defaults)
+        #expect(restored.defaultASREngine == .openRouter)
+        #expect(restored.multimodalModelPreset == .gemini4Hydrogen)
+        #expect(restored.effectiveMultimodalModelID == "google/gemini-4-hydrogen")
+
+        // AISubtitleStore dispatches .openRouter jobs to multimodalEngine in single pass (zero calls to appleTranscriber/translator)
+        let importInput = root.appendingPathComponent("input/作品", isDirectory: true)
+        try FileManager.default.createDirectory(at: importInput, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: importInput.appendingPathComponent("01.mp3"))
+        let libraryDir = root.appendingPathComponent("LocalWorks", isDirectory: true)
+        let library = LocalWorkLibrary(directory: libraryDir, requiresSecurityScope: false)
+        let imported = try await library.importWork(try await library.inspect(importInput))
+        let track = try #require((try await library.loadWork(imported.id)).tracks.first)
+
+        let appleStub = StubTranscriber(lines: [SubtitleLine(start: 0, end: 2, text: "apple")])
+        let translatorStub = StubTranslator(resultHandler: { _ in
+            Issue.record("Single-pass multimodal job must not invoke text translator")
+            return TranslationBatchResult(lines: [], degradedCount: 0)
+        })
+        let multimodalStub = StubMultimodalEngine(lines: [
+            SubtitleLine(start: 1, end: 3, originalText: "ねぇ、マゾ。", translatedText: "呐，小M。")
+        ])
+        let store = AISubtitleStore(
+            storage: AISubtitleStorage(directory: libraryDir),
+            transcriber: appleStub,
+            multimodalEngine: multimodalStub,
+            appleTranslator: translatorStub,
+            openRouterTranslator: translatorStub,
+            queueURL: root.appendingPathComponent("queue.json"),
+            library: library
+        )
+        store.enqueue(
+            items: [AISubtitleRequestItem(localWorkID: imported.id, workTitle: imported.title, track: track, existingSubtitleURL: nil, mode: .transcribeAudio)],
+            sourceLanguage: .japanese,
+            translateToChinese: true,
+            asrEngine: .openRouter,
+            multimodalOptions: AIMultimodalSubtitleOptions(modelID: "google/gemini-4-hydrogen"),
+            translationEngine: .appleOffline
+        )
+        try await waitUntil { store.jobs.first?.status == .completed }
+        #expect(await appleStub.callCount == 0)
+        #expect(await multimodalStub.callCount == 1)
+        #expect(await multimodalStub.lastModelID == "google/gemini-4-hydrogen")
+        #expect(await multimodalStub.lastWorkTitle == imported.title)
+        let loaded = try await AISubtitleStorage(directory: libraryDir).loadSubtitles(
+            for: imported.id,
+            trackKey: AISubtitleKey.trackKey(for: track)
+        )
+        #expect(loaded?.first?.translatedText == "呐，小M。")
+    }
+
+    private static func chatCompletionJSON(content: String, finishReason: String) throws -> String {
+        let obj: [String: Any] = [
+            "choices": [
+                [
+                    "finish_reason": finishReason,
+                    "message": ["content": content]
+                ]
+            ]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: obj)
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+private actor StubMultimodalEngine: MultimodalSubtitleProviding {
+    private let lines: [SubtitleLine]
+    private(set) var callCount = 0
+    private(set) var lastModelID: String?
+    private(set) var lastWorkTitle: String?
+
+    init(lines: [SubtitleLine]) {
+        self.lines = lines
+    }
+
+    func generateSubtitles(
+        audioURL: URL,
+        language: AISubtitleLanguage,
+        translateToChinese: Bool,
+        options: AIMultimodalSubtitleOptions,
+        context: AISubtitleWorkContext,
+        checkpoint: AISubtitleChunkCheckpoint?,
+        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async -> Void,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> [SubtitleLine] {
+        callCount += 1
+        lastModelID = options.modelID
+        lastWorkTitle = context.workTitle
+        onProgress(0.5)
+        await onCheckpoint(AISubtitleChunkCheckpoint(completedChunkCount: 1, totalChunkCount: 1, accumulatedLines: lines, translateToChinese: translateToChinese))
+        onProgress(1.0)
+        return lines
+    }
+}
+
+private actor StubTranscriber: AudioTranscriptionProviding {
+    private let lines: [SubtitleLine]
+    private(set) var callCount = 0
+    private(set) var lastModelID: String?
+
+    init(lines: [SubtitleLine]) {
+        self.lines = lines
+    }
+
+    func transcribe(
+        audioURL: URL,
+        language: AISubtitleLanguage,
+        modelID: String?,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> [SubtitleLine] {
+        callCount += 1
+        lastModelID = modelID
+        onProgress(0.5)
+        onProgress(1.0)
+        return lines
+    }
+}
+
+nonisolated private struct StubTranslator: SubtitleTranslating {
+    let resultHandler: @Sendable ([SubtitleLine]) throws -> TranslationBatchResult
+
+    func translate(
+        _ lines: [SubtitleLine],
+        sourceLanguage: AISubtitleLanguage,
+        options: AITranslationOptions,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> TranslationBatchResult {
+        onProgress(1.0)
+        return try resultHandler(lines)
+    }
+}
+
+nonisolated private final class AISubtitleHTTPStub: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var respond: ((URLRequest) throws -> (Int, String))?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let respond = Self.respond else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        do {
+            let (status, body) = try respond(request)
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+
+    static func reset() {
+        respond = nil
+    }
+}

@@ -9,10 +9,13 @@ struct TrackBrowserView: View {
     @Binding var isPathMenuExpanded: Bool
     let player: WorkAudioPlayer
     var localWorkID: UUID? = nil
+    var downloadManagedWorkID: UUID? = nil
     var onOpenLocalLibrary: (() -> Void)? = nil
     var onDeleteEntries: (([DownloadEntry]) -> Void)? = nil
+    var onRequestAISubtitle: ((TrackNode, AISubtitleTaskMode?) -> Void)? = nil
     @State private var activePreview: TrackPreview?
     @State private var downloads = DownloadStore.shared
+    @State private var aiSubtitles = AISubtitleStore.shared
     @State private var isSelecting = false
     @State private var selection: Set<String> = []
     @State private var submissionMessage: String?
@@ -27,7 +30,7 @@ struct TrackBrowserView: View {
         if onlineWork != nil {
             return nodes.downloadableFiles.filter { !isAlreadyDownloaded($0) }
         }
-        if localWorkID != nil {
+        if downloadManagedWorkID != nil {
             return nodes.downloadableFiles.filter { downloadEntry(for: $0) != nil }
         }
         return []
@@ -39,7 +42,7 @@ struct TrackBrowserView: View {
     }
 
     private var selectedEntries: [DownloadEntry] {
-        guard localWorkID != nil else { return [] }
+        guard downloadManagedWorkID != nil else { return [] }
         return selectableFiles(in: tracks).compactMap { downloadEntry(for: $0) }.filter { selection.contains($0.id.uuidString) }
     }
 
@@ -47,7 +50,7 @@ struct TrackBrowserView: View {
         if let onlineWork {
             return Set(selectableFiles(in: nodes).map { DownloadStore.key(for: $0, workID: onlineWork.id) })
         }
-        if localWorkID != nil {
+        if downloadManagedWorkID != nil {
             return Set(selectableFiles(in: nodes).compactMap { downloadEntry(for: $0)?.id.uuidString })
         }
         return []
@@ -63,53 +66,98 @@ struct TrackBrowserView: View {
         if let onlineWork {
             return downloads.entry(for: node, workID: onlineWork.id)
         }
-        if let localWorkID, !node.isFolder {
-            return downloads.entry(for: node, localWorkID: localWorkID)
+        if let downloadManagedWorkID, !node.isFolder {
+            return downloads.entry(for: node, localWorkID: downloadManagedWorkID)
         }
         return nil
     }
 
     private func rowStatus(for node: TrackNode) -> TrackDownloadStatus? {
-        guard let entry = downloadEntry(for: node) else { return nil }
-        let isMissing = entry.state == .completed && downloads.localURL(for: entry) == nil
-        let isLocalDetail = localWorkID != nil
-        switch entry.state {
-        case .completed:
-            if isMissing {
+        if let entry = downloadEntry(for: node) {
+            let isMissing = entry.state == .completed && downloads.localURL(for: entry) == nil
+            let isLocalDetail = downloadManagedWorkID != nil
+            switch entry.state {
+            case .completed:
+                if isMissing {
+                    return TrackDownloadStatus(
+                        title: "文件缺失",
+                        symbol: "exclamationmark.circle",
+                        tone: .failed,
+                        errorMessage: isLocalDetail ? "本地文件已丢失，请重新下载" : nil
+                    )
+                }
+                if !isLocalDetail {
+                    return TrackDownloadStatus(title: "已下载", symbol: "checkmark.circle.fill", tone: .completed)
+                }
+            case .downloading:
+                let title = entry.progress.map { "下载中 \(Int(($0 * 100).rounded()))%" } ?? entry.displayStatus
                 return TrackDownloadStatus(
-                    title: "文件缺失",
-                    symbol: "exclamationmark.circle",
+                    title: title,
+                    symbol: entry.state.symbol,
+                    tone: .active,
+                    progress: isLocalDetail ? entry.progress : nil,
+                    sizeText: isLocalDetail ? entry.sizeText : nil
+                )
+            case .paused:
+                return TrackDownloadStatus(
+                    title: "已暂停",
+                    symbol: entry.state.symbol,
+                    tone: .neutral,
+                    sizeText: isLocalDetail ? entry.sizeText : nil
+                )
+            case .failed:
+                return TrackDownloadStatus(
+                    title: "失败",
+                    symbol: entry.state.symbol,
                     tone: .failed,
-                    errorMessage: isLocalDetail ? "本地文件已丢失，请重新下载" : nil
+                    errorMessage: isLocalDetail ? entry.error : nil,
+                    sizeText: isLocalDetail ? entry.sizeText : nil
                 )
             }
-            if isLocalDetail { return nil }
-            return TrackDownloadStatus(title: "已下载", symbol: "checkmark.circle.fill", tone: .completed)
-        case .downloading:
-            let title = entry.progress.map { "下载中 \(Int(($0 * 100).rounded()))%" } ?? entry.displayStatus
+        }
+
+        guard let localWorkID, node.isPlayable,
+              let job = aiSubtitles.activeJob(localWorkID: localWorkID, track: node) else {
+            return nil
+        }
+        switch job.status {
+        case .queued:
+            return TrackDownloadStatus(title: "字幕排队中", symbol: "captions.bubble", tone: .neutral)
+        case .preparing, .transcribing, .translating:
             return TrackDownloadStatus(
-                title: title,
-                symbol: entry.state.symbol,
+                title: job.statusLine,
+                symbol: "captions.bubble",
                 tone: .active,
-                progress: isLocalDetail ? entry.progress : nil,
-                sizeText: isLocalDetail ? entry.sizeText : nil
+                progress: job.progress
             )
         case .paused:
             return TrackDownloadStatus(
-                title: "已暂停",
-                symbol: entry.state.symbol,
+                title: "字幕已暂停",
+                symbol: "pause.circle",
                 tone: .neutral,
-                sizeText: isLocalDetail ? entry.sizeText : nil
+                errorMessage: job.errorMessage
             )
         case .failed:
             return TrackDownloadStatus(
-                title: "失败",
-                symbol: entry.state.symbol,
+                title: "字幕失败",
+                symbol: "exclamationmark.circle",
                 tone: .failed,
-                errorMessage: isLocalDetail ? entry.error : nil,
-                sizeText: isLocalDetail ? entry.sizeText : nil
+                errorMessage: job.errorMessage
             )
+        case .completed:
+            return nil
         }
+    }
+
+    private func subtitleBadge(for node: TrackNode) -> String? {
+        guard let localWorkID, node.isPlayable else { return nil }
+        if let record = aiSubtitles.record(localWorkID: localWorkID, track: node) {
+            return record.badgeText
+        }
+        if currentItems.matchingSubtitle(for: node) != nil {
+            return "原配字幕"
+        }
+        return nil
     }
 
 
@@ -183,7 +231,7 @@ struct TrackBrowserView: View {
                     }
                 }
             }
-            if (onlineWork != nil || localWorkID != nil), let message = downloads.message {
+            if (onlineWork != nil || downloadManagedWorkID != nil), let message = downloads.message {
                 HStack(spacing: 8) {
                     Text(message).font(.caption).foregroundStyle(.red)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -204,14 +252,24 @@ struct TrackBrowserView: View {
             } else {
                 LazyVStack(spacing: 8) {
                     ForEach(itemRows) { item in
-                        let localEntry = localWorkID != nil ? downloadEntry(for: item.node) : nil
+                        let localEntry = downloadManagedWorkID != nil ? downloadEntry(for: item.node) : nil
                         let transferAction = localEntry.flatMap { TrackTransferAction(entry: $0, downloads: downloads) }
+                        let hasOriginalSub = currentItems.matchingSubtitle(for: item.node) != nil
+                        let aiRecord = localWorkID.flatMap { aiSubtitles.record(localWorkID: $0, track: item.node) }
+                        let aiJob = localWorkID.flatMap { aiSubtitles.activeJob(localWorkID: $0, track: item.node) }
                         let row = TrackBrowserNode(
                             item: item,
                             status: rowStatus(for: item.node),
+                            subtitleBadge: subtitleBadge(for: item.node),
                             localEntry: localEntry,
+                            localWorkID: localWorkID,
+                            hasOriginalSubtitle: hasOriginalSub,
+                            aiRecord: aiRecord,
+                            aiJob: aiJob,
                             downloads: downloads,
+                            aiSubtitles: aiSubtitles,
                             onDeleteEntries: onDeleteEntries,
+                            onRequestAISubtitle: onRequestAISubtitle,
                             openFolder: openFolder,
                             previewItem: { item in
                                 if isSelecting { toggleSelection([item.node]) }
@@ -283,7 +341,7 @@ struct TrackBrowserView: View {
 
             Spacer()
 
-            if onlineWork != nil || (localWorkID != nil && onDeleteEntries != nil) {
+            if onlineWork != nil || (downloadManagedWorkID != nil && onDeleteEntries != nil) {
                 Button(isSelecting ? "完成" : "选择") {
                     isSelecting.toggle()
                     if !isSelecting { selection.removeAll() }
@@ -435,9 +493,16 @@ struct TrackBrowserView: View {
 private struct TrackBrowserNode: View {
     let item: TrackDisplayItem
     let status: TrackDownloadStatus?
+    let subtitleBadge: String?
     let localEntry: DownloadEntry?
+    let localWorkID: UUID?
+    let hasOriginalSubtitle: Bool
+    let aiRecord: AISubtitleTrackRecord?
+    let aiJob: AISubtitleJob?
     let downloads: DownloadStore
+    let aiSubtitles: AISubtitleStore
     let onDeleteEntries: (([DownloadEntry]) -> Void)?
+    let onRequestAISubtitle: ((TrackNode, AISubtitleTaskMode?) -> Void)?
     let openFolder: (TrackNode) -> Void
     let previewItem: (TrackDisplayItem) -> Void
     let playMedia: (TrackNode) -> Void
@@ -445,10 +510,16 @@ private struct TrackBrowserNode: View {
     var body: some View {
         rowContent
             .modifier(TrackNodeMenuModifier(
-                title: item.node.title,
+                node: item.node,
                 localEntry: localEntry,
+                localWorkID: localWorkID,
+                hasOriginalSubtitle: hasOriginalSubtitle,
+                aiRecord: aiRecord,
+                aiJob: aiJob,
                 downloads: downloads,
-                onDeleteEntries: onDeleteEntries
+                aiSubtitles: aiSubtitles,
+                onDeleteEntries: onDeleteEntries,
+                onRequestAISubtitle: onRequestAISubtitle
             ))
     }
 
@@ -456,11 +527,11 @@ private struct TrackBrowserNode: View {
     private var rowContent: some View {
         if let action {
             Button(action: action) {
-                TrackNodeRow(track: item.node, status: status)
+                TrackNodeRow(track: item.node, status: status, subtitleBadge: subtitleBadge)
             }
             .buttonStyle(PressFeedbackButtonStyle())
         } else {
-            TrackNodeRow(track: item.node, status: status)
+            TrackNodeRow(track: item.node, status: status, subtitleBadge: subtitleBadge)
         }
     }
 
@@ -503,23 +574,74 @@ private struct TrackTransferAction {
 }
 
 private struct TrackNodeMenuModifier: ViewModifier {
-    let title: String
+    let node: TrackNode
     let localEntry: DownloadEntry?
+    let localWorkID: UUID?
+    let hasOriginalSubtitle: Bool
+    let aiRecord: AISubtitleTrackRecord?
+    let aiJob: AISubtitleJob?
     let downloads: DownloadStore
+    let aiSubtitles: AISubtitleStore
     let onDeleteEntries: (([DownloadEntry]) -> Void)?
+    let onRequestAISubtitle: ((TrackNode, AISubtitleTaskMode?) -> Void)?
+
+    private var showsLocalMenu: Bool {
+        localEntry != nil || (localWorkID != nil && node.isPlayable && node.playbackURL != nil)
+    }
 
     func body(content: Content) -> some View {
-        if let localEntry {
-            let transferAction = TrackTransferAction(entry: localEntry, downloads: downloads)
+        if showsLocalMenu {
             content.contextMenu {
-                if let transferAction {
+                if let localEntry, let transferAction = TrackTransferAction(entry: localEntry, downloads: downloads) {
                     Button(transferAction.menuTitle, systemImage: transferAction.symbol, action: transferAction.perform)
                         .disabled(!downloads.isReady)
                 }
-                Button("复制文件名", systemImage: "doc.on.doc") {
-                    UIPasteboard.general.string = title
+
+                if let localWorkID, node.isPlayable, node.playbackURL != nil {
+                    if let aiJob {
+                        if aiJob.status.isActive {
+                            Button("暂停字幕任务", systemImage: "pause") {
+                                aiSubtitles.pause(jobID: aiJob.id)
+                            }
+                        } else if aiJob.status == .paused || aiJob.status == .failed {
+                            Button(aiJob.status == .failed ? "重试字幕任务" : "继续字幕任务", systemImage: "arrow.clockwise") {
+                                aiSubtitles.resume(jobID: aiJob.id)
+                            }
+                        }
+                        Button("取消字幕任务", systemImage: "xmark.circle", role: .destructive) {
+                            aiSubtitles.cancel(jobID: aiJob.id)
+                        }
+                    } else if let onRequestAISubtitle {
+                        if hasOriginalSubtitle && aiRecord == nil {
+                            Button("翻译为中文双语", systemImage: "character.bubble") {
+                                onRequestAISubtitle(node, .translateExistingSubtitle)
+                            }
+                            Button("语音重新生成字幕", systemImage: "waveform") {
+                                onRequestAISubtitle(node, .transcribeAudio)
+                            }
+                        } else if aiRecord != nil {
+                            Button("重新生成 AI 字幕", systemImage: "arrow.clockwise") {
+                                onRequestAISubtitle(node, nil)
+                            }
+                        } else {
+                            Button("AI 生成字幕", systemImage: "captions.bubble") {
+                                onRequestAISubtitle(node, .transcribeAudio)
+                            }
+                        }
+                    }
+
+                    if aiRecord != nil {
+                        Button("删除 AI 字幕", systemImage: "trash", role: .destructive) {
+                            Task { try? await aiSubtitles.deleteSubtitle(localWorkID: localWorkID, track: node) }
+                        }
+                    }
                 }
-                if let onDeleteEntries {
+
+                Button("复制文件名", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = node.title
+                }
+
+                if let localEntry, let onDeleteEntries {
                     Button("删除文件", systemImage: "trash", role: .destructive) {
                         onDeleteEntries([localEntry])
                     }
@@ -527,7 +649,7 @@ private struct TrackNodeMenuModifier: ViewModifier {
                 }
             }
         } else {
-            content.copyContextMenu(title, label: "文件名")
+            content.copyContextMenu(node.title, label: "文件名")
         }
     }
 }
