@@ -654,7 +654,7 @@ struct AISubtitleTests {
         #expect(abs(overlapWindows[1].overlapLeadSeconds - 2.5) < 0.01)
         #expect(overlapWindows[1].startOffset < overlapWindows[0].endOffset)
 
-        // 3. SileroVADEngine + CoreML model + M4A chunk encoding work on real audio fixtures
+        // 3. SileroVADEngine + Accelerate Silero VAD + M4A chunk encoding work on real audio fixtures
         let wavURL = root.appendingPathComponent("tone.wav")
         let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
         let totalSamples = 32_000 // 2.0s: 0.5s silence + 1.0s tone + 0.5s silence
