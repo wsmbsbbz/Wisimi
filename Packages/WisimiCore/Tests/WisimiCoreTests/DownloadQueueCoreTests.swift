@@ -16,6 +16,7 @@ struct DownloadQueueCoreTests {
         var used: Set<String> = []
         #expect(DownloadQueueCore.sanitizedPathComponent("a/b.mp3", used: &used) == "a_b.mp3")
         #expect(DownloadQueueCore.sanitizedPathComponent("a/b.mp3", used: &used) == "a_b (2).mp3")
+        #expect(DownloadQueueCore.sanitizedPathComponent("folder/file", used: &used) == "folder_file")
         #expect(DownloadQueueCore.sanitizedPathComponent("..", used: &used) == "_")
 
         #expect(DownloadQueueCore.isRootCoverFilename("Cover.WEBP"))
@@ -40,10 +41,23 @@ struct DownloadQueueCoreTests {
             DownloadQueueItemSnapshot(id: id3, workID: 2, localWorkID: workB, state: .downloading, received: 10, expected: 100)
         ]
 
+        #expect(DownloadQueueCore.aggregateProgress(for: []) == nil)
+        #expect(DownloadQueueCore.aggregateProgress(for: [(0, 0)]) == nil)
+        #expect(DownloadQueueCore.itemProgress(received: 0, expected: 0) == nil)
+        #expect(DownloadEntryState.downloading.title == "下载中")
+        #expect(DownloadEntryState.paused.symbol == "pause.circle")
+        #expect(DownloadEntryState.completed.title == "已下载")
+        #expect(DownloadEntryState.failed.symbol == "exclamationmark.circle")
+        #expect(!DownloadCompletionError.emptyFile.userMessage.isEmpty)
+        #expect(!DownloadCompletionError.sizeMismatch(expected: 2, actual: 1).userMessage.isEmpty)
+
         #expect(DownloadQueueCore.aggregateProgress(for: items.map { ($0.received, $0.expected) }) == 0.2833333333333333)
         #expect(DownloadQueueCore.pause(id: id1, in: &items) == 0)
         #expect(items[0].state == .paused)
         #expect(DownloadQueueCore.pause(id: id1, in: &items) == nil)
+        #expect(DownloadQueueCore.resume(id: id1, in: &items) == 0)
+        #expect(DownloadQueueCore.resume(id: id1, in: &items) == nil)
+        #expect(DownloadQueueCore.pause(id: id1, in: &items) == 0)
 
         let resumedWorkA = DownloadQueueCore.resumeAll(localWorkID: workA, in: &items)
         #expect(resumedWorkA == [0, 1])
