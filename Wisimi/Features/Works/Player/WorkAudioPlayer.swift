@@ -3,6 +3,7 @@
 import AVFoundation
 import Combine
 import Foundation
+import WisimiCore
 #if os(iOS)
 import MediaPlayer
 import UIKit

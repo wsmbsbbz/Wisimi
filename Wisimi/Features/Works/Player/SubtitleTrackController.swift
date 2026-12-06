@@ -1,4 +1,5 @@
 import Foundation
+import WisimiCore
 
 @MainActor
 final class SubtitleTrackController {

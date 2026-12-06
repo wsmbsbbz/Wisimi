@@ -4,6 +4,7 @@ import Foundation
 import Speech
 import Testing
 @testable import Wisimi
+import WisimiCore
 
 @Suite("AI Subtitles", .serialized)
 @MainActor

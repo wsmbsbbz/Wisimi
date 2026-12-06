@@ -3,19 +3,19 @@ import AVFoundation
 import CoreMedia
 import Foundation
 
-nonisolated enum SileroVADEngine {
-    static let sampleRate: Double = 16_000
-    static let windowSampleCount = 512
-    static let contextSampleCount = 64
-    static let inputSampleCount = contextSampleCount + windowSampleCount
-    static let defaultThreshold: Float = 0.35
-    static let defaultMinSpeechSeconds: TimeInterval = 0.15
-    static let defaultMinSilenceSeconds: TimeInterval = 0.25
-    static let defaultSpeechPadSeconds: TimeInterval = 0.08
+public enum SileroVADEngine {
+    public static let sampleRate: Double = 16_000
+    public static let windowSampleCount = 512
+    public static let contextSampleCount = 64
+    public static let inputSampleCount = contextSampleCount + windowSampleCount
+    public static let defaultThreshold: Float = 0.35
+    public static let defaultMinSpeechSeconds: TimeInterval = 0.15
+    public static let defaultMinSilenceSeconds: TimeInterval = 0.25
+    public static let defaultSpeechPadSeconds: TimeInterval = 0.08
 
     private final class BundleToken {}
 
-    static func detectSpeechIntervals(
+    public static func detectSpeechIntervals(
         from audioURL: URL,
         threshold: Float = defaultThreshold,
         minSpeechSeconds: TimeInterval = defaultMinSpeechSeconds,
@@ -141,7 +141,7 @@ nonisolated enum SileroVADEngine {
         }.value
     }
 
-    static func detectSpeechIntervals(
+    public static func detectSpeechIntervals(
         samples: [Float],
         totalDuration: TimeInterval,
         threshold: Float = defaultThreshold,
@@ -162,7 +162,7 @@ nonisolated enum SileroVADEngine {
         )
     }
 
-    static func runModelProbabilities(samples: [Float], weightsURL: URL? = nil) throws -> [Float] {
+    public static func runModelProbabilities(samples: [Float], weightsURL: URL? = nil) throws -> [Float] {
         guard !samples.isEmpty else { return [] }
         let weights = try weightsURL.map(SileroVADWeights.init(contentsOf:)) ?? loadWeights()
         let session = SileroVADSession(weights: weights)
@@ -198,7 +198,7 @@ nonisolated enum SileroVADEngine {
         return probs
     }
 
-    static func segmentProbabilities(
+    public static func segmentProbabilities(
         _ probabilities: [Float],
         frameDuration: TimeInterval = Double(windowSampleCount) / sampleRate,
         totalDuration: TimeInterval,
@@ -261,9 +261,17 @@ nonisolated enum SileroVADEngine {
     }
 
     private static let cachedWeights: Result<SileroVADWeights, Error> = {
-        let bundles = [Bundle.main, Bundle(for: BundleToken.self)] + Bundle.allBundles
-        for bundle in bundles {
-            if let weightsURL = bundle.url(forResource: "SileroVADWeights", withExtension: "bin") {
+        var candidates: [Bundle] = []
+        #if SWIFT_PACKAGE
+        candidates.append(Bundle.module)
+        #endif
+        candidates.append(Bundle.main)
+        candidates.append(Bundle(for: BundleToken.self))
+        candidates.append(contentsOf: Bundle.allBundles)
+
+        for bundle in candidates {
+            if let weightsURL = bundle.url(forResource: "SileroVADWeights", withExtension: "bin", subdirectory: "Resources")
+                ?? bundle.url(forResource: "SileroVADWeights", withExtension: "bin") {
                 return Result { try SileroVADWeights(contentsOf: weightsURL) }
             }
         }
@@ -275,24 +283,24 @@ nonisolated enum SileroVADEngine {
     }
 }
 
-private nonisolated struct SileroVADWeights: Sendable {
+private struct SileroVADWeights: Sendable {
     static let expectedFloatCount = 309_633
     static let headerByteCount = 12
     static let expectedByteCount = headerByteCount + expectedFloatCount * MemoryLayout<Float>.size
 
-    let stftBasis: [Float]  // [258, 256]
-    let enc0Weight: [Float] // [128, 129, 3]
-    let enc0Bias: [Float]   // [128]
-    let enc1Weight: [Float] // [64, 128, 3]
-    let enc1Bias: [Float]   // [64]
-    let enc2Weight: [Float] // [64, 64, 3]
-    let enc2Bias: [Float]   // [64]
-    let enc3Weight: [Float] // [128, 64, 3]
-    let enc3Bias: [Float]   // [128]
-    let rnnIHWeight: [Float] // [512, 128]
-    let rnnHHWeight: [Float] // [512, 128]
-    let rnnBiasTotal: [Float] // [512] = bias_ih + bias_hh
-    let decWeight: [Float]  // [128]
+    let stftBasis: [Float]
+    let enc0Weight: [Float]
+    let enc0Bias: [Float]
+    let enc1Weight: [Float]
+    let enc1Bias: [Float]
+    let enc2Weight: [Float]
+    let enc2Bias: [Float]
+    let enc3Weight: [Float]
+    let enc3Bias: [Float]
+    let rnnIHWeight: [Float]
+    let rnnHHWeight: [Float]
+    let rnnBiasTotal: [Float]
+    let decWeight: [Float]
     let decBias: Float
 
     init(contentsOf url: URL) throws {
@@ -300,7 +308,7 @@ private nonisolated struct SileroVADWeights: Sendable {
         guard data.count == Self.expectedByteCount else {
             throw AISubtitleError.audioExtractionFailed
         }
-        guard data.prefix(4) == Data([0x53, 0x56, 0x41, 0x44]) else { // "SVAD"
+        guard data.prefix(4) == Data([0x53, 0x56, 0x41, 0x44]) else {
             throw AISubtitleError.audioExtractionFailed
         }
 
@@ -312,7 +320,8 @@ private nonisolated struct SileroVADWeights: Sendable {
 
         var floats = [Float](repeating: 0, count: Self.expectedFloatCount)
         data.withUnsafeBytes { rawBuf in
-            let payload = rawBuf.baseAddress!.advanced(by: Self.headerByteCount)
+            guard let base = rawBuf.baseAddress else { return }
+            let payload = base.advanced(by: Self.headerByteCount)
             floats.withUnsafeMutableBytes { dstBuf in
                 dstBuf.copyMemory(from: UnsafeRawBufferPointer(start: payload, count: Self.expectedFloatCount * 4))
             }
@@ -356,14 +365,13 @@ private nonisolated struct SileroVADWeights: Sendable {
     }
 }
 
-private nonisolated final class SileroVADSession {
+private final class SileroVADSession {
     private let weights: SileroVADWeights
 
     private var context = [Float](repeating: 0, count: SileroVADEngine.contextSampleCount)
     private var hidden = [Float](repeating: 0, count: 128)
     private var cell = [Float](repeating: 0, count: 128)
 
-    // Pre-allocated scratch buffers so inference performs zero heap allocations per frame.
     private var padded = [Float](repeating: 0, count: 640)
     private var xStft = [Float](repeating: 0, count: 256 * 4)
     private var spec = [Float](repeating: 0, count: 258 * 4)
@@ -385,7 +393,6 @@ private nonisolated final class SileroVADSession {
         let windowCount = SileroVADEngine.windowSampleCount
         let inputCount = SileroVADEngine.inputSampleCount
 
-        // 1. Assemble [context (64), frame (512)] + reflect-pad 64 samples on the right -> 640
         for i in 0..<contextCount {
             padded[i] = context[i]
         }
@@ -402,13 +409,11 @@ private nonisolated final class SileroVADSession {
             padded[inputCount + k] = padded[inputCount - 2 - k]
         }
 
-        // Update context from last 64 samples of the 512-sample frame for the next step
         let tailOffset = windowCount - contextCount
         for i in 0..<contextCount {
             context[i] = padded[contextCount + tailOffset + i]
         }
 
-        // 2. STFT conv1d: (258, 256) @ (256, 4) -> (258, 4), then complex magnitude (129, 4)
         for k in 0..<256 {
             let rowBase = k * 4
             xStft[rowBase] = padded[k]
@@ -419,12 +424,8 @@ private nonisolated final class SileroVADSession {
         weights.stftBasis.withUnsafeBufferPointer { basis in
             xStft.withUnsafeBufferPointer { xPtr in
                 spec.withUnsafeMutableBufferPointer { specPtr in
-                    vDSP_mmul(
-                        basis.baseAddress!, 1,
-                        xPtr.baseAddress!, 1,
-                        specPtr.baseAddress!, 1,
-                        258, 4, 256
-                    )
+                    guard let bAddr = basis.baseAddress, let xAddr = xPtr.baseAddress, let sAddr = specPtr.baseAddress else { return }
+                    vDSP_mmul(bAddr, 1, xAddr, 1, sAddr, 1, 258, 4, 256)
                 }
             }
         }
@@ -438,7 +439,6 @@ private nonisolated final class SileroVADSession {
             }
         }
 
-        // 3. 4 Conv1d + ReLU encoder blocks
         conv1dReLU(
             input: mag, inC: 129, inT: 4,
             weight: weights.enc0Weight, bias: weights.enc0Bias,
@@ -464,33 +464,23 @@ private nonisolated final class SileroVADSession {
             output: &enc3Out
         )
 
-        // 4. LSTMCell: gates = rnnBiasTotal + rnnIH @ enc3Out + rnnHH @ hidden
         weights.rnnIHWeight.withUnsafeBufferPointer { ihPtr in
             enc3Out.withUnsafeBufferPointer { featPtr in
                 gatesIH.withUnsafeMutableBufferPointer { outPtr in
-                    vDSP_mmul(
-                        ihPtr.baseAddress!, 1,
-                        featPtr.baseAddress!, 1,
-                        outPtr.baseAddress!, 1,
-                        512, 1, 128
-                    )
+                    guard let ih = ihPtr.baseAddress, let feat = featPtr.baseAddress, let out = outPtr.baseAddress else { return }
+                    vDSP_mmul(ih, 1, feat, 1, out, 1, 512, 1, 128)
                 }
             }
         }
         weights.rnnHHWeight.withUnsafeBufferPointer { hhPtr in
             hidden.withUnsafeBufferPointer { hPtr in
                 gatesHH.withUnsafeMutableBufferPointer { outPtr in
-                    vDSP_mmul(
-                        hhPtr.baseAddress!, 1,
-                        hPtr.baseAddress!, 1,
-                        outPtr.baseAddress!, 1,
-                        512, 1, 128
-                    )
+                    guard let hh = hhPtr.baseAddress, let hid = hPtr.baseAddress, let out = outPtr.baseAddress else { return }
+                    vDSP_mmul(hh, 1, hid, 1, out, 1, 512, 1, 128)
                 }
             }
         }
 
-        // 5. Gate nonlinearities + linear decoder (Conv1d 128->1, k=1 on ReLU(hidden))
         var logit = weights.decBias
         for k in 0..<128 {
             let g0 = gatesIH[k] + gatesHH[k] + weights.rnnBiasTotal[k]
@@ -539,12 +529,8 @@ private nonisolated final class SileroVADSession {
         weight.withUnsafeBufferPointer { wPtr in
             im2colBuf.withUnsafeBufferPointer { colPtr in
                 output.withUnsafeMutableBufferPointer { outPtr in
-                    vDSP_mmul(
-                        wPtr.baseAddress!, 1,
-                        colPtr.baseAddress!, 1,
-                        outPtr.baseAddress!, 1,
-                        vDSP_Length(outC), vDSP_Length(outT), vDSP_Length(rowsK)
-                    )
+                    guard let w = wPtr.baseAddress, let col = colPtr.baseAddress, let out = outPtr.baseAddress else { return }
+                    vDSP_mmul(w, 1, col, 1, out, 1, vDSP_Length(outC), vDSP_Length(outT), vDSP_Length(rowsK))
                 }
             }
         }

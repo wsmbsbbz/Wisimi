@@ -1,17 +1,17 @@
 import Foundation
 
-nonisolated enum AIMultimodalAudioModelPreset: String, CaseIterable, Codable, Sendable, Identifiable {
+public enum AIMultimodalAudioModelPreset: String, CaseIterable, Codable, Sendable, Identifiable {
     case gemini38Flash = "google/gemini-3.8-flash"
     case gemini4Hydrogen = "google/gemini-4-hydrogen"
     case custom = "custom"
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    static var recommendedCases: [AIMultimodalAudioModelPreset] {
+    public static var recommendedCases: [AIMultimodalAudioModelPreset] {
         [.gemini38Flash, .gemini4Hydrogen]
     }
 
-    var defaultReasoningEffort: String? {
+    public var defaultReasoningEffort: String? {
         switch self {
         case .gemini38Flash: "minimal"
         case .gemini4Hydrogen: "low"
@@ -19,7 +19,7 @@ nonisolated enum AIMultimodalAudioModelPreset: String, CaseIterable, Codable, Se
         }
     }
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .gemini38Flash: "Gemini 3.8 Flash（性价比推荐）"
         case .gemini4Hydrogen: "Gemini 4 Hydrogen（旗舰质量）"
@@ -27,7 +27,7 @@ nonisolated enum AIMultimodalAudioModelPreset: String, CaseIterable, Codable, Se
         }
     }
 
-    var subtitle: String {
+    public var subtitle: String {
         switch self {
         case .gemini38Flash: "听译一体，约 $0.25–$0.31/小时，ASMR 稳定对齐"
         case .gemini4Hydrogen: "听写与意译细腻度最高，约 $0.60/小时"
@@ -35,26 +35,26 @@ nonisolated enum AIMultimodalAudioModelPreset: String, CaseIterable, Codable, Se
         }
     }
 
-    static func matching(slug: String) -> AIMultimodalAudioModelPreset {
+    public static func matching(slug: String) -> AIMultimodalAudioModelPreset {
         let normalized = slug.trimmingCharacters(in: .whitespacesAndNewlines)
         return recommendedCases.first { $0.rawValue == normalized } ?? .custom
     }
 
-    func resolvedModelID(custom: String) -> String {
+    public func resolvedModelID(custom: String) -> String {
         guard self == .custom else { return rawValue }
         let trimmed = custom.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? Self.gemini38Flash.rawValue : trimmed
     }
 }
 
-nonisolated struct AIMultimodalSubtitleOptions: Codable, Equatable, Sendable {
-    var modelID: String
-    var style: AITranslationStylePreset
-    var temperature: Double
-    var providerSort: OpenRouterProviderSort
-    var reasoningEffort: String?
+public struct AIMultimodalSubtitleOptions: Codable, Equatable, Sendable {
+    public var modelID: String
+    public var style: AITranslationStylePreset
+    public var temperature: Double
+    public var providerSort: OpenRouterProviderSort
+    public var reasoningEffort: String?
 
-    static let `default` = AIMultimodalSubtitleOptions(
+    public static let `default` = AIMultimodalSubtitleOptions(
         modelID: AIMultimodalAudioModelPreset.gemini38Flash.rawValue,
         style: .gentleASMR,
         temperature: 0.2,
@@ -62,7 +62,7 @@ nonisolated struct AIMultimodalSubtitleOptions: Codable, Equatable, Sendable {
         reasoningEffort: nil
     )
 
-    var resolvedReasoningEffort: String? {
+    public var resolvedReasoningEffort: String? {
         let trimmed = reasoningEffort?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let trimmed, !trimmed.isEmpty {
             return trimmed
@@ -70,7 +70,7 @@ nonisolated struct AIMultimodalSubtitleOptions: Codable, Equatable, Sendable {
         return AIMultimodalAudioModelPreset.matching(slug: modelID).defaultReasoningEffort
     }
 
-    init(
+    public init(
         modelID: String,
         style: AITranslationStylePreset = .gentleASMR,
         temperature: Double = 0.2,
@@ -86,24 +86,24 @@ nonisolated struct AIMultimodalSubtitleOptions: Codable, Equatable, Sendable {
     }
 }
 
-nonisolated enum AITranslationModelPreset: String, CaseIterable, Codable, Sendable, Identifiable {
+public enum AITranslationModelPreset: String, CaseIterable, Codable, Sendable, Identifiable {
     case deepseekChat = "deepseek/deepseek-chat"
     case qwenPlus = "qwen/qwen-plus"
     case geminiFlash = "google/gemini-2.5-flash"
     case claudeSonnet = "anthropic/claude-3.5-sonnet"
     case custom = "custom"
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    static var recommendedCases: [AITranslationModelPreset] {
+    public static var recommendedCases: [AITranslationModelPreset] {
         [.deepseekChat, .qwenPlus, .geminiFlash, .claudeSonnet]
     }
 
-    var defaultModelID: String? {
+    public var defaultModelID: String? {
         self == .custom ? nil : rawValue
     }
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .deepseekChat: "DeepSeek Chat（性价比推荐）"
         case .qwenPlus: "Qwen Plus（低拒答备选）"
@@ -113,7 +113,7 @@ nonisolated enum AITranslationModelPreset: String, CaseIterable, Codable, Sendab
         }
     }
 
-    var subtitle: String {
+    public var subtitle: String {
         switch self {
         case .deepseekChat: "日译中口语自然，拒答率低"
         case .qwenPlus: "中日双语原生感强，少风控拦截"
@@ -123,26 +123,26 @@ nonisolated enum AITranslationModelPreset: String, CaseIterable, Codable, Sendab
         }
     }
 
-    static func matching(slug: String) -> AITranslationModelPreset {
+    public static func matching(slug: String) -> AITranslationModelPreset {
         let normalized = slug.trimmingCharacters(in: .whitespacesAndNewlines)
         return recommendedCases.first { $0.rawValue == normalized } ?? .custom
     }
 
-    func resolvedModelID(custom: String) -> String {
+    public func resolvedModelID(custom: String) -> String {
         guard self == .custom else { return rawValue }
         let trimmed = custom.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? Self.deepseekChat.rawValue : trimmed
     }
 }
 
-nonisolated enum AITranslationStylePreset: String, CaseIterable, Codable, Sendable, Identifiable {
+public enum AITranslationStylePreset: String, CaseIterable, Codable, Sendable, Identifiable {
     case naturalSpoken
     case faithfulLearning
     case gentleASMR
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .naturalSpoken: "自然口语（旁白推荐）"
         case .faithfulLearning: "贴近原文（适合学习）"
@@ -150,7 +150,7 @@ nonisolated enum AITranslationStylePreset: String, CaseIterable, Codable, Sendab
         }
     }
 
-    var promptInstruction: String {
+    public var promptInstruction: String {
         switch self {
         case .naturalSpoken:
             "Translate into natural, conversational Simplified Chinese suitable for spoken voice narration."
@@ -162,14 +162,14 @@ nonisolated enum AITranslationStylePreset: String, CaseIterable, Codable, Sendab
     }
 }
 
-nonisolated enum OpenRouterProviderSort: String, CaseIterable, Codable, Sendable, Identifiable {
+public enum OpenRouterProviderSort: String, CaseIterable, Codable, Sendable, Identifiable {
     case automatic
     case price
     case throughput
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .automatic: "自动"
         case .price: "优先低价"
@@ -177,7 +177,7 @@ nonisolated enum OpenRouterProviderSort: String, CaseIterable, Codable, Sendable
         }
     }
 
-    var apiValue: String? {
+    public var apiValue: String? {
         switch self {
         case .automatic: nil
         case .price: "price"
@@ -186,20 +186,20 @@ nonisolated enum OpenRouterProviderSort: String, CaseIterable, Codable, Sendable
     }
 }
 
-nonisolated struct AITranslationOptions: Codable, Equatable, Sendable {
-    var modelID: String
-    var style: AITranslationStylePreset
-    var temperature: Double
-    var providerSort: OpenRouterProviderSort
+public struct AITranslationOptions: Codable, Equatable, Sendable {
+    public var modelID: String
+    public var style: AITranslationStylePreset
+    public var temperature: Double
+    public var providerSort: OpenRouterProviderSort
 
-    static let `default` = AITranslationOptions(
+    public static let `default` = AITranslationOptions(
         modelID: AITranslationModelPreset.deepseekChat.rawValue,
         style: .naturalSpoken,
         temperature: 0.2,
         providerSort: .automatic
     )
 
-    init(
+    public init(
         modelID: String,
         style: AITranslationStylePreset = .naturalSpoken,
         temperature: Double = 0.2,
@@ -213,14 +213,14 @@ nonisolated struct AITranslationOptions: Codable, Equatable, Sendable {
     }
 }
 
-nonisolated enum AIModelAvailability: Equatable, Sendable {
+public enum AIModelAvailability: Equatable, Sendable {
     case available(OpenRouterModelInfo)
     case notFoundInCatalog
     case unknown
 }
 
-nonisolated enum AIModelCatalog {
-    static func resolveStatus(slug: String, in catalog: [OpenRouterModelInfo]) -> AIModelAvailability {
+public enum AIModelCatalog {
+    public static func resolveStatus(slug: String, in catalog: [OpenRouterModelInfo]) -> AIModelAvailability {
         guard !catalog.isEmpty else { return .unknown }
         let normalized = slug.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return .notFoundInCatalog }
@@ -230,7 +230,7 @@ nonisolated enum AIModelCatalog {
         return .notFoundInCatalog
     }
 
-    static func estimatedMultimodalCostText(
+    public static func estimatedMultimodalCostText(
         slug: String,
         durationSeconds: TimeInterval,
         in catalog: [OpenRouterModelInfo]
@@ -242,7 +242,7 @@ nonisolated enum AIModelCatalog {
         return formattedCostText(usd: usd)
     }
 
-    static func estimatedCostText(
+    public static func estimatedCostText(
         slug: String,
         durationSeconds: TimeInterval,
         in catalog: [OpenRouterModelInfo]

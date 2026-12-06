@@ -1,4 +1,5 @@
 import SwiftUI
+import WisimiCore
 
 struct OpenRouterModelPickerView: View {
     @Binding var preset: AITranslationModelPreset

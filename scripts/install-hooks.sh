@@ -8,7 +8,7 @@ cat <<'HOOK' > "$HOOK_PATH"
 #!/usr/bin/env bash
 set -euo pipefail
 
-STAGED_SWIFT=$(git diff --cached --name-only --diff-filter=ACMR -- 'Wisimi/**/*.swift' 'WisimiTests/**/*.swift' 'Wisimi/*.swift' 'WisimiTests/*.swift' 2>/dev/null || true)
+STAGED_SWIFT=$(git diff --cached --name-only --diff-filter=ACMR -- 'Wisimi/**/*.swift' 'WisimiTests/**/*.swift' 'Packages/WisimiCore/Sources/**/*.swift' 'Packages/WisimiCore/Tests/**/*.swift' 'Wisimi/*.swift' 'WisimiTests/*.swift' 2>/dev/null || true)
 if [ -z "$STAGED_SWIFT" ]; then
   exit 0
 fi

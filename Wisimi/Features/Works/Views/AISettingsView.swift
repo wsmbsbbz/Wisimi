@@ -1,4 +1,5 @@
 import SwiftUI
+import WisimiCore
 
 struct AISettingsSheet: View {
     @Environment(\.dismiss) private var dismiss

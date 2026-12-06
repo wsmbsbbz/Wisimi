@@ -1,6 +1,8 @@
 included:
   - Wisimi
   - WisimiTests
+  - Packages/WisimiCore/Sources
+  - Packages/WisimiCore/Tests
 
 excluded:
   - build

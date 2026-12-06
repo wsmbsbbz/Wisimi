@@ -1,32 +1,54 @@
 import Foundation
 
-nonisolated struct OpenRouterModelInfo: Codable, Identifiable, Equatable, Sendable {
-    let id: String
-    let name: String
-    let contextLength: Int?
-    let promptPricePerToken: Double?
-    let completionPricePerToken: Double?
-    let audioPricePerToken: Double?
-    let inputModalities: [String]
-    let outputModalities: [String]
-    let supportedParameters: [String]
+public struct OpenRouterModelInfo: Codable, Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let contextLength: Int?
+    public let promptPricePerToken: Double?
+    public let completionPricePerToken: Double?
+    public let audioPricePerToken: Double?
+    public let inputModalities: [String]
+    public let outputModalities: [String]
+    public let supportedParameters: [String]
 
-    var supportsTextChat: Bool {
+    public init(
+        id: String,
+        name: String,
+        contextLength: Int?,
+        promptPricePerToken: Double?,
+        completionPricePerToken: Double?,
+        audioPricePerToken: Double?,
+        inputModalities: [String],
+        outputModalities: [String],
+        supportedParameters: [String]
+    ) {
+        self.id = id
+        self.name = name
+        self.contextLength = contextLength
+        self.promptPricePerToken = promptPricePerToken
+        self.completionPricePerToken = completionPricePerToken
+        self.audioPricePerToken = audioPricePerToken
+        self.inputModalities = inputModalities
+        self.outputModalities = outputModalities
+        self.supportedParameters = supportedParameters
+    }
+
+    public var supportsTextChat: Bool {
         let supportsTextIn = inputModalities.isEmpty || inputModalities.contains("text")
         let supportsTextOut = outputModalities.isEmpty || outputModalities.contains("text")
         return supportsTextIn && supportsTextOut
     }
 
-    var supportsAudioInput: Bool {
+    public var supportsAudioInput: Bool {
         inputModalities.contains("audio")
     }
 
-    var isFree: Bool {
+    public var isFree: Bool {
         (promptPricePerToken ?? 0) == 0 && (completionPricePerToken ?? 0) == 0 && (audioPricePerToken ?? 0) == 0
     }
 
     /// Estimates hourly multimodal audio subtitle cost in USD (~115.2K audio tokens + ~25K bilingual output tokens/hour).
-    func estimatedMultimodalCostUSD(forDurationSeconds duration: TimeInterval) -> Double? {
+    public func estimatedMultimodalCostUSD(forDurationSeconds duration: TimeInterval) -> Double? {
         guard let prompt = promptPricePerToken, let completion = completionPricePerToken else {
             return nil
         }
@@ -38,7 +60,7 @@ nonisolated struct OpenRouterModelInfo: Codable, Identifiable, Equatable, Sendab
         return audioTokens * audioRate + outputTokens * completion
     }
 
-    var hourlyMultimodalSubtitlePriceHint: String? {
+    public var hourlyMultimodalSubtitlePriceHint: String? {
         guard let cost = estimatedMultimodalCostUSD(forDurationSeconds: 3600) else { return nil }
         if cost == 0 { return "免费" }
         if cost < 0.001 { return "约 <$0.001/小时" }
@@ -47,7 +69,7 @@ nonisolated struct OpenRouterModelInfo: Codable, Identifiable, Equatable, Sendab
     }
 
     /// Estimates translation cost in USD using a 60-minute ASMR baseline (~17K prompt + ~8.5K completion tokens).
-    func estimatedTranslationCostUSD(forDurationSeconds duration: TimeInterval) -> Double? {
+    public func estimatedTranslationCostUSD(forDurationSeconds duration: TimeInterval) -> Double? {
         guard let prompt = promptPricePerToken, let completion = completionPricePerToken else {
             return nil
         }
@@ -57,7 +79,7 @@ nonisolated struct OpenRouterModelInfo: Codable, Identifiable, Equatable, Sendab
         return promptTokens * prompt + completionTokens * completion
     }
 
-    var hourlyTranslationPriceHint: String? {
+    public var hourlyTranslationPriceHint: String? {
         guard let cost = estimatedTranslationCostUSD(forDurationSeconds: 3600) else { return nil }
         if cost == 0 { return "免费" }
         if cost < 0.001 { return "约 <$0.001/小时" }
@@ -65,7 +87,7 @@ nonisolated struct OpenRouterModelInfo: Codable, Identifiable, Equatable, Sendab
         return String(format: "约 $%.2f/小时", cost)
     }
 
-    var contextLengthText: String? {
+    public var contextLengthText: String? {
         guard let contextLength, contextLength > 0 else { return nil }
         if contextLength >= 1_000_000 {
             return "\(contextLength / 1_000_000)M ctx"
@@ -77,17 +99,17 @@ nonisolated struct OpenRouterModelInfo: Codable, Identifiable, Equatable, Sendab
     }
 }
 
-actor OpenRouterCatalogService {
-    static let shared = OpenRouterCatalogService()
+public actor OpenRouterCatalogService {
+    public static let shared = OpenRouterCatalogService()
 
-    private static let modelsEndpoint = URL(string: "https://openrouter.ai/api/v1/models")!
+    private static let modelsEndpoint = URL(string: "https://openrouter.ai/api/v1/models")
 
     private let session: URLSession
     private let cacheURL: URL
     private let ttl: TimeInterval
     private var memoryCache: CachedCatalog?
 
-    init(
+    public init(
         session: URLSession = .shared,
         cacheURL: URL? = nil,
         ttl: TimeInterval = 24 * 3600
@@ -97,7 +119,7 @@ actor OpenRouterCatalogService {
         self.ttl = ttl
     }
 
-    func cachedModels() -> [OpenRouterModelInfo] {
+    public func cachedModels() -> [OpenRouterModelInfo] {
         if let memoryCache {
             return memoryCache.models
         }
@@ -108,7 +130,7 @@ actor OpenRouterCatalogService {
         return []
     }
 
-    func loadModels(forceRefresh: Bool = false) async -> [OpenRouterModelInfo] {
+    public func loadModels(forceRefresh: Bool = false) async -> [OpenRouterModelInfo] {
         if !forceRefresh {
             let current = memoryCache ?? loadDiskCache(from: cacheURL)
             if let current {
@@ -120,7 +142,8 @@ actor OpenRouterCatalogService {
         }
 
         do {
-            let models = try await fetchRemoteModels(from: Self.modelsEndpoint)
+            guard let endpoint = Self.modelsEndpoint else { return [] }
+            let models = try await fetchRemoteModels(from: endpoint)
             let snapshot = CachedCatalog(fetchedAt: Date(), models: models)
             memoryCache = snapshot
             saveDiskCache(snapshot, to: cacheURL)
@@ -176,12 +199,12 @@ actor OpenRouterCatalogService {
     }
 }
 
-nonisolated private struct CachedCatalog: Codable, Sendable {
+private struct CachedCatalog: Codable, Sendable {
     let fetchedAt: Date
     let models: [OpenRouterModelInfo]
 }
 
-nonisolated private struct OpenRouterModelsEnvelope: Decodable {
+private struct OpenRouterModelsEnvelope: Decodable {
     struct ModelPayload: Decodable {
         struct Pricing: Decodable {
             let prompt: String?

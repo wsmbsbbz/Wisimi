@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import WisimiCore
 
 nonisolated struct AISubtitleWorkContext: Codable, Equatable, Sendable {
     let workTitle: String

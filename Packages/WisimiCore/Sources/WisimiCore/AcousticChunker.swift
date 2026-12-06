@@ -2,45 +2,88 @@ import AVFoundation
 import CoreMedia
 import Foundation
 
-nonisolated struct SpeechInterval: Codable, Equatable, Sendable {
-    let start: TimeInterval
-    let end: TimeInterval
+public struct SpeechInterval: Codable, Equatable, Sendable {
+    public let start: TimeInterval
+    public let end: TimeInterval
+
+    public init(start: TimeInterval, end: TimeInterval) {
+        self.start = start
+        self.end = end
+    }
 }
 
-nonisolated struct PlannedAudioWindow: Equatable, Sendable {
-    let index: Int
-    let startOffset: TimeInterval
-    let duration: TimeInterval
-    let overlapLeadSeconds: TimeInterval
-    let speechIntervals: [SpeechInterval]
+public struct PlannedAudioWindow: Equatable, Sendable {
+    public let index: Int
+    public let startOffset: TimeInterval
+    public let duration: TimeInterval
+    public let overlapLeadSeconds: TimeInterval
+    public let speechIntervals: [SpeechInterval]
 
-    var endOffset: TimeInterval { startOffset + duration }
+    public var endOffset: TimeInterval { startOffset + duration }
+
+    public init(
+        index: Int,
+        startOffset: TimeInterval,
+        duration: TimeInterval,
+        overlapLeadSeconds: TimeInterval,
+        speechIntervals: [SpeechInterval]
+    ) {
+        self.index = index
+        self.startOffset = startOffset
+        self.duration = duration
+        self.overlapLeadSeconds = overlapLeadSeconds
+        self.speechIntervals = speechIntervals
+    }
 }
 
-nonisolated struct EncodedAudioChunk: Sendable {
-    let index: Int
-    let totalCount: Int
-    let startOffset: TimeInterval
-    let duration: TimeInterval
-    let overlapLeadSeconds: TimeInterval
-    let m4aData: Data
-    let speechIntervals: [SpeechInterval]
+public struct EncodedAudioChunk: Sendable {
+    public let index: Int
+    public let totalCount: Int
+    public let startOffset: TimeInterval
+    public let duration: TimeInterval
+    public let overlapLeadSeconds: TimeInterval
+    public let m4aData: Data
+    public let speechIntervals: [SpeechInterval]
+
+    public init(
+        index: Int,
+        totalCount: Int,
+        startOffset: TimeInterval,
+        duration: TimeInterval,
+        overlapLeadSeconds: TimeInterval,
+        m4aData: Data,
+        speechIntervals: [SpeechInterval]
+    ) {
+        self.index = index
+        self.totalCount = totalCount
+        self.startOffset = startOffset
+        self.duration = duration
+        self.overlapLeadSeconds = overlapLeadSeconds
+        self.m4aData = m4aData
+        self.speechIntervals = speechIntervals
+    }
 }
 
-nonisolated struct ScannedAudioPlan: Sendable {
-    let windows: [PlannedAudioWindow]
-    let totalDuration: TimeInterval
-    let vadSegments: [SpeechInterval]
+public struct ScannedAudioPlan: Sendable {
+    public let windows: [PlannedAudioWindow]
+    public let totalDuration: TimeInterval
+    public let vadSegments: [SpeechInterval]
+
+    public init(windows: [PlannedAudioWindow], totalDuration: TimeInterval, vadSegments: [SpeechInterval]) {
+        self.windows = windows
+        self.totalDuration = totalDuration
+        self.vadSegments = vadSegments
+    }
 }
 
-nonisolated enum AcousticChunker {
-    static let targetChunkSeconds: TimeInterval = 28.0
-    static let minChunkSeconds: TimeInterval = 15.0
-    static let maxChunkSeconds: TimeInterval = 38.0
-    static let overlapSeconds: TimeInterval = 2.5
-    static let minSilenceValleySeconds: TimeInterval = 0.20
+public enum AcousticChunker {
+    public static let targetChunkSeconds: TimeInterval = 28.0
+    public static let minChunkSeconds: TimeInterval = 15.0
+    public static let maxChunkSeconds: TimeInterval = 38.0
+    public static let overlapSeconds: TimeInterval = 2.5
+    public static let minSilenceValleySeconds: TimeInterval = 0.20
 
-    static func planWindows(
+    public static func planWindows(
         vadSegments: [SpeechInterval],
         totalDuration: TimeInterval,
         targetSeconds: TimeInterval = targetChunkSeconds,
@@ -63,7 +106,6 @@ nonisolated enum AcousticChunker {
             ]
         }
 
-        // Build silence gaps between consecutive VAD speech segments.
         var gaps: [(start: TimeInterval, end: TimeInterval)] = []
         var prevEnd: TimeInterval = 0
         for seg in vadSegments {
@@ -132,13 +174,13 @@ nonisolated enum AcousticChunker {
         }
     }
 
-    static func scanAudioWindows(from url: URL) async throws -> ScannedAudioPlan {
+    public static func scanAudioWindows(from url: URL) async throws -> ScannedAudioPlan {
         let (vadSegments, totalDuration) = try await SileroVADEngine.detectSpeechIntervals(from: url)
         let windows = planWindows(vadSegments: vadSegments, totalDuration: totalDuration)
         return ScannedAudioPlan(windows: windows, totalDuration: totalDuration, vadSegments: vadSegments)
     }
 
-    static func encodeM4AChunk(
+    public static func encodeM4AChunk(
         from url: URL,
         window: PlannedAudioWindow,
         totalCount: Int
@@ -268,7 +310,7 @@ nonisolated enum AcousticChunker {
     }
 }
 
-nonisolated private final class ChunkTranscodeBox: @unchecked Sendable {
+private final class ChunkTranscodeBox: @unchecked Sendable {
     let reader: AVAssetReader
     let output: AVAssetReaderTrackOutput
     let writer: AVAssetWriter

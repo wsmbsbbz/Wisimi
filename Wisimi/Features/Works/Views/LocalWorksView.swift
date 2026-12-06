@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import WisimiCore
 
 struct LocalWorksView: View {
     let library: LocalWorkLibrary

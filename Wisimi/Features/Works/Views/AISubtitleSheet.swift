@@ -1,4 +1,5 @@
 import SwiftUI
+import WisimiCore
 
 struct AISubtitleCandidate: Identifiable {
     let track: TrackNode

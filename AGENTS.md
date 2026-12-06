@@ -14,7 +14,7 @@
 
 - 所有改动优先通过 Pull Request 合入 `main`，经 CI 门禁绿灯后再合并与打 `v*` tag 发布。
 - 合入标准与风险分级见 [REVIEW.md](REVIEW.md)；PR 前应基于独立上下文对照 `REVIEW.md` 完成最多 3 轮收敛预审。
-- 提交前确保 `swiftlint lint --quiet` 与 `swiftformat Wisimi WisimiTests --lint` 通过（可运行 `scripts/install-hooks.sh` 安装本地 `pre-commit` hook）。
+- 提交前确保 `swiftlint lint --quiet`、`swiftformat Wisimi WisimiTests Packages/WisimiCore/Sources Packages/WisimiCore/Tests --lint` 与 `swift test --package-path Packages/WisimiCore` 通过（可运行 `scripts/install-hooks.sh` 安装本地 `pre-commit` hook）。
 - 覆盖率校验统一维护在 `scripts/check-coverage.py`（禁止在 workflow 中复制内联脚本）。
 
 ## OpenSpec

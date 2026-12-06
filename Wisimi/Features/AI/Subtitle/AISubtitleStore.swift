@@ -2,6 +2,7 @@
 // Phase 3 refactor target
 import Foundation
 import Observation
+import WisimiCore
 
 struct AISubtitleSummary: Equatable {
     let totalCount: Int

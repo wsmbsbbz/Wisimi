@@ -1,4 +1,5 @@
 import Foundation
+import WisimiCore
 
 actor AISubtitleStorage {
     static let shared = AISubtitleStorage()
