@@ -1,5 +1,6 @@
 #if DEBUG
 import Foundation
+import WisimiCore
 
 extension DownloadStore {
     /// Only used by explicitly requested Debug preview screens in an isolated simulator.

@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Testing
+import WisimiCore
 @testable import Wisimi
 
 @Suite("Local Work Library and Downloads", .serialized)

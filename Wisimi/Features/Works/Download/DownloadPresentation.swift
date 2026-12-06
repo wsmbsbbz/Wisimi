@@ -1,4 +1,5 @@
 import Foundation
+import WisimiCore
 
 struct DownloadSummary {
     let entries: [DownloadEntry]
@@ -29,10 +30,7 @@ struct DownloadSummary {
         return "pause.circle"
     }
     var progress: Double? {
-        guard !entries.isEmpty, entries.allSatisfy({ $0.expected > 0 }) else { return nil }
-        let total = entries.reduce(0.0) { $0 + Double($1.expected) }
-        let received = entries.reduce(0.0) { $0 + Double(min(max($1.received, 0), $1.expected)) }
-        return received / total
+        DownloadQueueCore.aggregateProgress(for: entries.map { ($0.received, $0.expected) })
     }
 }
 
