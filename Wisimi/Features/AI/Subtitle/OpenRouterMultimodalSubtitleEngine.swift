@@ -22,8 +22,9 @@ nonisolated protocol MultimodalSubtitleProviding: Sendable {
 }
 
 nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitleProviding, @unchecked Sendable {
-    typealias ChunkScanner = @Sendable (URL) async throws -> (windows: [PlannedAudioWindow], totalDuration: TimeInterval)
+    typealias ChunkScanner = @Sendable (URL) async throws -> ScannedAudioPlan
     typealias ChunkEncoder = @Sendable (URL, PlannedAudioWindow, Int) async throws -> EncodedAudioChunk
+    typealias WordTokenExtractor = @Sendable (URL, AISubtitleLanguage) async throws -> [WordLevelSpeechToken]
 
     static let systemPrompt = """
     You are an expert ASMR and audio drama subtitle transcriber and translator.
@@ -53,12 +54,14 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
     private let tokenProvider: @Sendable () async throws -> String?
     private let scanWindows: ChunkScanner
     private let encodeChunk: ChunkEncoder
+    private let extractWordTokens: WordTokenExtractor
 
     init(
         session: URLSession = AISubtitleNetworkSession.openRouterSession,
         tokenProvider: (@Sendable () async throws -> String?)? = nil,
         scanWindows: ChunkScanner? = nil,
-        encodeChunk: ChunkEncoder? = nil
+        encodeChunk: ChunkEncoder? = nil,
+        extractWordTokens: WordTokenExtractor? = nil
     ) {
         self.session = session
         self.tokenProvider = tokenProvider ?? { try await MainActor.run { try OpenRouterAccountStore.shared.token() } }
@@ -67,6 +70,9 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         }
         self.encodeChunk = encodeChunk ?? { url, window, totalCount in
             try await AcousticChunker.encodeM4AChunk(from: url, window: window, totalCount: totalCount)
+        }
+        self.extractWordTokens = extractWordTokens ?? { url, language in
+            try await AppleSpeechTranscriber().extractWordTokens(audioURL: url, language: language)
         }
     }
 
@@ -93,10 +99,16 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
             : options
 
         onProgress(0.04)
-        let (windows, _) = try await scanWindows(audioURL)
+        let scanPlan = try await scanWindows(audioURL)
+        let windows = scanPlan.windows
         guard !windows.isEmpty else {
             throw AISubtitleError.audioExtractionFailed
         }
+
+        let wordTokenExtractor = self.extractWordTokens
+        async let wordTokensTask: [WordLevelSpeechToken] = {
+            (try? await wordTokenExtractor(audioURL, language)) ?? []
+        }()
 
         let startIndex: Int
         var accumulated: [SubtitleLine]
@@ -137,23 +149,22 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
             )
 
             let normalized = Self.normalizeChunkCues(rawLines, chunk: chunk)
-            let snapped = SubtitleCueSegmenter.snapTimestamps(
+            let vadAligned = HybridSubtitleAligner.dpVADAlignChunk(
                 normalized,
-                to: chunk.speechIntervals,
+                vadIntervals: chunk.speechIntervals,
                 chunkOffset: chunk.startOffset
             )
-            let split = SubtitleCueSegmenter.splitLongCues(snapped)
 
             if chunk.overlapLeadSeconds > 0, !accumulated.isEmpty {
                 let boundaryTime = chunk.startOffset + chunk.overlapLeadSeconds * 0.5
                 accumulated = SubtitleCueSegmenter.deduplicateOverlap(
                     previous: accumulated,
-                    incoming: split,
+                    incoming: vadAligned,
                     boundaryTime: boundaryTime,
                     overlapSeconds: chunk.overlapLeadSeconds
                 )
             } else {
-                accumulated.append(contentsOf: split)
+                accumulated.append(contentsOf: vadAligned)
             }
 
             let updatedCheckpoint = AISubtitleChunkCheckpoint(
@@ -164,12 +175,28 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
             )
             await onCheckpoint(updatedCheckpoint)
 
-            let fraction = 0.08 + 0.88 * (Double(index + 1) / Double(windows.count))
-            onProgress(min(0.96, fraction))
+            let fraction = 0.08 + 0.86 * (Double(index + 1) / Double(windows.count))
+            onProgress(min(0.94, fraction))
         }
 
+        let wordTokens = await wordTokensTask
+        try Task.checkCancellation()
+
+        let hybridAligned = HybridSubtitleAligner.align(
+            cues: accumulated,
+            vadFallbackCues: accumulated,
+            wordTokens: wordTokens,
+            vadSegments: scanPlan.vadSegments,
+            language: language
+        )
+        let segmented = SubtitleCueSegmenter.splitLongCues(
+            hybridAligned,
+            wordTokens: wordTokens,
+            vadSegments: scanPlan.vadSegments
+        )
+
         onProgress(1.0)
-        let cleaned = accumulated.filter { SubtitlePostProcessor.isMeaningfulText($0.originalText) }
+        let cleaned = segmented.filter { SubtitlePostProcessor.isMeaningfulText($0.originalText) }
         guard !cleaned.isEmpty else {
             throw AISubtitleError.noSpeechDetected
         }
@@ -356,6 +383,16 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
             taskLine
         ]
 
+        if !chunk.speechIntervals.isEmpty {
+            let formatted = chunk.speechIntervals.prefix(40).map {
+                String(format: "[%.2f-%.2f]", $0.start, $0.end)
+            }.joined(separator: ", ")
+            lines.append("")
+            lines.append(
+                "Detected voice-activity regions in this clip (seconds relative to clip start): \(formatted). Use these regions as acoustic time anchors so cue `start` and `end` align closely to when speech occurs."
+            )
+        }
+
         if !previousCues.isEmpty {
             lines.append("")
             lines.append("Previous lines immediately before this clip (for name/pronoun/tone continuity ONLY — DO NOT repeat them unless spoken again inside this clip):")
@@ -432,27 +469,37 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
     static func normalizeChunkCues(_ rawCues: [RawMultimodalCue], chunk: EncodedAudioChunk) -> [SubtitleLine] {
         var result: [SubtitleLine] = []
         result.reserveCapacity(rawCues.count)
-        var cursor: TimeInterval = 0
+        var prevStart: TimeInterval = 0
         let minCue = SubtitleCueSegmenter.minCueDuration
 
-        for cue in rawCues {
+        for (index, cue) in rawCues.enumerated() {
             let orig = SubtitlePostProcessor.normalizeWhitespace(cue.orig)
             guard !orig.isEmpty else { continue }
-            guard cursor < chunk.duration - 0.05 else { break }
 
-            let maxStart = max(cursor, chunk.duration - minCue)
-            let monotonicStart = min(max(cue.start, cursor), maxStart)
-            let localEnd = min(
-                max(monotonicStart + minCue, cue.end),
-                max(monotonicStart + minCue, chunk.duration)
-            )
-            cursor = localEnd
+            let maxStart = max(0, chunk.duration - minCue)
+            var localStart = min(max(0, cue.start), maxStart)
+            if index > 0, localStart < prevStart + 0.05 {
+                localStart = min(prevStart + 0.05, maxStart)
+            }
+            let localEnd = min(max(localStart + minCue, cue.end), chunk.duration)
+            let globalStart = chunk.startOffset + localStart
 
+            if let last = result.last, last.end > globalStart {
+                result[result.count - 1] = SubtitleLine(
+                    id: last.id,
+                    start: last.start,
+                    end: max(last.start + minCue, globalStart),
+                    originalText: last.originalText,
+                    translatedText: last.translatedText
+                )
+            }
+
+            prevStart = localStart
             let zh = cue.zh.map(SubtitlePostProcessor.normalizeWhitespace)
             result.append(
                 SubtitleLine(
-                    start: chunk.startOffset + monotonicStart,
-                    end: chunk.startOffset + localEnd,
+                    start: globalStart,
+                    end: chunk.startOffset + max(localStart + minCue, localEnd),
                     originalText: orig,
                     translatedText: (zh?.isEmpty == false) ? zh : nil
                 )

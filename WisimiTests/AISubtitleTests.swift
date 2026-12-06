@@ -635,33 +635,38 @@ struct AISubtitleTests {
         let root = try Self.makeTempDir("chunker")
         defer { try? FileManager.default.removeItem(at: root) }
 
-        // 1. Silence valley inside [85s, 135s] produces clean non-overlapping cut
-        var rmsWithValley = Array(repeating: -22.0, count: 4_000) // 200s @ 50ms/frame
-        for i in 2_100..<2_120 { // 105.0s .. 106.0s silence valley
-            rmsWithValley[i] = -70.0
-        }
-        let valleyWindows = AcousticChunker.planWindows(rmsDB: rmsWithValley, totalDuration: 200.0)
+        // 1. VAD silence gap inside [15s, 38s] produces clean non-overlapping cut near 28s
+        let vadWithGap = [
+            SpeechInterval(start: 0.5, end: 26.8),
+            SpeechInterval(start: 27.6, end: 52.0)
+        ]
+        let valleyWindows = AcousticChunker.planWindows(vadSegments: vadWithGap, totalDuration: 55.0)
         #expect(valleyWindows.count == 2)
         #expect(valleyWindows[0].startOffset == 0)
-        #expect(abs(valleyWindows[0].endOffset - 105.5) < 0.25)
+        #expect(abs(valleyWindows[0].endOffset - 27.2) < 0.05)
         #expect(valleyWindows[1].overlapLeadSeconds == 0)
         #expect(abs(valleyWindows[1].startOffset - valleyWindows[0].endOffset) < 0.01)
 
-        // 2. Continuous speech without silence valley triggers 5s overlap bridge
-        let rmsContinuous = Array(repeating: -20.0, count: 4_000)
-        let overlapWindows = AcousticChunker.planWindows(rmsDB: rmsContinuous, totalDuration: 200.0)
-        #expect(overlapWindows.count == 2)
-        #expect(abs(overlapWindows[1].overlapLeadSeconds - 5.0) < 0.01)
+        // 2. Continuous speech without >=0.20s silence gap triggers 2.5s overlap bridge
+        let vadContinuous = [SpeechInterval(start: 0.0, end: 60.0)]
+        let overlapWindows = AcousticChunker.planWindows(vadSegments: vadContinuous, totalDuration: 60.0)
+        #expect(overlapWindows.count >= 2)
+        #expect(abs(overlapWindows[1].overlapLeadSeconds - 2.5) < 0.01)
         #expect(overlapWindows[1].startOffset < overlapWindows[0].endOffset)
 
-        // 3. M4A 48kbps mono chunk encoding works on real audio fixtures
+        // 3. SileroVADEngine + CoreML model + M4A chunk encoding work on real audio fixtures
         let wavURL = root.appendingPathComponent("tone.wav")
         let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000)!
-        buffer.frameLength = 16_000
+        let totalSamples = 32_000 // 2.0s: 0.5s silence + 1.0s tone + 0.5s silence
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(totalSamples))!
+        buffer.frameLength = AVAudioFrameCount(totalSamples)
         if let channel = buffer.int16ChannelData?[0] {
-            for i in 0..<16_000 {
-                channel[i] = Int16(sin(Double(i) * 0.08) * 12_000)
+            for i in 0..<totalSamples {
+                if i >= 8_000 && i < 24_000 {
+                    channel[i] = Int16(sin(Double(i) * 0.08) * 12_000)
+                } else {
+                    channel[i] = 0
+                }
             }
         }
         try AVAudioFile(
@@ -670,28 +675,96 @@ struct AISubtitleTests {
             commonFormat: .pcmFormatInt16,
             interleaved: true
         ).write(from: buffer)
-        let (windows, scannedDuration) = try await AcousticChunker.scanAudioWindows(from: wavURL)
-        #expect(scannedDuration > 0.8 && windows.count == 1)
-        let encoded = try await AcousticChunker.encodeM4AChunk(from: wavURL, window: windows[0], totalCount: windows.count)
+
+        let (vadSegs, vadDur) = try await SileroVADEngine.detectSpeechIntervals(from: wavURL)
+        #expect(vadDur > 1.8)
+        #expect(vadSegs.allSatisfy { $0.start >= 0 && $0.end <= vadDur + 0.05 })
+
+        let probs: [Float] = [0.1, 0.1, 0.8, 0.8, 0.8, 0.8, 0.8, 0.8, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1]
+        let segmented = SileroVADEngine.segmentProbabilities(probs, frameDuration: 0.05, totalDuration: 0.90)
+        #expect(segmented.count == 1)
+        #expect(segmented[0].start < 0.15 && segmented[0].end > 0.35)
+
+        let scanPlan = try await AcousticChunker.scanAudioWindows(from: wavURL)
+        #expect(scanPlan.totalDuration > 1.8 && scanPlan.windows.count == 1)
+        let encoded = try await AcousticChunker.encodeM4AChunk(
+            from: wavURL,
+            window: scanPlan.windows[0],
+            totalCount: scanPlan.windows.count
+        )
         #expect(!encoded.m4aData.isEmpty)
-        #expect(!encoded.speechIntervals.isEmpty)
+        #expect(abs(encoded.startOffset - scanPlan.windows[0].startOffset) < 0.05)
     }
 
-    @Test func subtitleCueSegmenterSnappingOverlapDedupAndSplitting() {
-        // 1. RMS onset snapping
+    @Test func hybridSubtitleAlignerPhoneticTokenizerAndSplitting() {
+        // 1. Full-segment JapanesePhoneticTokenizer avoids isolated-kanji misreading
+        let tokens = JapanesePhoneticTokenizer.tokenizeWithRanges("普通に嫉妬してた")
+        let joinedRomaji = tokens.map(\.romaji).joined(separator: " ")
+        #expect(joinedRomaji.contains("futsuu"))
+        #expect(joinedRomaji.contains("shitto"))
+        #expect(!joinedRomaji.contains("hiroshi"))
+
+        // 2. dpVADAlignChunk maps block boundaries cleanly without collapsing cue durations
         let intervals = [SpeechInterval(start: 4.70, end: 6.10), SpeechInterval(start: 10.20, end: 12.50)]
-        let snapped = SubtitleCueSegmenter.snapTimestamps(
+        let vadAligned = HybridSubtitleAligner.dpVADAlignChunk(
             [
-                SubtitleLine(start: 104.2, end: 106.5, originalText: "ねぇ", translatedText: "呐"),
-                SubtitleLine(start: 110.0, end: 112.5, originalText: "聞いて", translatedText: "听我说")
+                SubtitleLine(start: 104.2, end: 106.0, originalText: "ねぇ", translatedText: "呐"),
+                SubtitleLine(start: 110.0, end: 112.2, originalText: "聞いて", translatedText: "听我说")
             ],
-            to: intervals,
+            vadIntervals: intervals,
             chunkOffset: 100.0
         )
-        #expect(abs(snapped[0].start - 104.70) < 0.01)
-        #expect(abs(snapped[1].start - 110.20) < 0.01)
+        #expect(abs(vadAligned[0].start - 104.70) < 0.01)
+        #expect(abs(vadAligned[0].end - 106.10) < 0.01)
+        #expect(abs(vadAligned[1].start - 110.20) < 0.01)
+        #expect(abs(vadAligned[1].end - 112.50) < 0.01)
 
-        // 2. Overlap deduplication prefers interior cue over truncated edge cue
+        // 3. HybridSubtitleAligner: phonetic alignment + dense-cluster outlier rejection + whisper VAD fallback
+        let wordTokens = [
+            WordLevelSpeechToken(start: 1.00, end: 1.35, text: "ほら", romaji: "hora", hiragana: "ほら", confidence: 0.9),
+            // Stray prefix token 12s earlier should be ignored by dense cluster filtering; real match at 14.2-15.4
+            WordLevelSpeechToken(start: 2.00, end: 2.20, text: "し", romaji: "shi", hiragana: "し", confidence: 0.8),
+            WordLevelSpeechToken(start: 14.20, end: 14.65, text: "しっかり", romaji: "shikkari", hiragana: "しっかり", confidence: 0.9),
+            WordLevelSpeechToken(start: 14.70, end: 15.40, text: "聞いて", romaji: "kiite", hiragana: "きいて", confidence: 0.9)
+        ]
+        let fullVAD = [
+            SpeechInterval(start: 1.00, end: 1.40),
+            SpeechInterval(start: 6.80, end: 8.20), // Soft whisper missed by Apple ASR
+            SpeechInterval(start: 14.15, end: 15.50)
+        ]
+        let cloudCues = [
+            SubtitleLine(start: 1.50, end: 2.10, originalText: "ほら", translatedText: "来"),
+            SubtitleLine(start: 7.40, end: 8.60, originalText: "（小声）すき", translatedText: "喜欢"),
+            SubtitleLine(start: 13.40, end: 15.00, originalText: "しっかり聞いて", translatedText: "好好听着")
+        ]
+        let vadFallback = [
+            SubtitleLine(start: 1.00, end: 1.40, originalText: "ほら", translatedText: "来"),
+            SubtitleLine(start: 6.80, end: 8.20, originalText: "（小声）すき", translatedText: "喜欢"),
+            SubtitleLine(start: 14.15, end: 15.50, originalText: "しっかり聞いて", translatedText: "好好听着")
+        ]
+        let hybrid = HybridSubtitleAligner.align(
+            cues: cloudCues,
+            vadFallbackCues: vadFallback,
+            wordTokens: wordTokens,
+            vadSegments: fullVAD,
+            language: .japanese
+        )
+        #expect(hybrid.count == 3)
+        #expect(abs(hybrid[0].start - 1.00) < 0.05)
+        #expect(abs(hybrid[1].start - 6.80) < 0.05 && abs(hybrid[1].end - 8.20) < 0.05) // Whisper fell back to VAD
+        #expect(abs(hybrid[2].start - 14.15) < 0.15 && abs(hybrid[2].end - 15.50) < 0.15) // Rejected 2.0s outlier
+
+        // Empty word tokens gracefully degrade to VAD fallback
+        let degraded = HybridSubtitleAligner.align(
+            cues: cloudCues,
+            vadFallbackCues: vadFallback,
+            wordTokens: [],
+            vadSegments: fullVAD,
+            language: .japanese
+        )
+        #expect(abs(degraded[1].start - 6.80) < 0.01)
+
+        // 4. Overlap deduplication prefers interior cue over truncated edge cue
         let boundary = 110.0
         let prev = [
             SubtitleLine(start: 103.0, end: 106.5, originalText: "最初のセリフ", translatedText: "第一句"),
@@ -711,7 +784,7 @@ struct AISubtitleTests {
         #expect(merged.contains { $0.originalText == "それはちがうよ" })
         #expect(!merged.contains { $0.originalText == "それはち" })
 
-        // 2b. Non-overlapping monotonic timestamp normalization
+        // 5. Non-overlapping monotonic normalization (does not cascade oversized end)
         let dummyChunk = EncodedAudioChunk(
             index: 0,
             totalCount: 1,
@@ -727,18 +800,29 @@ struct AISubtitleTests {
         ]
         let normalizedCues = OpenRouterMultimodalSubtitleEngine.normalizeChunkCues(overlappingCues, chunk: dummyChunk)
         #expect(normalizedCues.count == 2)
-        #expect(normalizedCues[1].start >= normalizedCues[0].end)
+        #expect(abs(normalizedCues[1].start - 103.0) < 0.01)
+        #expect(normalizedCues[0].end <= normalizedCues[1].start + 0.001)
 
-        // 3. Long cue splitting preserves <=28 CJK char guardrail
+        // 6. Long cue splitting uses acoustic pause boundaries when available
         let longLine = SubtitleLine(
             start: 0.0,
             end: 9.0,
             originalText: "あんた最近毎日乳首オナニーばっかして、お射精あんましてなかったから。",
             translatedText: "你最近天天光顾着玩弄乳头自慰，都没怎么好好射精吧。"
         )
-        let split = SubtitleCueSegmenter.splitLongCues([longLine], maxCJKCharacters: 28, maxDuration: 6.5)
+        let splitVAD = [
+            SpeechInterval(start: 0.0, end: 5.4),
+            SpeechInterval(start: 6.1, end: 9.0)
+        ]
+        let split = SubtitleCueSegmenter.splitLongCues(
+            [longLine],
+            maxCJKCharacters: 28,
+            maxDuration: 6.5,
+            vadSegments: splitVAD
+        )
         #expect(split.count == 2)
         #expect(split[0].isBilingual && split[1].isBilingual)
+        #expect(abs(split[0].end - 6.1) < 0.05)
         #expect(abs(split[0].end - split[1].start) < 0.01)
         #expect(split[0].start == 0.0 && split[1].end == 9.0)
     }
@@ -752,8 +836,12 @@ struct AISubtitleTests {
         try Data([0x52, 0x49, 0x46, 0x46]).write(to: dummyAudio)
 
         let windows = [
-            PlannedAudioWindow(index: 0, startOffset: 0, duration: 100, overlapLeadSeconds: 0, speechIntervals: [SpeechInterval(start: 4.5, end: 6.5)]),
-            PlannedAudioWindow(index: 1, startOffset: 95, duration: 100, overlapLeadSeconds: 5.0, speechIntervals: [])
+            PlannedAudioWindow(index: 0, startOffset: 0, duration: 28, overlapLeadSeconds: 0, speechIntervals: [SpeechInterval(start: 4.5, end: 6.5)]),
+            PlannedAudioWindow(index: 1, startOffset: 25.5, duration: 28, overlapLeadSeconds: 2.5, speechIntervals: [SpeechInterval(start: 5.5, end: 9.0)])
+        ]
+        let fullVAD = [
+            SpeechInterval(start: 4.5, end: 6.5),
+            SpeechInterval(start: 31.0, end: 34.5)
         ]
 
         let config = URLSessionConfiguration.ephemeral
@@ -769,7 +857,7 @@ struct AISubtitleTests {
             let bodyData = request.httpBody ?? Data()
             let json = try JSONSerialization.jsonObject(with: bodyData) as? [String: Any]
             let reasoning = json?["reasoning"] as? [String: Any]
-            #expect(reasoning?["effort"] as? String == "medium")
+            #expect(reasoning?["effort"] as? String == "minimal")
             let messages = json?["messages"] as? [[String: Any]]
             let userParts = messages?[1]["content"] as? [[String: Any]]
             let userPrompt = userParts?[0]["text"] as? String ?? ""
@@ -779,11 +867,13 @@ struct AISubtitleTests {
 
             if requestedChunks.count == 1 {
                 #expect(userPrompt.contains("Source language hint: Japanese."))
+                #expect(userPrompt.contains("Detected voice-activity regions"))
+                #expect(userPrompt.contains("[4.50-6.50]"))
                 let content = #"{"cues":[{"start":4.2,"end":6.4,"orig":"ねぇ、マゾ。","zh":"呐，小M。"}]}"#
                 return (200, try Self.chatCompletionJSON(content: content, finishReason: "stop"))
             } else {
                 #expect(userPrompt.contains("ねぇ、マゾ。"))
-                #expect(userPrompt.contains("5.0 seconds overlap"))
+                #expect(userPrompt.contains("2.5 seconds overlap"))
                 return (200, try Self.chatCompletionJSON(content: "", finishReason: "content_filter"))
             }
         }
@@ -791,7 +881,7 @@ struct AISubtitleTests {
         let engine = OpenRouterMultimodalSubtitleEngine(
             session: session,
             tokenProvider: { "sk-or-test" },
-            scanWindows: { _ in (windows, 195.0) },
+            scanWindows: { _ in ScannedAudioPlan(windows: windows, totalDuration: 53.5, vadSegments: fullVAD) },
             encodeChunk: { _, window, total in
                 EncodedAudioChunk(
                     index: window.index,
@@ -802,6 +892,9 @@ struct AISubtitleTests {
                     m4aData: Data([0x00, 0x01, 0x02]),
                     speechIntervals: window.speechIntervals
                 )
+            },
+            extractWordTokens: { _, _ in
+                throw AISubtitleError.speechUnavailableOnDevice
             }
         )
 
@@ -870,7 +963,7 @@ struct AISubtitleTests {
         #expect(finalLines.count == 2)
         #expect(finalLines[0].originalText == "ねぇ、マゾ。")
         #expect(finalLines[1].originalText == "続きだよ。")
-        #expect(abs(finalLines[1].start - 100.5) < 0.01)
+        #expect(abs(finalLines[1].start - 31.0) < 0.01)
     }
 
     @Test func multimodalCatalogPreferencesAndStoreSinglePassDispatch() async throws {

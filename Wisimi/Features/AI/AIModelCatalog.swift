@@ -13,7 +13,7 @@ nonisolated enum AIMultimodalAudioModelPreset: String, CaseIterable, Codable, Se
 
     var defaultReasoningEffort: String? {
         switch self {
-        case .gemini38Flash: "medium"
+        case .gemini38Flash: "minimal"
         case .gemini4Hydrogen: "low"
         case .custom: nil
         }

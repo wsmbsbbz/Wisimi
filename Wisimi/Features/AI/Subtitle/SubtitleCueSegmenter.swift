@@ -5,46 +5,6 @@ nonisolated enum SubtitleCueSegmenter {
     static let maxCueDuration: TimeInterval = 6.5
     static let minCueDuration: TimeInterval = 0.3
 
-    /// Snaps predicted `start` times lightly to nearby real acoustic speech onsets inside the chunk.
-    static func snapTimestamps(
-        _ lines: [SubtitleLine],
-        to speechIntervals: [SpeechInterval],
-        chunkOffset: TimeInterval,
-        maxSnapDistance: TimeInterval = 0.8
-    ) -> [SubtitleLine] {
-        guard !lines.isEmpty, !speechIntervals.isEmpty else { return lines }
-        var result: [SubtitleLine] = []
-        result.reserveCapacity(lines.count)
-
-        for (index, line) in lines.enumerated() {
-            var newStart = line.start
-            let minAllowedStart = index == 0 ? chunkOffset : result[index - 1].start + 0.15
-            var bestDistance = maxSnapDistance + 0.001
-
-            for interval in speechIntervals {
-                let candidateStart = chunkOffset + interval.start
-                let distance = abs(candidateStart - line.start)
-                if distance < bestDistance,
-                   candidateStart >= minAllowedStart,
-                   candidateStart <= line.end - minCueDuration {
-                    bestDistance = distance
-                    newStart = candidateStart
-                }
-            }
-
-            result.append(
-                SubtitleLine(
-                    id: line.id,
-                    start: newStart,
-                    end: max(newStart + minCueDuration, line.end),
-                    originalText: line.originalText,
-                    translatedText: line.translatedText
-                )
-            )
-        }
-        return result
-    }
-
     /// Merges adjacent chunks when an overlap bridge was used, keeping interior (more complete) cues on duplicate matches.
     static func deduplicateOverlap(
         previous: [SubtitleLine],
@@ -107,11 +67,14 @@ nonisolated enum SubtitleCueSegmenter {
         return keptPrevious + keptIncoming
     }
 
-    /// Splits oversized cues (>28 chars or >6.5s) cleanly inside their own time range so subtitles stay 1-2 lines on mobile.
+    /// Splits oversized cues (>28 chars or >6.5s) cleanly inside their own time range,
+    /// preferring real acoustic pause boundaries (word tokens or VAD gaps) over blind linear interpolation.
     static func splitLongCues(
         _ lines: [SubtitleLine],
         maxCJKCharacters: Int = maxCJKCharacters,
-        maxDuration: TimeInterval = maxCueDuration
+        maxDuration: TimeInterval = maxCueDuration,
+        wordTokens: [WordLevelSpeechToken] = [],
+        vadSegments: [SpeechInterval] = []
     ) -> [SubtitleLine] {
         var output: [SubtitleLine] = []
         output.reserveCapacity(lines.count)
@@ -153,25 +116,94 @@ nonisolated enum SubtitleCueSegmenter {
                 continue
             }
 
-            let totalChars = max(1, origParts.reduce(0) { $0 + max(1, $1.count) })
-            var cursor = line.start
+            let splitBounds = resolveSplitTimes(
+                for: origParts,
+                start: line.start,
+                end: line.end,
+                wordTokens: wordTokens,
+                vadSegments: vadSegments
+            )
+
             for (idx, part) in origParts.enumerated() {
-                let isLast = idx == origParts.count - 1
-                let share = dur * (Double(max(1, part.count)) / Double(totalChars))
-                let nextEnd = isLast ? line.end : min(line.end - 0.1, cursor + max(minCueDuration, share))
-                let effectiveEnd = max(cursor + minCueDuration, nextEnd)
+                let (partStart, partEnd) = splitBounds[idx]
                 output.append(
                     SubtitleLine(
-                        start: cursor,
-                        end: effectiveEnd,
+                        start: partStart,
+                        end: partEnd,
                         originalText: part,
                         translatedText: resolvedZhParts[idx]
                     )
                 )
-                cursor = effectiveEnd
             }
         }
         return output
+    }
+
+    private static func resolveSplitTimes(
+        for parts: [String],
+        start: TimeInterval,
+        end: TimeInterval,
+        wordTokens: [WordLevelSpeechToken],
+        vadSegments: [SpeechInterval]
+    ) -> [(TimeInterval, TimeInterval)] {
+        let totalDuration = max(minCueDuration, end - start)
+        let totalChars = max(1, parts.reduce(0) { $0 + max(1, $1.count) })
+
+        // Collect candidate acoustic pause midpoints / next-onset times inside [start, end].
+        var acousticAnchors: [TimeInterval] = []
+        let localTokens = wordTokens.filter { $0.end > start && $0.start < end }
+        if localTokens.count >= 2 {
+            for idx in 0..<(localTokens.count - 1) {
+                let gap = localTokens[idx + 1].start - localTokens[idx].end
+                if gap >= 0.12 {
+                    acousticAnchors.append(localTokens[idx + 1].start)
+                }
+            }
+        }
+        let localVAD = vadSegments.filter { $0.end > start && $0.start < end }
+        if localVAD.count >= 2 {
+            for idx in 0..<(localVAD.count - 1) {
+                let nextOnset = localVAD[idx + 1].start
+                if nextOnset > start + minCueDuration, nextOnset < end - minCueDuration {
+                    acousticAnchors.append(nextOnset)
+                }
+            }
+        }
+
+        var result: [(TimeInterval, TimeInterval)] = []
+        result.reserveCapacity(parts.count)
+        var cursor = start
+        var accumulatedChars = 0
+
+        for (idx, part) in parts.enumerated() {
+            let isLast = idx == parts.count - 1
+            if isLast {
+                let finalEnd = max(cursor + minCueDuration, end)
+                result.append((cursor, finalEnd))
+                break
+            }
+
+            accumulatedChars += max(1, part.count)
+            let linearCut = start + totalDuration * (Double(accumulatedChars) / Double(totalChars))
+            let remainingParts = parts.count - 1 - idx
+            let minBound = cursor + minCueDuration
+            let maxBound = end - Double(remainingParts) * minCueDuration
+
+            var chosenCut = min(max(linearCut, minBound), max(minBound, maxBound))
+            if maxBound > minBound, !acousticAnchors.isEmpty {
+                let searchRadius = max(1.2, totalDuration * 0.25)
+                if let bestAnchor = acousticAnchors
+                    .filter({ $0 >= minBound && $0 <= maxBound && abs($0 - linearCut) <= searchRadius })
+                    .min(by: { abs($0 - linearCut) < abs($1 - linearCut) }) {
+                    chosenCut = bestAnchor
+                }
+            }
+
+            let effectiveEnd = max(cursor + minCueDuration, chosenCut)
+            result.append((cursor, effectiveEnd))
+            cursor = effectiveEnd
+        }
+        return result
     }
 
     static func textSimilarity(_ lhs: String, _ rhs: String) -> Double {

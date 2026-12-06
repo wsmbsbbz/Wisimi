@@ -439,8 +439,14 @@ final class WorkAudioPlayer: ObservableObject {
         }
     }
 
+    static let subtitleEndGraceSeconds: TimeInterval = 0.35
+
     static func currentSubtitleIndex(at position: TimeInterval, in subtitles: [SubtitleLine]) -> Int? {
-        subtitles.lastIndex { position >= $0.start }
+        guard let index = subtitles.lastIndex(where: { position >= $0.start }) else { return nil }
+        let line = subtitles[index]
+        let nextStart = (index + 1 < subtitles.count) ? subtitles[index + 1].start : .infinity
+        let effectiveEnd = min(nextStart, line.end + subtitleEndGraceSeconds)
+        return position <= effectiveEnd ? index : nil
     }
 
     #if DEBUG

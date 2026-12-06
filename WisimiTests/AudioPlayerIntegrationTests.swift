@@ -24,8 +24,13 @@ struct AudioPlayerIntegrationTests {
         """
         let lrc = "[00:01.50]hello\n[00:03.00]next"
 
-        #expect(SubtitleParser.parse(vtt).first?.start == 1)
-        #expect(WorkAudioPlayer.currentSubtitleIndex(at: 3.5, in: SubtitleParser.parse(vtt)) == 0)
+        let parsedVTT = SubtitleParser.parse(vtt)
+        #expect(parsedVTT.first?.start == 1)
+        #expect(WorkAudioPlayer.currentSubtitleIndex(at: 2.0, in: parsedVTT) == 0)
+        #expect(WorkAudioPlayer.currentSubtitleIndex(at: 2.8, in: parsedVTT) == 0)
+        #expect(WorkAudioPlayer.currentSubtitleIndex(at: 3.5, in: parsedVTT) == nil)
+        #expect(WorkAudioPlayer.currentSubtitleIndex(at: 4.1, in: parsedVTT) == 1)
+        #expect(WorkAudioPlayer.currentSubtitleIndex(at: 5.5, in: parsedVTT) == nil)
         let lines = SubtitleParser.parse(lrc)
         #expect(lines.count == 2)
         #expect(lines[0].end == 3)

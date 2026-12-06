@@ -27,17 +27,21 @@ nonisolated struct EncodedAudioChunk: Sendable {
     let speechIntervals: [SpeechInterval]
 }
 
+nonisolated struct ScannedAudioPlan: Sendable {
+    let windows: [PlannedAudioWindow]
+    let totalDuration: TimeInterval
+    let vadSegments: [SpeechInterval]
+}
+
 nonisolated enum AcousticChunker {
-    static let targetChunkSeconds: TimeInterval = 110
-    static let minChunkSeconds: TimeInterval = 85
-    static let maxChunkSeconds: TimeInterval = 135
-    static let overlapSeconds: TimeInterval = 5.0
-    static let rmsFrameSeconds: TimeInterval = 0.05
-    static let minSilenceValleySeconds: TimeInterval = 0.35
+    static let targetChunkSeconds: TimeInterval = 28.0
+    static let minChunkSeconds: TimeInterval = 15.0
+    static let maxChunkSeconds: TimeInterval = 38.0
+    static let overlapSeconds: TimeInterval = 2.5
+    static let minSilenceValleySeconds: TimeInterval = 0.20
 
     static func planWindows(
-        rmsDB: [Double],
-        frameSeconds: Double = rmsFrameSeconds,
+        vadSegments: [SpeechInterval],
         totalDuration: TimeInterval,
         targetSeconds: TimeInterval = targetChunkSeconds,
         minWindowSeconds: TimeInterval = minChunkSeconds,
@@ -47,21 +51,29 @@ nonisolated enum AcousticChunker {
         let clampedTotal = max(0, totalDuration)
         guard clampedTotal > 0 else { return [] }
 
-        if clampedTotal <= maxWindowSeconds || rmsDB.isEmpty {
+        if clampedTotal <= maxWindowSeconds {
             return [
                 PlannedAudioWindow(
                     index: 0,
                     startOffset: 0,
                     duration: clampedTotal,
                     overlapLeadSeconds: 0,
-                    speechIntervals: extractSpeechIntervals(
-                        rmsDB: rmsDB,
-                        frameSeconds: frameSeconds,
-                        windowStart: 0,
-                        windowEnd: clampedTotal
-                    )
+                    speechIntervals: clipSpeechIntervals(vadSegments, windowStart: 0, windowEnd: clampedTotal)
                 )
             ]
+        }
+
+        // Build silence gaps between consecutive VAD speech segments.
+        var gaps: [(start: TimeInterval, end: TimeInterval)] = []
+        var prevEnd: TimeInterval = 0
+        for seg in vadSegments {
+            if seg.start > prevEnd {
+                gaps.append((prevEnd, seg.start))
+            }
+            prevEnd = max(prevEnd, seg.end)
+        }
+        if prevEnd < clampedTotal {
+            gaps.append((prevEnd, clampedTotal))
         }
 
         var rawBoundaries: [(start: TimeInterval, end: TimeInterval, overlapLead: TimeInterval)] = []
@@ -77,28 +89,31 @@ nonisolated enum AcousticChunker {
 
             let searchLo = min(clampedTotal, cursor + minWindowSeconds)
             let searchHi = min(clampedTotal, cursor + maxWindowSeconds)
-            let fallbackLo = min(clampedTotal, cursor + min(targetSeconds - 15, minWindowSeconds + 10))
-            let fallbackHi = min(clampedTotal, cursor + max(targetSeconds + 15, minWindowSeconds + 25))
 
-            if let valleyCut = findBestSilenceValleyCut(
-                rmsDB: rmsDB,
-                frameSeconds: frameSeconds,
-                searchStart: searchLo,
-                searchEnd: searchHi
-            ) {
-                rawBoundaries.append((cursor, valleyCut, nextOverlapLead))
-                cursor = valleyCut
+            var bestCut: TimeInterval?
+            var bestScore = -Double.greatestFiniteMagnitude
+            for gap in gaps {
+                let mid = 0.5 * (gap.start + gap.end)
+                let gapLength = gap.end - gap.start
+                if mid >= searchLo, mid <= searchHi, gapLength >= minSilenceValleySeconds {
+                    let distancePenalty = abs((mid - cursor) - targetSeconds) * 0.05
+                    let score = gapLength - distancePenalty
+                    if score > bestScore {
+                        bestScore = score
+                        bestCut = mid
+                    }
+                }
+            }
+
+            if let cut = bestCut {
+                rawBoundaries.append((cursor, cut, nextOverlapLead))
+                cursor = cut
                 nextOverlapLead = 0
             } else {
-                let minCut = findMinimumEnergyCut(
-                    rmsDB: rmsDB,
-                    frameSeconds: frameSeconds,
-                    searchStart: fallbackLo,
-                    searchEnd: fallbackHi
-                ) ?? min(clampedTotal, cursor + targetSeconds)
+                let cut = min(clampedTotal, cursor + targetSeconds)
                 let halfOverlap = overlapSeconds * 0.5
-                let chunkEnd = min(clampedTotal, minCut + halfOverlap)
-                let nextCursor = max(cursor + 10, minCut - halfOverlap)
+                let chunkEnd = min(clampedTotal, cut + halfOverlap)
+                let nextCursor = max(cursor + 5.0, cut - halfOverlap)
                 let actualOverlap = max(0, chunkEnd - nextCursor)
                 rawBoundaries.append((cursor, chunkEnd, nextOverlapLead))
                 cursor = nextCursor
@@ -107,120 +122,20 @@ nonisolated enum AcousticChunker {
         }
 
         return rawBoundaries.enumerated().map { idx, item in
-            let intervals = extractSpeechIntervals(
-                rmsDB: rmsDB,
-                frameSeconds: frameSeconds,
-                windowStart: item.start,
-                windowEnd: item.end
-            )
-            return PlannedAudioWindow(
+            PlannedAudioWindow(
                 index: idx,
                 startOffset: item.start,
                 duration: max(0.1, item.end - item.start),
                 overlapLeadSeconds: item.overlapLead,
-                speechIntervals: intervals
+                speechIntervals: clipSpeechIntervals(vadSegments, windowStart: item.start, windowEnd: item.end)
             )
         }
     }
 
-    static func scanAudioWindows(from url: URL) async throws -> (windows: [PlannedAudioWindow], totalDuration: TimeInterval) {
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            throw AISubtitleError.missingAudioFile
-        }
-        let asset = AVURLAsset(url: url)
-        let loadedDuration = (try? await asset.load(.duration).seconds) ?? 0
-        guard let audioTrack = try? await asset.loadTracks(withMediaType: .audio).first else {
-            throw AISubtitleError.audioExtractionFailed
-        }
-        let reader: AVAssetReader
-        do {
-            reader = try AVAssetReader(asset: asset)
-        } catch {
-            throw AISubtitleError.audioExtractionFailed
-        }
-
-        let sampleRate = 16_000.0
-        let pcmSettings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM,
-            AVSampleRateKey: sampleRate,
-            AVNumberOfChannelsKey: 1,
-            AVLinearPCMBitDepthKey: 16,
-            AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false,
-            AVLinearPCMIsNonInterleaved: false
-        ]
-        let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: pcmSettings)
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else {
-            throw AISubtitleError.audioExtractionFailed
-        }
-        reader.add(output)
-        guard reader.startReading() else {
-            throw AISubtitleError.audioExtractionFailed
-        }
-
-        let box = PCMReaderBox(reader: reader, output: output)
-        let samplesPerFrame = Int(sampleRate * rmsFrameSeconds)
-
-        let scanResult: (rmsDB: [Double], decodedSeconds: TimeInterval) = try await Task.detached(priority: .utility) {
-            var rmsDB: [Double] = []
-            var pendingSamples = 0
-            var sumSquares: Double = 0
-            var totalSamples = 0
-
-            while !Task.isCancelled {
-                guard let sampleBuffer = box.output.copyNextSampleBuffer() else { break }
-                guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { continue }
-                var lengthAtOffset = 0
-                var totalLength = 0
-                var dataPointer: UnsafeMutablePointer<Int8>?
-                let status = CMBlockBufferGetDataPointer(
-                    blockBuffer,
-                    atOffset: 0,
-                    lengthAtOffsetOut: &lengthAtOffset,
-                    totalLengthOut: &totalLength,
-                    dataPointerOut: &dataPointer
-                )
-                guard status == kCMBlockBufferNoErr, let dataPointer, totalLength >= 2 else { continue }
-                let count = totalLength / 2
-                dataPointer.withMemoryRebound(to: Int16.self, capacity: count) { ptr in
-                    for i in 0..<count {
-                        let s = Double(ptr[i])
-                        sumSquares += s * s
-                        pendingSamples += 1
-                        totalSamples += 1
-                        if pendingSamples >= samplesPerFrame {
-                            let rms = sqrt(sumSquares / Double(pendingSamples))
-                            let db = 20.0 * log10(max(rms, 1.0) / 32_768.0)
-                            rmsDB.append(db)
-                            sumSquares = 0
-                            pendingSamples = 0
-                        }
-                    }
-                }
-            }
-
-            if Task.isCancelled {
-                box.reader.cancelReading()
-                throw CancellationError()
-            }
-            if totalSamples == 0 && box.reader.status == .failed {
-                throw AISubtitleError.audioExtractionFailed
-            }
-            if pendingSamples > 0 {
-                let rms = sqrt(sumSquares / Double(pendingSamples))
-                let db = 20.0 * log10(max(rms, 1.0) / 32_768.0)
-                rmsDB.append(db)
-            }
-            return (rmsDB, Double(totalSamples) / sampleRate)
-        }.value
-
-        let totalDuration = scanResult.decodedSeconds > 0 ? scanResult.decodedSeconds : loadedDuration
-        guard totalDuration > 0 else {
-            throw AISubtitleError.audioExtractionFailed
-        }
-        let windows = planWindows(rmsDB: scanResult.rmsDB, frameSeconds: rmsFrameSeconds, totalDuration: totalDuration)
-        return (windows, totalDuration)
+    static func scanAudioWindows(from url: URL) async throws -> ScannedAudioPlan {
+        let (vadSegments, totalDuration) = try await SileroVADEngine.detectSpeechIntervals(from: url)
+        let windows = planWindows(vadSegments: vadSegments, totalDuration: totalDuration)
+        return ScannedAudioPlan(windows: windows, totalDuration: totalDuration, vadSegments: vadSegments)
     }
 
     static func encodeM4AChunk(
@@ -281,9 +196,14 @@ nonisolated enum AcousticChunker {
         guard reader.startReading(), writer.startWriting() else {
             throw AISubtitleError.audioExtractionFailed
         }
-        writer.startSession(atSourceTime: startTime)
 
-        let box = ChunkTranscodeBox(reader: reader, output: readerOutput, writer: writer, input: writerInput)
+        let box = ChunkTranscodeBox(
+            reader: reader,
+            output: readerOutput,
+            writer: writer,
+            input: writerInput,
+            fallbackStartTime: startTime
+        )
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 box.setContinuation(continuation)
@@ -291,11 +211,13 @@ nonisolated enum AcousticChunker {
                 box.input.requestMediaDataWhenReady(on: queue) {
                     while box.input.isReadyForMoreMediaData {
                         if let sampleBuffer = box.output.copyNextSampleBuffer() {
+                            box.ensureSessionStarted(with: CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
                             if !box.input.append(sampleBuffer) {
                                 box.fail(with: AISubtitleError.audioExtractionFailed)
                                 return
                             }
                         } else {
+                            box.ensureSessionStarted(with: box.fallbackStartTime)
                             box.input.markAsFinished()
                             box.writer.finishWriting {
                                 if box.writer.status == .completed {
@@ -318,10 +240,11 @@ nonisolated enum AcousticChunker {
             throw AISubtitleError.audioExtractionFailed
         }
 
+        let resolvedOffset = box.resolvedStartOffset(fallback: window.startOffset)
         return EncodedAudioChunk(
             index: window.index,
             totalCount: totalCount,
-            startOffset: window.startOffset,
+            startOffset: resolvedOffset,
             duration: window.duration,
             overlapLeadSeconds: window.overlapLeadSeconds,
             m4aData: m4aData,
@@ -329,122 +252,19 @@ nonisolated enum AcousticChunker {
         )
     }
 
-    static func extractSpeechIntervals(
-        rmsDB: [Double],
-        frameSeconds: Double,
+    private static func clipSpeechIntervals(
+        _ vadSegments: [SpeechInterval],
         windowStart: TimeInterval,
         windowEnd: TimeInterval
     ) -> [SpeechInterval] {
-        guard !rmsDB.isEmpty, frameSeconds > 0 else { return [] }
-        let startIdx = max(0, Int(floor(windowStart / frameSeconds)))
-        let endIdx = min(rmsDB.count, Int(ceil(windowEnd / frameSeconds)))
-        guard startIdx < endIdx else { return [] }
-
-        let slice = Array(rmsDB[startIdx..<endIdx])
-        let sorted = slice.sorted()
-        let p20 = sorted[max(0, min(sorted.count - 1, Int(Double(sorted.count) * 0.2)))]
-        let speechThresh = max(-52.0, min(-34.0, p20 + 10.0))
-
-        var raw: [SpeechInterval] = []
-        var activeStart: TimeInterval?
-
-        for offset in 0..<slice.count {
-            let localT = Double(startIdx + offset) * frameSeconds - windowStart
-            if localT < 0 { continue }
-            if slice[offset] > speechThresh {
-                if activeStart == nil { activeStart = localT }
-            } else if let start = activeStart {
-                let end = min(windowEnd - windowStart, localT)
-                if end - start >= 0.15 {
-                    raw.append(SpeechInterval(start: max(0, start), end: end))
-                }
-                activeStart = nil
-            }
+        let dur = max(0, windowEnd - windowStart)
+        return vadSegments.compactMap { seg in
+            guard seg.end > windowStart, seg.start < windowEnd else { return nil }
+            let localStart = max(0, seg.start - windowStart)
+            let localEnd = min(dur, seg.end - windowStart)
+            guard localEnd - localStart > 0.05 else { return nil }
+            return SpeechInterval(start: localStart, end: localEnd)
         }
-        if let start = activeStart {
-            let end = windowEnd - windowStart
-            if end - start >= 0.15 {
-                raw.append(SpeechInterval(start: max(0, start), end: end))
-            }
-        }
-
-        var merged: [SpeechInterval] = []
-        for interval in raw {
-            if let last = merged.last, interval.start - last.end < 0.35 {
-                merged[merged.count - 1] = SpeechInterval(start: last.start, end: max(last.end, interval.end))
-            } else {
-                merged.append(interval)
-            }
-        }
-        return merged
-    }
-
-    private static func findBestSilenceValleyCut(
-        rmsDB: [Double],
-        frameSeconds: Double,
-        searchStart: TimeInterval,
-        searchEnd: TimeInterval
-    ) -> TimeInterval? {
-        let startIdx = max(0, Int(floor(searchStart / frameSeconds)))
-        let endIdx = min(rmsDB.count, Int(ceil(searchEnd / frameSeconds)))
-        guard startIdx < endIdx else { return nil }
-
-        let slice = Array(rmsDB[startIdx..<endIdx])
-        let sorted = slice.sorted()
-        let p20 = sorted[max(0, min(sorted.count - 1, Int(Double(sorted.count) * 0.2)))]
-        let thresh = min(-42.0, p20 + 4.0)
-
-        var bestStartIdx: Int?
-        var bestLength = 0
-        var runStart: Int?
-
-        for idx in startIdx..<endIdx {
-            if rmsDB[idx] <= thresh {
-                if runStart == nil { runStart = idx }
-            } else if let s = runStart {
-                let len = idx - s
-                if len > bestLength {
-                    bestLength = len
-                    bestStartIdx = s
-                }
-                runStart = nil
-            }
-        }
-        if let s = runStart {
-            let len = endIdx - s
-            if len > bestLength {
-                bestLength = len
-                bestStartIdx = s
-            }
-        }
-
-        guard let bestStart = bestStartIdx,
-              Double(bestLength) * frameSeconds >= minSilenceValleySeconds else {
-            return nil
-        }
-        let midFrame = Double(bestStart) + Double(bestLength) * 0.5
-        return min(searchEnd, max(searchStart, midFrame * frameSeconds))
-    }
-
-    private static func findMinimumEnergyCut(
-        rmsDB: [Double],
-        frameSeconds: Double,
-        searchStart: TimeInterval,
-        searchEnd: TimeInterval
-    ) -> TimeInterval? {
-        let startIdx = max(0, Int(floor(searchStart / frameSeconds)))
-        let endIdx = min(rmsDB.count, Int(ceil(searchEnd / frameSeconds)))
-        guard startIdx < endIdx else { return nil }
-
-        var minVal = Double.greatestFiniteMagnitude
-        var minIdx = startIdx
-        for idx in startIdx..<endIdx {
-            if rmsDB[idx] < minVal {
-                minVal = rmsDB[idx]
-                minIdx = idx
-            }
-        }
-        return Double(minIdx) * frameSeconds
     }
 }
 
@@ -453,16 +273,49 @@ nonisolated private final class ChunkTranscodeBox: @unchecked Sendable {
     let output: AVAssetReaderTrackOutput
     let writer: AVAssetWriter
     let input: AVAssetWriterInput
+    let fallbackStartTime: CMTime
     private let lock = NSLock()
     private var finished = false
     private var cancelledBeforeStart = false
+    private var sessionStarted = false
+    private var firstPTS: CMTime?
     private var continuation: CheckedContinuation<Void, Error>?
 
-    init(reader: AVAssetReader, output: AVAssetReaderTrackOutput, writer: AVAssetWriter, input: AVAssetWriterInput) {
+    init(
+        reader: AVAssetReader,
+        output: AVAssetReaderTrackOutput,
+        writer: AVAssetWriter,
+        input: AVAssetWriterInput,
+        fallbackStartTime: CMTime
+    ) {
         self.reader = reader
         self.output = output
         self.writer = writer
         self.input = input
+        self.fallbackStartTime = fallbackStartTime
+    }
+
+    func ensureSessionStarted(with pts: CMTime) {
+        lock.lock()
+        let shouldStart = !sessionStarted && !finished
+        if shouldStart {
+            sessionStarted = true
+            let validPTS = (pts.isValid && pts.isNumeric) ? pts : fallbackStartTime
+            firstPTS = validPTS
+            lock.unlock()
+            writer.startSession(atSourceTime: validPTS)
+            return
+        }
+        lock.unlock()
+    }
+
+    func resolvedStartOffset(fallback: TimeInterval) -> TimeInterval {
+        lock.lock()
+        let pts = firstPTS
+        lock.unlock()
+        guard let pts, pts.isValid, pts.isNumeric else { return fallback }
+        let sec = pts.seconds
+        return (sec.isFinite && sec >= 0) ? sec : fallback
     }
 
     func setContinuation(_ continuation: CheckedContinuation<Void, Error>) {

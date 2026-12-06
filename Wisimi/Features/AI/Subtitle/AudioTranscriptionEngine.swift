@@ -224,14 +224,230 @@ nonisolated enum SubtitlePostProcessor {
     }
 }
 
-nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding {
-    typealias ChunkScanner = @Sendable (URL) async throws -> (windows: [PlannedAudioWindow], totalDuration: TimeInterval)
+nonisolated struct WordLevelSpeechToken: Codable, Equatable, Sendable {
+    let start: TimeInterval
+    let end: TimeInterval
+    let text: String
+    let romaji: String
+    let hiragana: String
+    let confidence: Double?
+}
+
+nonisolated protocol WordLevelSpeechProviding: Sendable {
+    func extractWordTokens(audioURL: URL, language: AISubtitleLanguage) async throws -> [WordLevelSpeechToken]
+}
+
+nonisolated enum JapanesePhoneticTokenizer {
+    struct TokenSpan: Equatable, Sendable {
+        let range: NSRange
+        let text: String
+        let romaji: String
+        let hiragana: String
+    }
+
+    static func tokenizeWithRanges(_ text: String) -> [TokenSpan] {
+        let nsText = text as NSString
+        guard nsText.length > 0 else { return [] }
+        let cfText = text as CFString
+        let fullRange = CFRangeMake(0, CFStringGetLength(cfText))
+        let tokenizer = CFStringTokenizerCreate(
+            kCFAllocatorDefault,
+            cfText,
+            fullRange,
+            kCFStringTokenizerUnitWord,
+            Locale(identifier: "ja-JP") as CFLocale
+        )
+
+        var output: [TokenSpan] = []
+        var tokenType = CFStringTokenizerAdvanceToNextToken(tokenizer)
+        while tokenType != [] {
+            let tokenRange = CFStringTokenizerGetCurrentTokenRange(tokenizer)
+            let nsRange = NSRange(location: tokenRange.location, length: tokenRange.length)
+            let sub = nsText.substring(with: nsRange)
+
+            let rawLatin: String
+            if let latin = CFStringTokenizerCopyCurrentTokenAttribute(
+                tokenizer,
+                kCFStringTokenizerAttributeLatinTranscription
+            ) as? String {
+                rawLatin = latin
+            } else {
+                let mutable = NSMutableString(string: sub)
+                CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
+                CFStringTransform(mutable, nil, kCFStringTransformStripDiacritics, false)
+                rawLatin = mutable as String
+            }
+
+            let mutableRomaji = NSMutableString(string: rawLatin.lowercased())
+            CFStringTransform(mutableRomaji, nil, kCFStringTransformStripCombiningMarks, false)
+            let romaji = (mutableRomaji as String)
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+                .joined()
+
+            let mutableHira = NSMutableString(string: romaji)
+            CFStringTransform(mutableHira, nil, kCFStringTransformLatinHiragana, false)
+            let hiragana = mutableHira as String
+
+            if !romaji.isEmpty {
+                output.append(TokenSpan(range: nsRange, text: sub, romaji: romaji, hiragana: hiragana))
+            }
+            tokenType = CFStringTokenizerAdvanceToNextToken(tokenizer)
+        }
+        return output
+    }
+
+    static func normalizedPhoneticKey(for text: String, language: AISubtitleLanguage) -> String {
+        let stripped = stripParentheticalTags(text)
+        guard !stripped.isEmpty else { return "" }
+        switch language {
+        case .auto, .japanese, .chinese:
+            return tokenizeWithRanges(stripped).map(\.romaji).joined()
+        case .english, .korean:
+            let mutable = NSMutableString(string: stripped.lowercased())
+            CFStringTransform(mutable, nil, kCFStringTransformToLatin, false)
+            CFStringTransform(mutable, nil, kCFStringTransformStripCombiningMarks, false)
+            return (mutable as String)
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { !$0.isEmpty }
+                .joined()
+        }
+    }
+
+    static func stripParentheticalTags(_ text: String) -> String {
+        let pattern = #"（[^）]{1,14}）|\([^)]{1,14}\)"#
+        let cleaned = text.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
+        return SubtitlePostProcessor.normalizeWhitespace(cleaned)
+    }
+}
+
+nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding, WordLevelSpeechProviding {
+    typealias ChunkScanner = @Sendable (URL) async throws -> ScannedAudioPlan
 
     private let scanWindows: ChunkScanner
 
     init(scanWindows: ChunkScanner? = nil) {
         self.scanWindows = scanWindows ?? { url in
             try await AcousticChunker.scanAudioWindows(from: url)
+        }
+    }
+
+    func extractWordTokens(audioURL: URL, language: AISubtitleLanguage) async throws -> [WordLevelSpeechToken] {
+        guard FileManager.default.fileExists(atPath: audioURL.path) else {
+            throw AISubtitleError.missingAudioFile
+        }
+        guard SpeechTranscriber.isAvailable else {
+            throw AISubtitleError.speechUnavailableOnDevice
+        }
+        guard let resolvedLocale = await SpeechTranscriber.supportedLocale(equivalentTo: language.speechLocale) else {
+            throw AISubtitleError.unsupportedLanguage(language.shortName)
+        }
+
+        let probeTranscriber = SpeechTranscriber(
+            locale: resolvedLocale,
+            transcriptionOptions: [],
+            reportingOptions: [],
+            attributeOptions: [.audioTimeRange, .transcriptionConfidence]
+        )
+        try await ensureAssetsInstalled(for: probeTranscriber, locale: resolvedLocale)
+        try Task.checkCancellation()
+
+        let preferredFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [probeTranscriber])
+        let targetFormat = Self.resolvedPCMFormat(from: preferredFormat)
+        let (inputSequence, _) = try await Self.makePCMInputSequence(for: audioURL, format: targetFormat, window: nil)
+
+        let transcriber = SpeechTranscriber(
+            locale: resolvedLocale,
+            transcriptionOptions: [],
+            reportingOptions: [],
+            attributeOptions: [.audioTimeRange, .transcriptionConfidence]
+        )
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+
+        let collectorTask = Task<[WordLevelSpeechToken], Error> {
+            var collected: [WordLevelSpeechToken] = []
+            for try await result in transcriber.results {
+                try Task.checkCancellation()
+                let segText = String(result.text.characters)
+                var runSpans: [(range: NSRange, start: TimeInterval, end: TimeInterval, confidence: Double?)] = []
+                var utf16Cursor = 0
+                for run in result.text.runs {
+                    let utf16Len = result.text[run.range].utf16.count
+                    let nsRange = NSRange(location: utf16Cursor, length: utf16Len)
+                    utf16Cursor += utf16Len
+                    if let tr = run.audioTimeRange {
+                        let s = tr.start.seconds
+                        let e = tr.end.seconds
+                        if s.isFinite, e.isFinite {
+                            runSpans.append((
+                                range: nsRange,
+                                start: max(0, s),
+                                end: max(s, e),
+                                confidence: run.transcriptionConfidence.map { Double($0) }
+                            ))
+                        }
+                    }
+                }
+
+                let wordSpans = JapanesePhoneticTokenizer.tokenizeWithRanges(segText)
+                for wt in wordSpans {
+                    let wtEnd = wt.range.location + wt.range.length
+                    let overlapping = runSpans.filter { span in
+                        let sEnd = span.range.location + span.range.length
+                        return span.range.location < wtEnd && sEnd > wt.range.location
+                    }
+                    guard let minS = overlapping.map(\.start).min(),
+                          let maxE = overlapping.map(\.end).max() else {
+                        continue
+                    }
+                    // Clamp leading-silence inflation that SpeechTranscriber folds into the first word after a pause.
+                    let maxWordDuration = max(0.45, 0.14 * Double(wt.romaji.count))
+                    let clampedStart = (maxE - minS > maxWordDuration) ? max(minS, maxE - maxWordDuration) : minS
+                    let confs = overlapping.compactMap(\.confidence)
+                    let avgConf = confs.isEmpty ? nil : confs.reduce(0, +) / Double(confs.count)
+                    collected.append(
+                        WordLevelSpeechToken(
+                            start: clampedStart,
+                            end: max(clampedStart + 0.02, maxE),
+                            text: wt.text,
+                            romaji: wt.romaji,
+                            hiragana: wt.hiragana,
+                            confidence: avgConf
+                        )
+                    )
+                }
+            }
+            return collected
+        }
+
+        do {
+            try await analyzer.prepareToAnalyze(in: targetFormat)
+            _ = try await analyzer.analyzeSequence(inputSequence)
+            try await analyzer.finalizeAndFinishThroughEndOfInput()
+            let rawTokens = try await collectorTask.value
+            let baseOffset = inputSequence.resolvedStartOffset(fallback: 0)
+            return rawTokens.map { token in
+                WordLevelSpeechToken(
+                    start: baseOffset + token.start,
+                    end: baseOffset + token.end,
+                    text: token.text,
+                    romaji: token.romaji,
+                    hiragana: token.hiragana,
+                    confidence: token.confidence
+                )
+            }
+        } catch is CancellationError {
+            collectorTask.cancel()
+            await analyzer.cancelAndFinishNow()
+            throw CancellationError()
+        } catch let error as AISubtitleError {
+            collectorTask.cancel()
+            await analyzer.cancelAndFinishNow()
+            throw error
+        } catch {
+            collectorTask.cancel()
+            await analyzer.cancelAndFinishNow()
+            throw AISubtitleError.transcriptionFailed(error.localizedDescription)
         }
     }
 
@@ -265,7 +481,7 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding {
 
         let preferredFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [probeTranscriber])
         let targetFormat = Self.resolvedPCMFormat(from: preferredFormat)
-        let (windows, _) = try await scanWindows(audioURL)
+        let windows = try await scanWindows(audioURL).windows
         guard !windows.isEmpty else {
             throw AISubtitleError.audioExtractionFailed
         }
