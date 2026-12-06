@@ -49,7 +49,7 @@ smoke-device:
 		UDID=$$(/usr/bin/python3 -c 'import json,sys; data=json.load(open(sys.argv[1])); devs=[d for d in data.get("result",{}).get("devices",[]) if d.get("hardwareProperties",{}).get("reality")=="physical" and d.get("hardwareProperties",{}).get("platform")=="iOS" and d.get("connectionProperties",{}).get("tunnelState")=="connected"]; sys.exit("No connected physical iOS device found") if not devs else print(devs[0]["hardwareProperties"]["udid"])' "$$TMP_JSON"); \
 	fi; \
 	echo "Running WisimiDeviceSmoke on physical device $$UDID"; \
-	xcodebuild test -project Wisimi.xcodeproj -scheme Wisimi -testPlan WisimiDeviceSmoke -destination "id=$$UDID"
+	xcodebuild test -project Wisimi.xcodeproj -scheme Wisimi -testPlan WisimiDeviceSmoke -destination "id=$$UDID" -collect-test-diagnostics never
 
 pull-crash:
 	@set -euo pipefail; \
