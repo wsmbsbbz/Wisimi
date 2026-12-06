@@ -50,6 +50,7 @@ private final class SimilarWorksFixtureProtocol: URLProtocol, @unchecked Sendabl
             let works = empty ? [] : (0..<pageSize).map { summary(id: source + page * pageSize + $0) }
             json = ["works": works, "pagination": ["currentPage": page, "pageSize": pageSize, "totalCount": empty ? 0 : pageSize * 5]]
         }
+        // swiftlint:disable:next force_try
         let data = try! JSONSerialization.data(withJSONObject: json)
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

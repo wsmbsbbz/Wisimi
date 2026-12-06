@@ -1,6 +1,7 @@
 import Foundation
 
 nonisolated enum RJCodeExtractor {
+    // swiftlint:disable:next force_try
     private static let pattern = try! NSRegularExpression(pattern: #"(?i)(?<![A-Z0-9])RJ(\d{1,8})(?!\d)"#)
 
     /// Extracts the first DLsite RJ code (1 to 8 digits) from a folder or title string, normalized to uppercase.

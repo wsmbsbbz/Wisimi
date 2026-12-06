@@ -31,7 +31,12 @@ tmp/
 doc/
 requirement/
 .codex/
+.claude/
 openspec/
 
 # Logs
 *.log
+
+# Python cache
+__pycache__/
+*.py[cod]

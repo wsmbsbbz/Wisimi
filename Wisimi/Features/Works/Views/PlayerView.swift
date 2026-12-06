@@ -1,3 +1,5 @@
+// swiftlint:disable file_length
+// Phase 3 refactor target
 import SwiftUI
 
 struct PlayerView: View {

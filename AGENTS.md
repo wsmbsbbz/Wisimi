@@ -8,7 +8,14 @@
 
 ## 布局
 
-应考虑主流不同型号的 iOS 设备、不能只依赖单一型号的屏幕分辨率进行 UI 布局
+以 `iPhone 16 Pro`（`6.3"` 基准尺寸、常规系统字号）为主要验收标准。避免硬编码固定像素值，在有真实多机型用户诉求前，无需为全机型或极端大字体矩阵做额外维护。
+
+## 开发与验证流程
+
+- 所有改动优先通过 Pull Request 合入 `main`，经 CI 门禁绿灯后再合并与打 `v*` tag 发布。
+- 合入标准与风险分级见 [REVIEW.md](REVIEW.md)；PR 前应基于独立上下文对照 `REVIEW.md` 完成最多 3 轮收敛预审。
+- 提交前确保 `swiftlint lint --quiet` 与 `swiftformat Wisimi WisimiTests --lint` 通过（可运行 `scripts/install-hooks.sh` 安装本地 `pre-commit` hook）。
+- 覆盖率校验统一维护在 `scripts/check-coverage.py`（禁止在 workflow 中复制内联脚本）。
 
 ## OpenSpec
 
