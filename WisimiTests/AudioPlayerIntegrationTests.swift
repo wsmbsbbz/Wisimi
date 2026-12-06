@@ -3,6 +3,7 @@ import Foundation
 import MediaPlayer
 import Testing
 @testable import Wisimi
+import WisimiCore
 
 @Suite("Audio Player Integration", .serialized)
 @MainActor

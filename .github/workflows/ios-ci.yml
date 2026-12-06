@@ -29,7 +29,10 @@ jobs:
           command -v swiftlint >/dev/null 2>&1 || brew install swiftlint
           command -v swiftformat >/dev/null 2>&1 || brew install swiftformat
           swiftlint lint --quiet
-          swiftformat Wisimi WisimiTests --lint
+          swiftformat Wisimi WisimiTests Packages/WisimiCore/Sources Packages/WisimiCore/Tests --lint
+
+      - name: Run WisimiCore SwiftPM tests
+        run: swift test --package-path Packages/WisimiCore
 
       - name: Run unit and integration tests with coverage
         run: |

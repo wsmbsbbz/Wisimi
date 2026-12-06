@@ -1,0 +1,181 @@
+import AVFoundation
+import Foundation
+import Testing
+@testable import WisimiCore
+
+@Suite("WisimiCore")
+struct WisimiCoreTests {
+    private static func makeTempDir(_ name: String) throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisimi-core-tests-\(name)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    @Test func subtitleParserVTTAndLRC() {
+        let header = AISubtitleVTTHeader(bilingual: true, source: .asr, languageCode: "ja", degradedCount: 1)
+        let lines = [
+            SubtitleLine(
+                start: 1.25,
+                end: 4.5,
+                originalText: "おやすみなさい（小声）",
+                translatedText: "晚安，做个好梦 [轻笑] ♪"
+            ),
+            SubtitleLine(start: 5.0, end: 8.0, originalText: "（耳かき音）", translatedText: nil)
+        ]
+
+        let rendered = VTTWriter.render(lines, header: header)
+        let parsed = SubtitleParser.parseDocument(rendered)
+        #expect(parsed.header == header)
+        #expect(parsed.lines.count == 2)
+        #expect(parsed.lines[0].isBilingual)
+        #expect(parsed.lines[0].displayText(for: .originalOnly) == "おやすみなさい（小声）")
+        #expect(parsed.lines[0].displayText(for: .chineseOnly) == "晚安，做个好梦 [轻笑] ♪")
+        #expect(parsed.lines[0].narrationText == "晚安，做个好梦")
+
+        let lrc = "[00:01.50]hello\n[00:03.00]next"
+        let parsedLRC = SubtitleParser.parse(lrc)
+        #expect(parsedLRC.count == 2)
+        #expect(parsedLRC[0].end == 3.0)
+
+        #expect(SubtitleDisplayMode.bilingual.next == .chineseOnly)
+        #expect(SubtitleDisplayMode.chineseOnly.next == .originalOnly)
+        #expect(SubtitleDisplayMode.originalOnly.next == .bilingual)
+    }
+
+    @Test func aiModelCatalogAndReasoningDefaults() {
+        #expect(AIMultimodalAudioModelPreset.gemini38Flash.defaultReasoningEffort == "minimal")
+        #expect(AIMultimodalAudioModelPreset.gemini4Hydrogen.defaultReasoningEffort == "low")
+        #expect(AIMultimodalSubtitleOptions.default.resolvedReasoningEffort == "minimal")
+
+        let flash = OpenRouterModelInfo(
+            id: "google/gemini-3.8-flash",
+            name: "Gemini 3.8 Flash",
+            contextLength: 1_048_576,
+            promptPricePerToken: 0.000000825,
+            completionPricePerToken: 0.000004125,
+            audioPricePerToken: 0.000000825,
+            inputModalities: ["text", "audio"],
+            outputModalities: ["text"],
+            supportedParameters: ["temperature"]
+        )
+        #expect(flash.supportsAudioInput)
+        #expect(flash.contextLengthText == "1M ctx")
+        #expect(flash.hourlyMultimodalSubtitlePriceHint?.contains("0.20") == true)
+        if case .available(let resolved) = AIModelCatalog.resolveStatus(slug: "google/gemini-3.8-flash", in: [flash]) {
+            #expect(resolved.id == flash.id)
+        } else {
+            Issue.record("Expected .available for catalog model")
+        }
+        #expect(AIModelCatalog.resolveStatus(slug: "missing", in: [flash]) == .notFoundInCatalog)
+    }
+
+    @Test func sileroVADStreamingAndAcousticChunkingRegression() async throws {
+        let root = try Self.makeTempDir("vad")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let vadWithGap = [
+            SpeechInterval(start: 0.5, end: 26.8),
+            SpeechInterval(start: 27.6, end: 52.0)
+        ]
+        let valleyWindows = AcousticChunker.planWindows(vadSegments: vadWithGap, totalDuration: 55.0)
+        #expect(valleyWindows.count == 2)
+        #expect(abs(valleyWindows[0].endOffset - 27.2) < 0.05)
+        #expect(valleyWindows[1].overlapLeadSeconds == 0)
+
+        let overlapWindows = AcousticChunker.planWindows(
+            vadSegments: [SpeechInterval(start: 0, end: 60)],
+            totalDuration: 60.0
+        )
+        #expect(overlapWindows.count >= 2)
+        #expect(abs(overlapWindows[1].overlapLeadSeconds - 2.5) < 0.01)
+
+        // Streaming 2.0s WAV through Bundle.module weights + Accelerate SileroVADEngine (v1.7.7 CoreML regression)
+        let wavURL = root.appendingPathComponent("tone.wav")
+        let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
+        let totalSamples = 32_000
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(totalSamples))!
+        buffer.frameLength = AVAudioFrameCount(totalSamples)
+        if let channel = buffer.int16ChannelData?[0] {
+            for i in 0..<totalSamples {
+                channel[i] = (i >= 8_000 && i < 24_000) ? Int16(sin(Double(i) * 0.08) * 12_000) : 0
+            }
+        }
+        try AVAudioFile(
+            forWriting: wavURL,
+            settings: format.settings,
+            commonFormat: .pcmFormatInt16,
+            interleaved: true
+        ).write(from: buffer)
+
+        let plan = try await AcousticChunker.scanAudioWindows(from: wavURL)
+        #expect(plan.totalDuration > 1.8 && plan.windows.count == 1)
+        let chunk = try await AcousticChunker.encodeM4AChunk(
+            from: wavURL,
+            window: plan.windows[0],
+            totalCount: plan.windows.count
+        )
+        #expect(!chunk.m4aData.isEmpty)
+
+        // 60s continuous PCM stream regression (~1875 frames)
+        let pcm60s = [Float](repeating: 0, count: 16_000 * 60)
+        let probs60s = try SileroVADEngine.runModelProbabilities(samples: pcm60s)
+        #expect(probs60s.count == 1875)
+        #expect(probs60s.allSatisfy { $0 >= 0 && $0 <= 1 })
+    }
+
+    @Test func hybridAligner4CharWhisperAndPostProcessorRegressions() {
+        let tokens = JapanesePhoneticTokenizer.tokenizeWithRanges("普通に嫉妬してた")
+        let joinedRomaji = tokens.map(\.romaji).joined(separator: " ")
+        #expect(joinedRomaji.contains("futsuu"))
+        #expect(joinedRomaji.contains("shitto"))
+        #expect(!joinedRomaji.contains("hiroshi"))
+
+        // Regression v1.7.6 -> v1.7.7: 4-char whisper "（小声）すき" ("suki") must not snap to 2-char stray "shi" at 2.0s
+        let wordTokens = [
+            WordLevelSpeechToken(start: 1.00, end: 1.35, text: "ほら", romaji: "hora", hiragana: "ほら", confidence: 0.9),
+            WordLevelSpeechToken(start: 2.00, end: 2.20, text: "し", romaji: "shi", hiragana: "し", confidence: 0.8),
+            WordLevelSpeechToken(start: 14.20, end: 14.65, text: "しっかり", romaji: "shikkari", hiragana: "しっかり", confidence: 0.9),
+            WordLevelSpeechToken(start: 14.70, end: 15.40, text: "聞いて", romaji: "kiite", hiragana: "きいて", confidence: 0.9)
+        ]
+        let fullVAD = [
+            SpeechInterval(start: 1.00, end: 1.40),
+            SpeechInterval(start: 6.80, end: 8.20),
+            SpeechInterval(start: 14.15, end: 15.50)
+        ]
+        let cloudCues = [
+            SubtitleLine(start: 1.50, end: 2.10, originalText: "ほら", translatedText: "来"),
+            SubtitleLine(start: 7.40, end: 8.60, originalText: "（小声）すき", translatedText: "喜欢"),
+            SubtitleLine(start: 13.40, end: 15.00, originalText: "しっかり聞いて", translatedText: "好好听着")
+        ]
+        let vadFallback = [
+            SubtitleLine(start: 1.00, end: 1.40, originalText: "ほら", translatedText: "来"),
+            SubtitleLine(start: 6.80, end: 8.20, originalText: "（小声）すき", translatedText: "喜欢"),
+            SubtitleLine(start: 14.15, end: 15.50, originalText: "しっかり聞いて", translatedText: "好好听着")
+        ]
+        let hybrid = HybridSubtitleAligner.align(
+            cues: cloudCues,
+            vadFallbackCues: vadFallback,
+            wordTokens: wordTokens,
+            vadSegments: fullVAD,
+            language: .japanese
+        )
+        #expect(hybrid.count == 3)
+        #expect(abs(hybrid[0].start - 1.00) < 0.05)
+        #expect(abs(hybrid[1].start - 6.80) < 0.05 && abs(hybrid[1].end - 8.20) < 0.05)
+        #expect(abs(hybrid[2].start - 14.15) < 0.15 && abs(hybrid[2].end - 15.50) < 0.15)
+
+        let cleaned = SubtitlePostProcessor.process([
+            SubtitleLine(start: 0, end: 0.4, text: "。。。"),
+            SubtitleLine(start: 1, end: 2, text: "ああああああああああああ"),
+            SubtitleLine(start: 3, end: 4, text: "あ"),
+            SubtitleLine(start: 3.2, end: 3.8, text: "あ"),
+            SubtitleLine(start: 3.9, end: 4.3, text: "あ"),
+            SubtitleLine(start: 4.5, end: 5.0, text: "あ"),
+            SubtitleLine(start: 6.0, end: 7.0, text: "ねぇ"),
+            SubtitleLine(start: 7.2, end: 8.2, text: "聞いて")
+        ])
+        #expect(cleaned.count == 1)
+        #expect(cleaned[0].originalText == "ねぇ聞いて")
+    }
+}

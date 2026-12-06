@@ -1,6 +1,7 @@
 // swiftlint:disable file_length
 // Phase 3 refactor target
 import SwiftUI
+import WisimiCore
 
 struct PlayerView: View {
     @ObservedObject var player: WorkAudioPlayer

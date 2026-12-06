@@ -1,12 +1,12 @@
 import Foundation
 
-nonisolated enum SubtitleCueSegmenter {
-    static let maxCJKCharacters = 28
-    static let maxCueDuration: TimeInterval = 6.5
-    static let minCueDuration: TimeInterval = 0.3
+public enum SubtitleCueSegmenter {
+    public static let maxCJKCharacters = 28
+    public static let maxCueDuration: TimeInterval = 6.5
+    public static let minCueDuration: TimeInterval = 0.3
 
     /// Merges adjacent chunks when an overlap bridge was used, keeping interior (more complete) cues on duplicate matches.
-    static func deduplicateOverlap(
+    public static func deduplicateOverlap(
         previous: [SubtitleLine],
         incoming: [SubtitleLine],
         boundaryTime: TimeInterval,
@@ -69,7 +69,7 @@ nonisolated enum SubtitleCueSegmenter {
 
     /// Splits oversized cues (>28 chars or >6.5s) cleanly inside their own time range,
     /// preferring real acoustic pause boundaries (word tokens or VAD gaps) over blind linear interpolation.
-    static func splitLongCues(
+    public static func splitLongCues(
         _ lines: [SubtitleLine],
         maxCJKCharacters: Int = maxCJKCharacters,
         maxDuration: TimeInterval = maxCueDuration,
@@ -149,7 +149,6 @@ nonisolated enum SubtitleCueSegmenter {
         let totalDuration = max(minCueDuration, end - start)
         let totalChars = max(1, parts.reduce(0) { $0 + max(1, $1.count) })
 
-        // Collect candidate acoustic pause midpoints / next-onset times inside [start, end].
         var acousticAnchors: [TimeInterval] = []
         let localTokens = wordTokens.filter { $0.end > start && $0.start < end }
         if localTokens.count >= 2 {
@@ -206,7 +205,7 @@ nonisolated enum SubtitleCueSegmenter {
         return result
     }
 
-    static func textSimilarity(_ lhs: String, _ rhs: String) -> Double {
+    public static func textSimilarity(_ lhs: String, _ rhs: String) -> Double {
         let a = normalizedKey(lhs)
         let b = normalizedKey(rhs)
         guard !a.isEmpty, !b.isEmpty else { return 0 }
@@ -261,7 +260,6 @@ nonisolated enum SubtitleCueSegmenter {
             }
         }
 
-        // Merge tiny trailing/leading pieces back so we don't make 1-2 character cues unless forced.
         var compact: [String] = []
         for piece in clauses {
             if let last = compact.last,
@@ -272,7 +270,6 @@ nonisolated enum SubtitleCueSegmenter {
             }
         }
 
-        // Hard split only if any single piece still greatly exceeds maxChars with no punctuation.
         var finalParts: [String] = []
         for piece in compact {
             if piece.count > maxChars + 8 {

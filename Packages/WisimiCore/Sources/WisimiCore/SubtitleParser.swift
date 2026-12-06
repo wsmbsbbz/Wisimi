@@ -1,13 +1,13 @@
 import Foundation
 
-nonisolated enum SubtitleDisplayMode: String, CaseIterable, Codable, Sendable, Identifiable {
+public enum SubtitleDisplayMode: String, CaseIterable, Codable, Sendable, Identifiable {
     case bilingual
     case chineseOnly
     case originalOnly
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .bilingual: "双语"
         case .chineseOnly: "仅中文"
@@ -15,7 +15,7 @@ nonisolated enum SubtitleDisplayMode: String, CaseIterable, Codable, Sendable, I
         }
     }
 
-    var shortLabel: String {
+    public var shortLabel: String {
         switch self {
         case .bilingual: "双语"
         case .chineseOnly: "中文"
@@ -23,7 +23,7 @@ nonisolated enum SubtitleDisplayMode: String, CaseIterable, Codable, Sendable, I
         }
     }
 
-    var next: SubtitleDisplayMode {
+    public var next: SubtitleDisplayMode {
         switch self {
         case .bilingual: .chineseOnly
         case .chineseOnly: .originalOnly
@@ -32,11 +32,11 @@ nonisolated enum SubtitleDisplayMode: String, CaseIterable, Codable, Sendable, I
     }
 }
 
-nonisolated enum SubtitleSourceKind: String, Codable, Sendable, Equatable {
+public enum SubtitleSourceKind: String, Codable, Sendable, Equatable {
     case original
     case aiGenerated
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .original: "原配"
         case .aiGenerated: "AI"
@@ -44,29 +44,29 @@ nonisolated enum SubtitleSourceKind: String, Codable, Sendable, Equatable {
     }
 }
 
-nonisolated enum AISubtitleVTTOrigin: String, Codable, Sendable, Equatable {
+public enum AISubtitleVTTOrigin: String, Codable, Sendable, Equatable {
     case asr
     case translate
 }
 
-nonisolated struct AISubtitleVTTHeader: Codable, Sendable, Equatable {
-    var bilingual: Bool
-    var source: AISubtitleVTTOrigin
-    var languageCode: String
-    var degradedCount: Int
+public struct AISubtitleVTTHeader: Codable, Sendable, Equatable {
+    public var bilingual: Bool
+    public var source: AISubtitleVTTOrigin
+    public var languageCode: String
+    public var degradedCount: Int
 
-    init(bilingual: Bool, source: AISubtitleVTTOrigin, languageCode: String, degradedCount: Int = 0) {
+    public init(bilingual: Bool, source: AISubtitleVTTOrigin, languageCode: String, degradedCount: Int = 0) {
         self.bilingual = bilingual
         self.source = source
         self.languageCode = languageCode
         self.degradedCount = max(0, degradedCount)
     }
 
-    var noteLine: String {
+    public var noteLine: String {
         "NOTE wisimi-ai-subtitle: v1; bilingual=\(bilingual); source=\(source.rawValue); lang=\(languageCode); degraded=\(degradedCount)"
     }
 
-    static func parse(from noteBlock: String) -> AISubtitleVTTHeader? {
+    public static func parse(from noteBlock: String) -> AISubtitleVTTHeader? {
         let trimmed = noteBlock.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let prefixRange = trimmed.range(of: "NOTE wisimi-ai-subtitle:") else { return nil }
         let payload = trimmed[prefixRange.upperBound...]
@@ -102,23 +102,23 @@ nonisolated struct AISubtitleVTTHeader: Codable, Sendable, Equatable {
     }
 }
 
-nonisolated struct SubtitleLine: Identifiable, Hashable, Codable, Sendable {
-    let id: UUID
-    let start: TimeInterval
-    var end: TimeInterval
-    let originalText: String
-    let translatedText: String?
+public struct SubtitleLine: Identifiable, Hashable, Codable, Sendable {
+    public let id: UUID
+    public let start: TimeInterval
+    public var end: TimeInterval
+    public let originalText: String
+    public let translatedText: String?
 
-    var isBilingual: Bool {
+    public var isBilingual: Bool {
         guard let translatedText else { return false }
         return !translatedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    var text: String {
+    public var text: String {
         displayText(for: .bilingual)
     }
 
-    init(id: UUID = UUID(), start: TimeInterval, end: TimeInterval, text: String) {
+    public init(id: UUID = UUID(), start: TimeInterval, end: TimeInterval, text: String) {
         self.id = id
         self.start = start
         self.end = end
@@ -126,7 +126,7 @@ nonisolated struct SubtitleLine: Identifiable, Hashable, Codable, Sendable {
         self.translatedText = nil
     }
 
-    init(id: UUID = UUID(), start: TimeInterval, end: TimeInterval, originalText: String, translatedText: String?) {
+    public init(id: UUID = UUID(), start: TimeInterval, end: TimeInterval, originalText: String, translatedText: String?) {
         self.id = id
         self.start = start
         self.end = end
@@ -135,7 +135,7 @@ nonisolated struct SubtitleLine: Identifiable, Hashable, Codable, Sendable {
         self.translatedText = (trimmedTranslation?.isEmpty == false) ? trimmedTranslation : nil
     }
 
-    func displayText(for mode: SubtitleDisplayMode) -> String {
+    public func displayText(for mode: SubtitleDisplayMode) -> String {
         switch mode {
         case .bilingual:
             if let translatedText, !translatedText.isEmpty {
@@ -152,12 +152,12 @@ nonisolated struct SubtitleLine: Identifiable, Hashable, Codable, Sendable {
         }
     }
 
-    var narrationText: String {
+    public var narrationText: String {
         let base = (translatedText?.isEmpty == false ? translatedText : nil) ?? originalText
         return Self.cleanedForNarration(base)
     }
 
-    static func cleanedForNarration(_ raw: String) -> String {
+    public static func cleanedForNarration(_ raw: String) -> String {
         var result = raw
         let annotationPatterns = [
             #"\[[^\]]*\]"#,
@@ -174,25 +174,29 @@ nonisolated struct SubtitleLine: Identifiable, Hashable, Codable, Sendable {
         for symbol in ["♪", "♫", "〜", "～"] {
             result = result.replacingOccurrences(of: symbol, with: " ")
         }
-        let collapsed = result.components(separatedBy: .whitespacesAndNewlines)
+        return result.components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return collapsed
     }
 }
 
-nonisolated struct ParsedSubtitleDocument: Sendable {
-    let lines: [SubtitleLine]
-    let header: AISubtitleVTTHeader?
+public struct ParsedSubtitleDocument: Sendable {
+    public let lines: [SubtitleLine]
+    public let header: AISubtitleVTTHeader?
+
+    public init(lines: [SubtitleLine], header: AISubtitleVTTHeader?) {
+        self.lines = lines
+        self.header = header
+    }
 }
 
-nonisolated enum SubtitleParser {
-    static func parse(_ content: String) -> [SubtitleLine] {
+public enum SubtitleParser {
+    public static func parse(_ content: String) -> [SubtitleLine] {
         parseDocument(content).lines
     }
 
-    static func parseDocument(_ content: String) -> ParsedSubtitleDocument {
+    public static func parseDocument(_ content: String) -> ParsedSubtitleDocument {
         let normalized = content
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -275,8 +279,8 @@ nonisolated enum SubtitleParser {
     }
 }
 
-nonisolated enum VTTWriter {
-    static func render(_ lines: [SubtitleLine], header: AISubtitleVTTHeader? = nil) -> String {
+public enum VTTWriter {
+    public static func render(_ lines: [SubtitleLine], header: AISubtitleVTTHeader? = nil) -> String {
         var output: [String] = ["WEBVTT"]
         if let header {
             output.append(header.noteLine)
@@ -301,7 +305,7 @@ nonisolated enum VTTWriter {
         return output.joined(separator: "\n\n") + "\n"
     }
 
-    static func formatTimestamp(_ seconds: TimeInterval) -> String {
+    public static func formatTimestamp(_ seconds: TimeInterval) -> String {
         let totalMillis = max(0, Int((seconds * 1000).rounded()))
         let millis = totalMillis % 1000
         let totalSeconds = totalMillis / 1000
@@ -319,7 +323,7 @@ nonisolated enum VTTWriter {
     }
 }
 
-nonisolated private extension String {
+private extension String {
     subscript(_ range: NSRange) -> String {
         guard let range = Range(range, in: self) else { return "" }
         return String(self[range])

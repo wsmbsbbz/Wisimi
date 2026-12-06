@@ -1,11 +1,11 @@
 import Foundation
 
-nonisolated enum HybridSubtitleAligner {
+public enum HybridSubtitleAligner {
     private static let minCueDuration = SubtitleCueSegmenter.minCueDuration
     private static let highConfidenceThreshold = 0.42
 
     /// Monotonic block DP aligning one chunk's cues to Silero VAD speech intervals without collapsing cue durations.
-    static func dpVADAlignChunk(
+    public static func dpVADAlignChunk(
         _ cues: [SubtitleLine],
         vadIntervals: [SpeechInterval],
         chunkOffset: TimeInterval
@@ -142,7 +142,7 @@ nonisolated enum HybridSubtitleAligner {
 
     /// Hybrid alignment: aligns cloud cues to Apple word-level phonetic stream within ±`timeBandSeconds`,
     /// refines edges against Silero VAD, and falls back to bounded VAD DP alignment for missed whispers.
-    static func align(
+    public static func align(
         cues: [SubtitleLine],
         vadFallbackCues: [SubtitleLine],
         wordTokens: [WordLevelSpeechToken],
@@ -394,7 +394,7 @@ nonisolated enum HybridSubtitleAligner {
         return enforceMonotonic(aligned)
     }
 
-    static func enforceMonotonic(_ lines: [SubtitleLine]) -> [SubtitleLine] {
+    public static func enforceMonotonic(_ lines: [SubtitleLine]) -> [SubtitleLine] {
         guard !lines.isEmpty else { return [] }
         var out = lines
         for i in out.indices {
@@ -452,12 +452,13 @@ nonisolated enum HybridSubtitleAligner {
         guard indices.count > 2 else { return indices }
         var clusters: [[Int]] = [[indices[0]]]
         for idx in indices.dropFirst() {
-            let prevIdx = clusters[clusters.count - 1].last!
-            let gap = rTimes[idx].start - rTimes[prevIdx].end
-            if gap <= maxGap {
-                clusters[clusters.count - 1].append(idx)
-            } else {
-                clusters.append([idx])
+            if let prevIdx = clusters[clusters.count - 1].last {
+                let gap = rTimes[idx].start - rTimes[prevIdx].end
+                if gap <= maxGap {
+                    clusters[clusters.count - 1].append(idx)
+                } else {
+                    clusters.append([idx])
+                }
             }
         }
         return clusters.max(by: { $0.count < $1.count }) ?? indices

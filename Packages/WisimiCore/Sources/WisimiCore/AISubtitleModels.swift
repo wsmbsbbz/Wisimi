@@ -1,16 +1,16 @@
 import CryptoKit
 import Foundation
 
-nonisolated enum AISubtitleLanguage: String, CaseIterable, Codable, Sendable, Identifiable {
+public enum AISubtitleLanguage: String, CaseIterable, Codable, Sendable, Identifiable {
     case auto
     case japanese
     case english
     case chinese
     case korean
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .auto: "自动（默认日语）"
         case .japanese: "日语"
@@ -20,7 +20,7 @@ nonisolated enum AISubtitleLanguage: String, CaseIterable, Codable, Sendable, Id
         }
     }
 
-    var shortName: String {
+    public var shortName: String {
         switch self {
         case .auto: "自动"
         case .japanese: "日语"
@@ -30,7 +30,7 @@ nonisolated enum AISubtitleLanguage: String, CaseIterable, Codable, Sendable, Id
         }
     }
 
-    var localeIdentifier: String {
+    public var localeIdentifier: String {
         switch self {
         case .auto, .japanese: "ja-JP"
         case .english: "en-US"
@@ -39,11 +39,11 @@ nonisolated enum AISubtitleLanguage: String, CaseIterable, Codable, Sendable, Id
         }
     }
 
-    var speechLocale: Locale {
+    public var speechLocale: Locale {
         Locale(identifier: localeIdentifier)
     }
 
-    var translationLanguage: Locale.Language {
+    public var translationLanguage: Locale.Language {
         switch self {
         case .auto, .japanese: Locale.Language(identifier: "ja")
         case .english: Locale.Language(identifier: "en")
@@ -52,7 +52,7 @@ nonisolated enum AISubtitleLanguage: String, CaseIterable, Codable, Sendable, Id
         }
     }
 
-    var iso639Code: String? {
+    public var iso639Code: String? {
         switch self {
         case .auto: nil
         case .japanese: "ja"
@@ -62,18 +62,18 @@ nonisolated enum AISubtitleLanguage: String, CaseIterable, Codable, Sendable, Id
         }
     }
 
-    var isChinese: Bool {
+    public var isChinese: Bool {
         self == .chinese
     }
 }
 
-nonisolated enum AISubtitleASREngineKind: String, CaseIterable, Codable, Sendable, Identifiable {
+public enum AISubtitleASREngineKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case appleOffline
     case openRouter
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .appleOffline: "系统离线识别（免费）"
         case .openRouter: "OpenRouter 云端听译（推荐）"
@@ -81,13 +81,13 @@ nonisolated enum AISubtitleASREngineKind: String, CaseIterable, Codable, Sendabl
     }
 }
 
-nonisolated enum AISubtitleTranslationEngineKind: String, CaseIterable, Codable, Sendable, Identifiable {
+public enum AISubtitleTranslationEngineKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case appleOffline
     case openRouter
 
-    var id: String { rawValue }
+    public var id: String { rawValue }
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .appleOffline: "系统离线翻译（免费）"
         case .openRouter: "OpenRouter AI 润色"
@@ -95,11 +95,11 @@ nonisolated enum AISubtitleTranslationEngineKind: String, CaseIterable, Codable,
     }
 }
 
-nonisolated enum AISubtitleTaskMode: String, Codable, Sendable {
+public enum AISubtitleTaskMode: String, Codable, Sendable {
     case transcribeAudio
     case translateExistingSubtitle
 
-    var displayName: String {
+    public var displayName: String {
         switch self {
         case .transcribeAudio: "语音转字幕"
         case .translateExistingSubtitle: "翻译现有字幕"
@@ -107,7 +107,7 @@ nonisolated enum AISubtitleTaskMode: String, Codable, Sendable {
     }
 }
 
-nonisolated enum AISubtitleJobStatus: String, Codable, Sendable {
+public enum AISubtitleJobStatus: String, Codable, Sendable {
     case queued
     case preparing
     case transcribing
@@ -116,18 +116,18 @@ nonisolated enum AISubtitleJobStatus: String, Codable, Sendable {
     case completed
     case failed
 
-    var isActive: Bool {
+    public var isActive: Bool {
         switch self {
         case .queued, .preparing, .transcribing, .translating: true
         case .paused, .completed, .failed: false
         }
     }
 
-    var isFinished: Bool {
+    public var isFinished: Bool {
         self == .completed
     }
 
-    var displayTitle: String {
+    public var displayTitle: String {
         switch self {
         case .queued: "等待中"
         case .preparing: "准备音频"
@@ -140,18 +140,30 @@ nonisolated enum AISubtitleJobStatus: String, Codable, Sendable {
     }
 }
 
-nonisolated enum AISubtitlePauseReason: String, Codable, Equatable, Sendable {
+public enum AISubtitlePauseReason: String, Codable, Equatable, Sendable {
     case userInitiated
     case systemSuspended
 }
 
-nonisolated struct AISubtitleChunkCheckpoint: Codable, Equatable, Sendable {
-    let completedChunkCount: Int
-    let totalChunkCount: Int
-    let accumulatedLines: [SubtitleLine]
-    let translateToChinese: Bool
+public struct AISubtitleChunkCheckpoint: Codable, Equatable, Sendable {
+    public let completedChunkCount: Int
+    public let totalChunkCount: Int
+    public let accumulatedLines: [SubtitleLine]
+    public let translateToChinese: Bool
 
-    func resumableState(totalChunkCount: Int, translateToChinese: Bool) -> (startIndex: Int, lines: [SubtitleLine])? {
+    public init(
+        completedChunkCount: Int,
+        totalChunkCount: Int,
+        accumulatedLines: [SubtitleLine],
+        translateToChinese: Bool
+    ) {
+        self.completedChunkCount = completedChunkCount
+        self.totalChunkCount = totalChunkCount
+        self.accumulatedLines = accumulatedLines
+        self.translateToChinese = translateToChinese
+    }
+
+    public func resumableState(totalChunkCount: Int, translateToChinese: Bool) -> (startIndex: Int, lines: [SubtitleLine])? {
         guard self.totalChunkCount == totalChunkCount,
               completedChunkCount > 0,
               completedChunkCount < totalChunkCount,
@@ -162,15 +174,31 @@ nonisolated struct AISubtitleChunkCheckpoint: Codable, Equatable, Sendable {
     }
 }
 
-nonisolated struct AITranslationCheckpoint: Codable, Equatable, Sendable {
-    let completedCount: Int
-    let totalCount: Int
-    let translatedLines: [SubtitleLine]
-    let degradedCount: Int
-    let engine: AISubtitleTranslationEngineKind
-    let sourceLanguage: AISubtitleLanguage
+public struct AITranslationCheckpoint: Codable, Equatable, Sendable {
+    public let completedCount: Int
+    public let totalCount: Int
+    public let translatedLines: [SubtitleLine]
+    public let degradedCount: Int
+    public let engine: AISubtitleTranslationEngineKind
+    public let sourceLanguage: AISubtitleLanguage
 
-    func resumableState(
+    public init(
+        completedCount: Int,
+        totalCount: Int,
+        translatedLines: [SubtitleLine],
+        degradedCount: Int,
+        engine: AISubtitleTranslationEngineKind,
+        sourceLanguage: AISubtitleLanguage
+    ) {
+        self.completedCount = completedCount
+        self.totalCount = totalCount
+        self.translatedLines = translatedLines
+        self.degradedCount = degradedCount
+        self.engine = engine
+        self.sourceLanguage = sourceLanguage
+    }
+
+    public func resumableState(
         totalCount: Int,
         engine: AISubtitleTranslationEngineKind,
         sourceLanguage: AISubtitleLanguage
@@ -186,33 +214,33 @@ nonisolated struct AITranslationCheckpoint: Codable, Equatable, Sendable {
     }
 }
 
-nonisolated struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
-    let id: UUID
-    let localWorkID: UUID
-    let workTitle: String
-    let trackID: String
-    let trackKey: String
-    let trackTitle: String
-    let audioURLString: String
-    let existingSubtitleURLString: String?
-    let duration: TimeInterval?
-    let mode: AISubtitleTaskMode
-    let sourceLanguage: AISubtitleLanguage
-    let translateToChinese: Bool
-    let asrEngine: AISubtitleASREngineKind
-    var multimodalOptions: AIMultimodalSubtitleOptions
-    let translationEngine: AISubtitleTranslationEngineKind
-    var translationOptions: AITranslationOptions
-    var status: AISubtitleJobStatus
-    var pauseReason: AISubtitlePauseReason?
-    var progress: Double
-    var stageDetail: String?
-    var errorMessage: String?
-    var degradedCueCount: Int
-    var hasIntermediateTranscript: Bool
-    let createdAt: Date
+public struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let localWorkID: UUID
+    public let workTitle: String
+    public let trackID: String
+    public let trackKey: String
+    public let trackTitle: String
+    public let audioURLString: String
+    public let existingSubtitleURLString: String?
+    public let duration: TimeInterval?
+    public let mode: AISubtitleTaskMode
+    public let sourceLanguage: AISubtitleLanguage
+    public let translateToChinese: Bool
+    public let asrEngine: AISubtitleASREngineKind
+    public var multimodalOptions: AIMultimodalSubtitleOptions
+    public let translationEngine: AISubtitleTranslationEngineKind
+    public var translationOptions: AITranslationOptions
+    public var status: AISubtitleJobStatus
+    public var pauseReason: AISubtitlePauseReason?
+    public var progress: Double
+    public var stageDetail: String?
+    public var errorMessage: String?
+    public var degradedCueCount: Int
+    public var hasIntermediateTranscript: Bool
+    public let createdAt: Date
 
-    init(
+    public init(
         id: UUID,
         localWorkID: UUID,
         workTitle: String = "",
@@ -264,7 +292,7 @@ nonisolated struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
         self.createdAt = createdAt
     }
 
-    init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
         localWorkID = try container.decode(UUID.self, forKey: .localWorkID)
@@ -292,10 +320,10 @@ nonisolated struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
         createdAt = try container.decode(Date.self, forKey: .createdAt)
     }
 
-    var audioURL: URL? { URL(string: audioURLString) }
-    var existingSubtitleURL: URL? { existingSubtitleURLString.flatMap(URL.init(string:)) }
+    public var audioURL: URL? { URL(string: audioURLString) }
+    public var existingSubtitleURL: URL? { existingSubtitleURLString.flatMap(URL.init(string:)) }
 
-    var statusLine: String {
+    public var statusLine: String {
         switch status {
         case .preparing, .transcribing, .translating:
             if let stageDetail, !stageDetail.isEmpty {
@@ -314,50 +342,51 @@ nonisolated struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-nonisolated struct AISubtitleRequestItem: Sendable {
-    let localWorkID: UUID
-    let workTitle: String
-    let track: TrackNode
-    let existingSubtitleURL: URL?
-    let mode: AISubtitleTaskMode
+public struct AISubtitleTrackRecord: Codable, Equatable, Sendable {
+    public let trackKey: String
+    public let trackTitle: String
+    public let fileName: String
+    public let bilingual: Bool
+    public let source: AISubtitleVTTOrigin
+    public let languageCode: String
+    public let degradedCueCount: Int
+    public let updatedAt: Date
 
-    init(
-        localWorkID: UUID,
-        workTitle: String = "",
-        track: TrackNode,
-        existingSubtitleURL: URL?,
-        mode: AISubtitleTaskMode
+    public init(
+        trackKey: String,
+        trackTitle: String,
+        fileName: String,
+        bilingual: Bool,
+        source: AISubtitleVTTOrigin,
+        languageCode: String,
+        degradedCueCount: Int,
+        updatedAt: Date
     ) {
-        self.localWorkID = localWorkID
-        self.workTitle = workTitle
-        self.track = track
-        self.existingSubtitleURL = existingSubtitleURL
-        self.mode = mode
+        self.trackKey = trackKey
+        self.trackTitle = trackTitle
+        self.fileName = fileName
+        self.bilingual = bilingual
+        self.source = source
+        self.languageCode = languageCode
+        self.degradedCueCount = degradedCueCount
+        self.updatedAt = updatedAt
     }
-}
 
-nonisolated struct AISubtitleTrackRecord: Codable, Equatable, Sendable {
-    let trackKey: String
-    let trackTitle: String
-    let fileName: String
-    let bilingual: Bool
-    let source: AISubtitleVTTOrigin
-    let languageCode: String
-    let degradedCueCount: Int
-    let updatedAt: Date
-
-    var badgeText: String {
+    public var badgeText: String {
         bilingual ? "AI 双语" : "AI 字幕"
     }
 }
 
-nonisolated struct AISubtitleWorkManifest: Codable, Equatable, Sendable {
-    var records: [String: AISubtitleTrackRecord] = [:]
+public struct AISubtitleWorkManifest: Codable, Equatable, Sendable {
+    public var records: [String: AISubtitleTrackRecord]
+
+    public init(records: [String: AISubtitleTrackRecord] = [:]) {
+        self.records = records
+    }
 }
 
-nonisolated enum AISubtitleKey {
-    static func trackKey(for track: TrackNode) -> String {
-        let raw = track.hash ?? track.playbackURL?.lastPathComponent ?? track.title
-        return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+public enum AISubtitleKey {
+    public static func trackKey(raw: String) -> String {
+        SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 }
