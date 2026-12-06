@@ -1,5 +1,11 @@
 # 更新记录
 
+## 1.7.8
+
+- 修复实机生成 AI 字幕时 CoreML E5 运行时崩溃（`MLE5BindEmptyMemoryObjectToPort` / `SIGABRT`）：移除 `CoreML` 依赖与 `SileroVAD.mlpackage`，改用纯 Swift + `Accelerate`（`vDSP_mmul`）加载 `SileroVADWeights.bin` 并以流式 512 采样窗口执行 Silero VAD 推理，同时消除整轨 PCM 内存常驻。
+
+GitHub Release 提供未签名 IPA，需自行签名后侧载。
+
 ## 1.7.7
 
 - 修复 `HybridSubtitleAligner` 对 4 字符短读音台词的误吸附问题：将 `qLen >= 4` 的高置信度最小命中字符数收紧至 3，并统一以 `isHighConfidence` 驱动 VAD 边界兜底，避免气声短句被远处杂散词错误匹配。
