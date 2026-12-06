@@ -1,0 +1,30 @@
+{
+  "configurations" : [
+    {
+      "id" : "11111111-1111-1111-1111-111111111111",
+      "name" : "Configuration 1",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "codeCoverage" : true,
+    "targetForVariableExpansion" : {
+      "containerPath" : "container:Wisimi.xcodeproj",
+      "identifier" : "000000000000000100000000",
+      "name" : "Wisimi"
+    }
+  },
+  "testTargets" : [
+    {
+      "parallelizable" : false,
+      "target" : {
+        "containerPath" : "container:Wisimi.xcodeproj",
+        "identifier" : "000000000000000200000000",
+        "name" : "WisimiTests"
+      }
+    }
+  ],
+  "version" : 1
+}

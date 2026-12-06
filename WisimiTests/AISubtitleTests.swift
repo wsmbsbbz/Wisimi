@@ -632,7 +632,8 @@ struct AISubtitleTests {
         #expect(totalFrames > 0)
     }
 
-    @Test func acousticChunkerPlansSilenceValleysAndOverlapFallback() async throws {
+    @Test(.tags(.deviceSmoke))
+    func acousticChunkerPlansSilenceValleysAndOverlapFallback() async throws {
         let root = try Self.makeTempDir("chunker")
         defer { try? FileManager.default.removeItem(at: root) }
 
