@@ -47,6 +47,12 @@ jobs:
           xcodebuild -version | grep -q '^Xcode 27\.'
           xcodebuild -showsdks | grep -Eq 'iphoneos27\.[0-9]+'
 
+      - name: Run WisimiCore SwiftPM tests with coverage
+        run: |
+          swift test --package-path Packages/WisimiCore --enable-code-coverage
+          SPM_CODECOV=$(swift test --package-path Packages/WisimiCore --show-codecov-path)
+          echo "SPM_CODECOV=$SPM_CODECOV" >> "$GITHUB_ENV"
+
       - name: Run unit and integration tests with coverage
         run: |
           rm -rf "$RUNNER_TEMP/TestResult.xcresult"
@@ -64,7 +70,7 @@ jobs:
             CODE_SIGN_IDENTITY=""
 
       - name: Enforce core module coverage gate
-        run: python3 scripts/check-coverage.py "$RUNNER_TEMP/TestResult.xcresult"
+        run: python3 scripts/check-coverage.py "$RUNNER_TEMP/TestResult.xcresult" --spm-codecov "$SPM_CODECOV"
 
       - name: Build unsigned app
         run: |
