@@ -25,5 +25,6 @@ struct VideoSurface: UIViewRepresentable {
 
 final class VideoSurfaceView: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
+    // swiftlint:disable:next force_cast
     var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
 }

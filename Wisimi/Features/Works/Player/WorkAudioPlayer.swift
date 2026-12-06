@@ -1,3 +1,5 @@
+// swiftlint:disable file_length type_body_length
+// Phase 3 refactor target
 import AVFoundation
 import Combine
 import Foundation
