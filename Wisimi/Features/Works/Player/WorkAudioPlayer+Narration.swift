@@ -1,0 +1,176 @@
+import AVFoundation
+import Foundation
+import WisimiCore
+
+enum NarrationState: Equatable {
+    case off
+    case enabled
+    case preparing
+    case fallback
+    case failed(String)
+}
+
+extension WorkAudioPlayer {
+    func setNarrationEnabled(_ enabled: Bool) {
+        narrationSettings.isEnabled = enabled
+    }
+
+    func toggleNarration() {
+        narrationSettings.isEnabled.toggle()
+    }
+
+    func syncNarration() {
+        guard narrationSettings.isEnabled, playbackState == .playing, let currentTrack else {
+            stopNarration(clearLast: false)
+            return
+        }
+        guard let currentSubtitleIndex, subtitles.indices.contains(currentSubtitleIndex) else {
+            stopNarration(clearLast: true)
+            setNarrationState(.enabled)
+            return
+        }
+
+        let subtitle = subtitles[currentSubtitleIndex]
+        let text = subtitle.narrationText
+        guard !text.isEmpty else {
+            stopNarration(clearLast: true)
+            setNarrationState(.enabled)
+            return
+        }
+
+        let synthesisRequest = narrationSettings.synthesisRequest(text: text)
+        let narrationID = "\(currentTrack.id)|\(subtitle.start)|\(TTSCache.fingerprint(for: synthesisRequest))"
+        guard lastNarrationID != narrationID else { return }
+        lastNarrationID = narrationID
+        stopNarration(clearLast: false)
+        let cutoff = narrationCutoff(forSubtitleAt: currentSubtitleIndex)
+        let cached = synthesis.cachedAudio(for: synthesisRequest, hasCredential: narrationSettings.isOpenRouterConfigured)
+        setNarrationState(cached != nil ? .enabled : .preparing)
+        narrationTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let audio = try await self.synthesizeWithFallback(synthesisRequest)
+                guard !Task.isCancelled else { return }
+                guard self.narrationSettings.isEnabled,
+                      self.playbackState == .playing,
+                      self.currentNarrationID() == narrationID else { return }
+                self.setNarrationState(audio.isFallback ? .fallback : .enabled)
+                if let notice = audio.notice { self.narrationSettings.runtimeNotice = notice }
+                let item = AVPlayerItem(url: audio.url)
+                self.narrationPlayer.replaceCurrentItem(with: item)
+                self.narrationPlayer.volume = Float(self.narrationSettings.volume)
+                self.narrationPlayer.play()
+                self.scheduleNarrationCutoff(at: cutoff, narrationID: narrationID)
+            } catch {
+                guard !Task.isCancelled else { return }
+                guard self.currentNarrationID() == narrationID else { return }
+                self.setNarrationState(.failed(error.localizedDescription))
+                self.narrationSettings.runtimeNotice = "旁白生成失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    func stopNarration(clearLast: Bool) {
+        narrationTask?.cancel()
+        narrationTask = nil
+        narrationCutoffTask?.cancel()
+        narrationCutoffTask = nil
+        narrationPlayer.pause()
+        narrationPlayer.replaceCurrentItem(with: nil)
+        if clearLast {
+            lastNarrationID = nil
+        }
+    }
+
+    func prefetchUpcomingNarration() {
+        guard narrationSettings.isEnabled, playbackState == .playing, let currentSubtitleIndex else { return }
+        let indices = Self.prefetchIndices(after: currentSubtitleIndex, subtitleCount: subtitles.count)
+        for index in indices {
+            prefetchNarration(at: index)
+        }
+    }
+
+    func prefetchNarration(at index: Int) {
+        guard subtitles.indices.contains(index) else { return }
+        let subtitle = subtitles[index]
+        let text = subtitle.narrationText
+        guard !text.isEmpty else { return }
+
+        let synthesisRequest = narrationSettings.synthesisRequest(text: text)
+        if synthesis.cachedAudio(for: synthesisRequest, hasCredential: narrationSettings.isOpenRouterConfigured) != nil {
+            return
+        }
+        guard prefetchTasks[subtitle.id] == nil else { return }
+
+        prefetchTasks[subtitle.id] = Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.synthesizeWithFallback(synthesisRequest)
+            } catch {
+                // Current playback will surface a remembered failure, without hot-loop retries.
+            }
+        }
+    }
+
+    func cancelPrefetchTasks() {
+        for task in prefetchTasks.values {
+            task.cancel()
+        }
+        prefetchTasks = [:]
+        synthesis.cancelPending()
+    }
+
+    func scheduleNarrationCutoff(at cutoff: TimeInterval, narrationID: String) {
+        narrationCutoffTask?.cancel()
+        let delay = max(0, cutoff - position)
+        narrationCutoffTask = Task {
+            do {
+                try await Task.sleep(for: .seconds(delay))
+            } catch {
+                return
+            }
+            await MainActor.run {
+                guard self.currentNarrationID() == narrationID else { return }
+                self.stopNarration(clearLast: false)
+            }
+        }
+    }
+
+    func narrationCutoff(forSubtitleAt index: Int) -> TimeInterval {
+        PlayerTimelineIndex.narrationCutoff(forSubtitleAt: index, in: subtitles, trackDuration: duration)
+    }
+
+    func currentNarrationID() -> String? {
+        guard let currentTrack,
+              let currentSubtitleIndex,
+              subtitles.indices.contains(currentSubtitleIndex) else { return nil }
+        let subtitle = subtitles[currentSubtitleIndex]
+        let text = subtitle.narrationText
+        guard !text.isEmpty else { return nil }
+        let request = narrationSettings.synthesisRequest(text: text)
+        return "\(currentTrack.id)|\(subtitle.start)|\(TTSCache.fingerprint(for: request))"
+    }
+
+    func reloadNarrationConfiguration() {
+        stopNarration(clearLast: true)
+        cancelPrefetchTasks()
+        synthesis.reset()
+        setNarrationState(narrationSettings.isEnabled ? .enabled : .off)
+        syncNarration()
+        prefetchUpcomingNarration()
+    }
+
+    func resetOpenRouterSession() {
+        synthesis.reset()
+    }
+
+    func retryNarration() {
+        narrationSettings.runtimeNotice = nil
+        reloadNarrationConfiguration()
+    }
+
+    func synthesizeWithFallback(_ request: TTSSynthesisRequest) async throws -> TTSCoordinator.Audio {
+        let credential = request.model == .edge ? nil : try narrationSettings.openRouterToken()
+        return try await synthesis.audio(for: request, credential: credential)
+    }
+}
