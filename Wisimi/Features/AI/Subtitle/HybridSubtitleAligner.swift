@@ -291,7 +291,7 @@ nonisolated enum HybridSubtitleAligner {
         }
 
         var aligned = cues
-        var confidences = Array(repeating: 0.0, count: cues.count)
+        var isHighConfidence = Array(repeating: false, count: cues.count)
 
         for (ci, cue) in cues.enumerated() {
             let span = cueSpans[ci]
@@ -316,9 +316,11 @@ nonisolated enum HybridSubtitleAligner {
             }
 
             let conf = Double(clusteredQ.count) / Double(qLen)
-            confidences[ci] = conf
+            let minMatchedChars = qLen >= 4 ? 3 : 2
+            let highConf = clusteredQ.count >= minMatchedChars && conf >= highConfidenceThreshold
+            isHighConfidence[ci] = highConf
 
-            if clusteredQ.count >= 2, conf >= highConfidenceThreshold,
+            if highConf,
                let firstQ = clusteredQ.first, let lastQ = clusteredQ.last,
                let firstR = matchedRForQ[firstQ], let lastR = matchedRForQ[lastQ] {
                 let firstOffset = firstQ - span.start
@@ -335,9 +337,9 @@ nonisolated enum HybridSubtitleAligner {
             }
         }
 
-        let highIndices = confidences.indices.filter { confidences[$0] >= highConfidenceThreshold }
+        let highIndices = isHighConfidence.indices.filter { isHighConfidence[$0] }
         for i in aligned.indices {
-            if confidences[i] < highConfidenceThreshold {
+            if !isHighConfidence[i] {
                 var candStart = aligned[i].start
                 var candEnd = aligned[i].end
                 if i < vadFallbackCues.count, vadFallbackCues[i].originalText == aligned[i].originalText {
