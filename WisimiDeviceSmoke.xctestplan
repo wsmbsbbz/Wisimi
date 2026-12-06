@@ -1,0 +1,35 @@
+{
+  "configurations" : [
+    {
+      "id" : "22222222-2222-2222-2222-222222222222",
+      "name" : "Configuration 1",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "targetForVariableExpansion" : {
+      "containerPath" : "container:Wisimi.xcodeproj",
+      "identifier" : "000000000000000100000000",
+      "name" : "Wisimi"
+    }
+  },
+  "testTargets" : [
+    {
+      "parallelizable" : false,
+      "selectedTags" : {
+        "includeXCTests" : false,
+        "tags" : [
+          ".deviceSmoke"
+        ]
+      },
+      "target" : {
+        "containerPath" : "container:Wisimi.xcodeproj",
+        "identifier" : "000000000000000200000000",
+        "name" : "WisimiTests"
+      }
+    }
+  ],
+  "version" : 1
+}

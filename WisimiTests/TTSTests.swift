@@ -336,7 +336,8 @@ struct TTSTests {
         withExtendedLifetime(subscription) {}
     }
 
-    @Test func keychainItemAndErrorMapping() throws {
+    @Test(.tags(.deviceSmoke))
+    func keychainItemAndErrorMapping() throws {
         let keychain = InMemoryKeychain()
         let store = KeychainItem(
             service: "wisimi.refactor.\(UUID().uuidString)",

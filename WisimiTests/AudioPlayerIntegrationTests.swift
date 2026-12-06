@@ -57,12 +57,14 @@ struct AudioPlayerIntegrationTests {
         try await player.runVideoChecks()
     }
 
-    @Test func playbackAndSleepTimerIntegration() async throws {
+    @Test(.tags(.deviceSmoke))
+    func playbackAndSleepTimerIntegration() async throws {
         let player = Self.makePlayer()
         try await player.runPlaybackChecks()
     }
 
-    @Test func localMediaAndCachedNarration() async throws {
+    @Test(.tags(.deviceSmoke))
+    func localMediaAndCachedNarration() async throws {
         let player = Self.makePlayer()
         try await player.runLocalMediaChecks(mp3: TestFixtures.silenceMP3URL)
     }

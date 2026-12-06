@@ -1,10 +1,15 @@
-.PHONY: test lint snap
+.PHONY: test lint snap smoke-device pull-crash release
 
 SCREEN ?= player
 SIM_DEVICE ?=
 SNAP_DELAY ?= 7
 SNAP_DIR := .build/snap
 DERIVED_SIM := .build/DerivedDataSim
+CRASH_DIR := .build/crashes
+DEVICE_UDID ?=
+IPS ?=
+VERSION ?=
+DRY_RUN ?= 0
 
 test:
 	swift test --package-path Packages/WisimiCore --enable-code-coverage
@@ -33,3 +38,78 @@ snap:
 	sleep "$(SNAP_DELAY)"; \
 	xcrun simctl io "$$UDID" screenshot "$(SNAP_DIR)/$(SCREEN).png"; \
 	echo "Saved screenshot: $(SNAP_DIR)/$(SCREEN).png"
+
+smoke-device:
+	@set -euo pipefail; \
+	UDID="$(DEVICE_UDID)"; \
+	if [ -z "$$UDID" ]; then \
+		TMP_JSON=$$(mktemp); \
+		trap 'rm -f "$$TMP_JSON"' EXIT; \
+		xcrun devicectl list devices --json-output "$$TMP_JSON" >/dev/null; \
+		UDID=$$(/usr/bin/python3 -c 'import json,sys; data=json.load(open(sys.argv[1])); devs=[d for d in data.get("result",{}).get("devices",[]) if d.get("hardwareProperties",{}).get("reality")=="physical" and d.get("hardwareProperties",{}).get("platform")=="iOS" and d.get("connectionProperties",{}).get("tunnelState")=="connected"]; sys.exit("No connected physical iOS device found") if not devs else print(devs[0]["hardwareProperties"]["udid"])' "$$TMP_JSON"); \
+	fi; \
+	echo "Running WisimiDeviceSmoke on physical device $$UDID"; \
+	xcodebuild test -project Wisimi.xcodeproj -scheme Wisimi -testPlan WisimiDeviceSmoke -destination "id=$$UDID"
+
+pull-crash:
+	@set -euo pipefail; \
+	if [ -n "$(IPS)" ]; then \
+		/usr/bin/python3 scripts/summarize-crash.py "$(IPS)"; \
+		exit 0; \
+	fi; \
+	mkdir -p "$(CRASH_DIR)"; \
+	TMP_JSON=$$(mktemp); \
+	TMP_FILES=$$(mktemp); \
+	trap 'rm -f "$$TMP_JSON" "$$TMP_FILES"' EXIT; \
+	xcrun devicectl list devices --json-output "$$TMP_JSON" >/dev/null; \
+	COREDEV_ID=$$(DEVICE_UDID="$(DEVICE_UDID)" /usr/bin/python3 -c 'import json,os,sys; data=json.load(open(sys.argv[1])); target=os.environ.get("DEVICE_UDID","").strip(); devs=[d for d in data.get("result",{}).get("devices",[]) if d.get("hardwareProperties",{}).get("reality")=="physical" and d.get("hardwareProperties",{}).get("platform")=="iOS" and d.get("connectionProperties",{}).get("tunnelState")=="connected" and (not target or d.get("hardwareProperties",{}).get("udid")==target)]; sys.exit("No connected physical iOS device found") if not devs else print(devs[0]["identifier"])' "$$TMP_JSON"); \
+	xcrun devicectl device info files --device "$$COREDEV_ID" --domain-type systemCrashLogs --json-output "$$TMP_FILES" >/dev/null; \
+	LATEST=$$(/usr/bin/python3 -c 'import json,os,sys; data=json.load(open(sys.argv[1])); files=[f.get("relativePath") or f.get("name","") for f in data.get("result",{}).get("files",[]) if "Wisimi" in os.path.basename(f.get("relativePath") or f.get("name","")) and (f.get("relativePath") or f.get("name","")).endswith(".ips")]; files.sort(key=os.path.basename); sys.exit("No Wisimi-*.ips found on device") if not files else print(files[-1])' "$$TMP_FILES"); \
+	OUT_PATH="$(CRASH_DIR)/$$(basename "$$LATEST")"; \
+	xcrun devicectl device copy from --device "$$COREDEV_ID" --domain-type systemCrashLogs --source "$$LATEST" --destination "$$OUT_PATH"; \
+	echo "Pulled crash report: $$OUT_PATH"; \
+	/usr/bin/python3 scripts/summarize-crash.py "$$OUT_PATH"
+
+release:
+	@set -euo pipefail; \
+	if [ -z "$(VERSION)" ]; then \
+		echo "Usage: make release VERSION=x.y.z [DRY_RUN=1]" >&2; \
+		exit 2; \
+	fi; \
+	/usr/bin/python3 -c 'import re,sys; ver=sys.argv[1]; sys.exit("Release blocked: invalid version format "+ver) if not re.match(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$$", ver) else None' "$(VERSION)"; \
+	if [ -n "$$(git status --porcelain)" ]; then \
+		echo "Working tree is not clean. Commit or stash changes first." >&2; \
+		exit 1; \
+	fi; \
+	BRANCH=$$(git rev-parse --abbrev-ref HEAD); \
+	if [ "$$BRANCH" != "main" ]; then \
+		echo "Release blocked: current branch is '$$BRANCH', expected 'main'." >&2; \
+		exit 1; \
+	fi; \
+	if git rev-parse -q --verify "refs/tags/v$(VERSION)" >/dev/null; then \
+		echo "Release blocked: tag v$(VERSION) already exists." >&2; \
+		exit 1; \
+	fi; \
+	git fetch origin main --quiet; \
+	LOCAL_SHA=$$(git rev-parse HEAD); \
+	REMOTE_SHA=$$(git rev-parse origin/main); \
+	if [ "$$LOCAL_SHA" != "$$REMOTE_SHA" ]; then \
+		echo "Release blocked: HEAD ($$LOCAL_SHA) differs from origin/main ($$REMOTE_SHA)." >&2; \
+		exit 1; \
+	fi; \
+	if ! grep -Fq "MARKETING_VERSION = $(VERSION);" Wisimi.xcodeproj/project.pbxproj; then \
+		echo "Release blocked: MARKETING_VERSION in project.pbxproj does not match $(VERSION)." >&2; \
+		exit 1; \
+	fi; \
+	/usr/bin/python3 -c 'import sys; ver=sys.argv[1]; lines=[l.strip() for l in open("CHANGELOG.md", encoding="utf-8")]; ok=any(l in (f"## {ver}", f"## [{ver}]") or l.startswith((f"## {ver} ", f"## [{ver}] ")) for l in lines); sys.exit(f"Release blocked: CHANGELOG.md is missing section for {ver}.") if not ok else None' "$(VERSION)"; \
+	CI_OK=$$(gh run list --workflow ios-ci.yml --commit "$$LOCAL_SHA" --json status,conclusion | /usr/bin/python3 -c 'import json,sys; runs=json.load(sys.stdin); print("1" if any(r.get("status")=="completed" and r.get("conclusion")=="success" for r in runs) else "0")'); \
+	if [ "$$CI_OK" != "1" ]; then \
+		echo "Release blocked: no green iOS CI run found for commit $$LOCAL_SHA." >&2; \
+		exit 1; \
+	fi; \
+	if [ "$(DRY_RUN)" = "1" ]; then \
+		echo "Release preflight PASSED for v$(VERSION) at $$LOCAL_SHA (DRY_RUN=1)"; \
+		exit 0; \
+	fi; \
+	git tag -a "v$(VERSION)" -m "Release v$(VERSION)"; \
+	git push origin "v$(VERSION)"
