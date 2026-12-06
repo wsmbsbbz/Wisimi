@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.7.6
+
+- 重构 AI 字幕声学切片与时间轴对齐架构：引入端侧 CoreML Silero VAD 将云端听译切片由 `110s` RMS 长窗缩短至 `15~38s` 静音谷底短窗并校准真实首帧 PTS；结合 `SpeechTranscriber` 词级读音对齐与 Silero VAD 边界兜底/修尾消除长音轨漂移。
+- 优化默认云端推理成本与长句拆分：`google/gemini-3.8-flash` 默认 `reasoning.effort` 调整为 `minimal` 并注入 VAD 区间锚点，长句拆分优先吸附声学停顿边界。
+- 修复播放器静音期字幕滞留：`WorkAudioPlayer.currentSubtitleIndex(at:in:)` 结合字幕结束时间与 `0.35s` 视觉缓释窗口退场，纯声效与长停顿区间不再挂留上一句字幕。
+
+GitHub Release 提供未签名 IPA，需自行签名后侧载。
+
 ## 1.7.5
 
 - 新增 AI 字幕后台/锁屏续跑与全链路断点续传：集成 `BGContinuedProcessingTask` 在后台及锁屏延续生成并同步系统进度，音频播放期间不再被短时后台配额误停；为 Apple 离线语音识别、OpenRouter 翻译与系统离线翻译补齐按分段/按批断点落盘；区分用户主动暂停与系统挂起，回前台或恢复播放自动无感续传，并在后台完成时发送通知。
