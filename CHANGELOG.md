@@ -1,5 +1,11 @@
 # 更新记录
 
+## 1.7.7
+
+- 修复 `HybridSubtitleAligner` 对 4 字符短读音台词的误吸附问题：将 `qLen >= 4` 的高置信度最小命中字符数收紧至 3，并统一以 `isHighConfidence` 驱动 VAD 边界兜底，避免气声短句被远处杂散词错误匹配。
+
+GitHub Release 提供未签名 IPA，需自行签名后侧载。
+
 ## 1.7.6
 
 - 重构 AI 字幕声学切片与时间轴对齐架构：引入端侧 CoreML Silero VAD 将云端听译切片由 `110s` RMS 长窗缩短至 `15~38s` 静音谷底短窗并校准真实首帧 PTS；结合 `SpeechTranscriber` 词级读音对齐与 Silero VAD 边界兜底/修尾消除长音轨漂移。
