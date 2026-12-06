@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.7.9
+
+- 架构重构与核心解耦：抽出本地 Swift Package `WisimiCore`（动态库嵌入 App），将字幕解析、Silero VAD、时间轴对齐、下载队列状态机、AI 字幕任务状态与播放器时间轴索引下沉为可独立秒级测试的纯 Swift 核心模块。
+- 代码模块化治理：拆分播放器、播放页、下载管理、语音转写与 AI 字幕存储 5 个大文件为高内聚单职责模块。
+- 工程质量与发版门禁升级：接入 `SwiftLint` / `SwiftFormat`、核心模块 `>= 80%` 覆盖率门禁、`WisimiDeviceSmoke` 真机冒烟测试计划及统一 `Makefile` 验证与发布流程。
+
+GitHub Release 提供未签名 IPA，需自行签名后侧载。
+
 ## 1.7.8
 
 - 修复实机生成 AI 字幕时 CoreML E5 运行时崩溃（`MLE5BindEmptyMemoryObjectToPort` / `SIGABRT`）：移除 `CoreML` 依赖与 `SileroVAD.mlpackage`，改用纯 Swift + `Accelerate`（`vDSP_mmul`）加载 `SileroVADWeights.bin` 并以流式 512 采样窗口执行 Silero VAD 推理，同时消除整轨 PCM 内存常驻。
