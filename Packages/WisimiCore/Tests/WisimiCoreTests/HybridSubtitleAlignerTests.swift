@@ -120,18 +120,22 @@ struct HybridSubtitleAlignerTests {
                 monotonicCursor = end
             }
 
-            let mono = HybridSubtitleAligner.enforceMonotonic(overlappingCues)
-            #expect(mono.count == overlappingCues.count)
-            for idx in mono.indices {
-                #expect(mono[idx].start >= 0)
-                #expect(mono[idx].end >= mono[idx].start + SubtitleCueSegmenter.minCueDuration - 1e-6)
-                if idx + 1 < mono.count {
-                    #expect(mono[idx].start + 0.05 <= mono[idx + 1].start + 1e-6)
-                    if mono[idx + 1].start - mono[idx].start >= SubtitleCueSegmenter.minCueDuration - 1e-6 {
-                        #expect(mono[idx].end <= mono[idx + 1].start + 1e-6)
+            func assertMonotonicContract(_ lines: [SubtitleLine]) {
+                for idx in lines.indices {
+                    #expect(lines[idx].start >= 0)
+                    #expect(lines[idx].end >= lines[idx].start + SubtitleCueSegmenter.minCueDuration - 1e-6)
+                    if idx + 1 < lines.count {
+                        #expect(lines[idx].start + 0.05 <= lines[idx + 1].start + 1e-6)
+                        if lines[idx + 1].start - lines[idx].start >= SubtitleCueSegmenter.minCueDuration - 1e-6 {
+                            #expect(lines[idx].end <= lines[idx + 1].start + 1e-6)
+                        }
                     }
                 }
             }
+
+            let mono = HybridSubtitleAligner.enforceMonotonic(overlappingCues)
+            #expect(mono.count == overlappingCues.count)
+            assertMonotonicContract(mono)
 
             var vadCursor = 0.0
             var vads: [SpeechInterval] = []
@@ -155,12 +159,7 @@ struct HybridSubtitleAlignerTests {
 
             let dpAligned = HybridSubtitleAligner.dpVADAlignChunk(sortedCues, vadIntervals: vads, chunkOffset: 0)
             #expect(dpAligned.count == sortedCues.count)
-            for idx in dpAligned.indices {
-                #expect(dpAligned[idx].start >= 0 && dpAligned[idx].end >= dpAligned[idx].start)
-                if idx + 1 < dpAligned.count {
-                    #expect(dpAligned[idx].end <= dpAligned[idx + 1].start + 1e-6)
-                }
-            }
+            assertMonotonicContract(dpAligned)
 
             let hybrid = HybridSubtitleAligner.align(
                 cues: sortedCues,
@@ -170,12 +169,7 @@ struct HybridSubtitleAlignerTests {
                 language: .japanese
             )
             #expect(hybrid.count == sortedCues.count)
-            for idx in hybrid.indices {
-                #expect(hybrid[idx].start >= 0 && hybrid[idx].end >= hybrid[idx].start)
-                if idx + 1 < hybrid.count {
-                    #expect(hybrid[idx].end <= hybrid[idx + 1].start + 1e-6)
-                }
-            }
+            assertMonotonicContract(hybrid)
         }
     }
 }
