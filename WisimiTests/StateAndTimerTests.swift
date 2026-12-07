@@ -432,7 +432,7 @@ struct StateAndTimerTests {
         HTTPStub.hold = nil
     }
 
-    @Test func playbackSnapshotStoreAndTrackBrowserSupport() async throws {
+    @Test func playbackSnapshotStoreAndTrackBrowserSupport() throws {
         let suiteName = "Wisimi.snapshot-test.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
