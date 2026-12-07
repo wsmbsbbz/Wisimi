@@ -1,0 +1,175 @@
+import Foundation
+import Testing
+@testable import WisimiCore
+
+private final class CatalogHTTPStub: URLProtocol, @unchecked Sendable {
+    private static let lock = NSLock()
+    nonisolated(unsafe) static var handler: (@Sendable (URLRequest) throws -> (Int, Data))?
+
+    static func setHandler(_ newHandler: (@Sendable (URLRequest) throws -> (Int, Data))?) {
+        lock.lock()
+        handler = newHandler
+        lock.unlock()
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.lock.lock()
+        let currentHandler = Self.handler
+        Self.lock.unlock()
+
+        guard let currentHandler else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
+        do {
+            let (status, data) = try currentHandler(request)
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: status,
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+@Suite("OpenRouterCatalogService", .serialized)
+struct OpenRouterCatalogServiceTests {
+    private static func makeSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CatalogHTTPStub.self]
+        return URLSession(configuration: config)
+    }
+
+    @Test
+    func modelPricingHintsAndCapabilityHelpers() {
+        let freeModel = OpenRouterModelInfo(
+            id: "free/model",
+            name: "Free",
+            contextLength: 512,
+            promptPricePerToken: 0,
+            completionPricePerToken: 0,
+            audioPricePerToken: 0,
+            inputModalities: [],
+            outputModalities: [],
+            supportedParameters: []
+        )
+        #expect(freeModel.supportsTextChat)
+        #expect(!freeModel.supportsAudioInput)
+        #expect(freeModel.isFree)
+        #expect(freeModel.hourlyMultimodalSubtitlePriceHint == "免费")
+        #expect(freeModel.hourlyTranslationPriceHint == "免费")
+        #expect(freeModel.contextLengthText == "512 ctx")
+
+        let microModel = OpenRouterModelInfo(
+            id: "micro/model",
+            name: "Micro",
+            contextLength: 32_000,
+            promptPricePerToken: 1e-9,
+            completionPricePerToken: 1e-9,
+            audioPricePerToken: nil,
+            inputModalities: ["text", "audio"],
+            outputModalities: ["text"],
+            supportedParameters: ["reasoning"]
+        )
+        #expect(microModel.supportsTextChat)
+        #expect(microModel.supportsAudioInput)
+        #expect(!microModel.isFree)
+        #expect(microModel.hourlyMultimodalSubtitlePriceHint == "约 <$0.001/小时")
+        #expect(microModel.hourlyTranslationPriceHint == "约 <$0.001/小时")
+        #expect(microModel.contextLengthText == "32K ctx")
+
+        let milliModel = OpenRouterModelInfo(
+            id: "milli/model",
+            name: "Milli",
+            contextLength: 2_000_000,
+            promptPricePerToken: 0.00000005,
+            completionPricePerToken: 0.0000001,
+            audioPricePerToken: 0.00000005,
+            inputModalities: ["text"],
+            outputModalities: ["text"],
+            supportedParameters: []
+        )
+        #expect(milliModel.hourlyMultimodalSubtitlePriceHint == "约 $0.008/小时")
+        #expect(milliModel.hourlyTranslationPriceHint == "约 $0.002/小时")
+        #expect(milliModel.contextLengthText == "2M ctx")
+
+        let unpriced = OpenRouterModelInfo(
+            id: "unknown/model",
+            name: "Unknown",
+            contextLength: nil,
+            promptPricePerToken: nil,
+            completionPricePerToken: nil,
+            audioPricePerToken: nil,
+            inputModalities: ["image"],
+            outputModalities: ["audio"],
+            supportedParameters: []
+        )
+        #expect(!unpriced.supportsTextChat)
+        #expect(unpriced.hourlyMultimodalSubtitlePriceHint == nil)
+        #expect(unpriced.hourlyTranslationPriceHint == nil)
+        #expect(unpriced.contextLengthText == nil)
+    }
+
+    @Test
+    func fetchCachePersistenceAndErrorFallback() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisimi-catalog-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer {
+            CatalogHTTPStub.setHandler(nil)
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        let cacheURL = tempDir.appendingPathComponent("cache.json")
+
+        let envelopeJSON = """
+        {
+          "data": [
+            {
+              "id": "google/gemini-3.8-flash",
+              "name": "Gemini 3.8 Flash",
+              "context_length": 1048576,
+              "pricing": { "prompt": "0.000001", "completion": "0.000002", "audio": "0.000001" },
+              "architecture": { "input_modalities": ["text", "audio"], "output_modalities": ["text"] },
+              "supported_parameters": ["temperature"]
+            }
+          ]
+        }
+        """
+
+        // Failure with no cache returns empty list cleanly
+        CatalogHTTPStub.setHandler { _ in (503, Data()) }
+        let emptyService = OpenRouterCatalogService(session: Self.makeSession(), cacheURL: cacheURL, ttl: 3600)
+        #expect(await emptyService.cachedModels().isEmpty)
+        #expect(await emptyService.loadModels().isEmpty)
+
+        // Successful fetch stores memory and disk cache
+        CatalogHTTPStub.setHandler { _ in (200, Data(envelopeJSON.utf8)) }
+        let fetched = await emptyService.loadModels()
+        #expect(fetched.count == 1)
+        #expect(fetched[0].id == "google/gemini-3.8-flash")
+        #expect(fetched[0].supportsAudioInput)
+
+        // New instance picks up disk cache without network call
+        CatalogHTTPStub.setHandler { _ in throw URLError(.notConnectedToInternet) }
+        let cachedService = OpenRouterCatalogService(session: Self.makeSession(), cacheURL: cacheURL, ttl: 3600)
+        let diskModels = await cachedService.cachedModels()
+        #expect(diskModels == fetched)
+        let loadedFromCache = await cachedService.loadModels(forceRefresh: false)
+        #expect(loadedFromCache == fetched)
+
+        // Force refresh on failure still falls back to cached models
+        let fallbackOnFailure = await cachedService.loadModels(forceRefresh: true)
+        #expect(fallbackOnFailure == fetched)
+    }
+}

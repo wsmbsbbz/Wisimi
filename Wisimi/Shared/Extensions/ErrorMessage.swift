@@ -1,6 +1,6 @@
 import Foundation
 
-extension Error {
+nonisolated extension Error {
     var userFacingMessage: String {
         if self is DecodingError { return "服务器返回的数据无法识别，请稍后重试" }
         guard let error = self as? URLError else { return localizedDescription }

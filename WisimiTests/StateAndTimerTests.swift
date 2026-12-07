@@ -475,8 +475,14 @@ struct StateAndTimerTests {
         let folderJSON = #"{"type":"folder","title":"Disc 1","hash":"f1","children":[\#(audioJSON)]}"#
         let folder = try JSONDecoder().decode(TrackNode.self, from: Data(folderJSON.utf8))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("wisimi-tb-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let downloads = DownloadStore(directory: directory, configuration: .ephemeral)
+        defer {
+            HTTPStub.reset()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        HTTPStub.respond = { _ in (404, "") }
+        let stubConfig = URLSessionConfiguration.ephemeral
+        stubConfig.protocolClasses = [HTTPStub.self]
+        let downloads = DownloadStore(directory: directory, configuration: stubConfig)
         defer { downloads.closeForCheck() }
         let aiStore = AISubtitleStore(
             queueURL: directory.appendingPathComponent("queue.json"),
@@ -581,5 +587,158 @@ struct StateAndTimerTests {
             aiSubtitles: aiStore
         )
         #expect(managedSupport.rowStatus(for: track)?.title == "字幕排队中")
+
+        let imageNode = try JSONDecoder().decode(
+            TrackNode.self,
+            from: Data(#"{"type":"image","title":"cover.jpg","hash":"img1","mediaDownloadUrl":"https://example.com/cover.jpg"}"#.utf8)
+        )
+        let textNode = try JSONDecoder().decode(
+            TrackNode.self,
+            from: Data(#"{"type":"text","title":"readme.txt","hash":"txt1","mediaDownloadUrl":"https://example.com/readme.txt"}"#.utf8)
+        )
+        let vttNode = try JSONDecoder().decode(
+            TrackNode.self,
+            from: Data(#"{"type":"text","title":"01.vtt","hash":"vtt1","mediaDownloadUrl":"https://example.com/01.vtt"}"#.utf8)
+        )
+        let secondAudio = try JSONDecoder().decode(
+            TrackNode.self,
+            from: Data(#"{"type":"audio","title":"02.mp3","hash":"t2","mediaStreamUrl":"https://example.com/02.mp3","mediaDownloadUrl":"https://example.com/02.mp3"}"#.utf8)
+        )
+        let workDetail = try JSONDecoder().decode(WorkDetail.self, from: Data(Self.workJSON.utf8))
+        let multiFolder = try JSONDecoder().decode(
+            TrackNode.self,
+            from: Data(#"{"type":"folder","title":"Bonus","hash":"f2","children":[]}"#.utf8)
+        )
+
+        var onlineSupport = TrackBrowserSupport(
+            tracks: [folder, multiFolder, imageNode, textNode, vttNode, secondAudio],
+            currentPath: [],
+            onlineWork: workDetail,
+            localWorkID: nil,
+            downloadManagedWorkID: nil,
+            hasBatchAISubtitleSelection: false,
+            downloads: downloads,
+            aiSubtitles: aiStore
+        )
+        #expect(!onlineSupport.isSingleRootFolder)
+        #expect(onlineSupport.currentPathID == "root")
+        #expect(onlineSupport.visiblePath.map(\.title) == ["/"])
+        #expect(onlineSupport.itemRows.count == 6)
+        #expect(onlineSupport.isAlreadyDownloaded(track))
+        #expect(!onlineSupport.isAlreadyDownloaded(secondAudio))
+
+        onlineSupport = TrackBrowserSupport(
+            tracks: [folder, multiFolder, imageNode, textNode, vttNode, secondAudio],
+            currentPath: [folder],
+            onlineWork: workDetail,
+            localWorkID: nil,
+            downloadManagedWorkID: nil,
+            hasBatchAISubtitleSelection: false,
+            downloads: downloads,
+            aiSubtitles: aiStore
+        )
+        #expect(onlineSupport.currentPathID == "0-f1")
+        #expect(onlineSupport.visiblePath.map(\.title) == ["/", "Disc 1"])
+
+        var onlineSelection: Set<String> = []
+        onlineSupport.toggleSelection([imageNode, textNode, secondAudio], selection: &onlineSelection)
+        #expect(onlineSupport.selectedFiles(selection: onlineSelection).count == 3)
+        #expect(onlineSupport.selectedPlayableTracks(selection: onlineSelection).isEmpty)
+
+        var managedSelection: Set<String> = [completedEntry.id.uuidString]
+        #expect(managedSupport.selectedEntries(selection: managedSelection).count == 1)
+        #expect(managedSupport.selectedPlayableTracks(selection: managedSelection).count == 1)
+        managedSupport.toggleSelection([folder], selection: &managedSelection)
+        #expect(managedSelection.isEmpty)
+
+        let downloadingEntry = DownloadEntry(
+            id: UUID(), key: DownloadStore.key(for: secondAudio, workID: 1),
+            workID: 1, localWorkID: workID, trackID: secondAudio.id, track: secondAudio,
+            relativePath: "02.mp3", state: .downloading, received: 50, expected: 100
+        )
+        let pausedEntry = DownloadEntry(
+            id: UUID(), key: DownloadStore.key(for: imageNode, workID: 1),
+            workID: 1, localWorkID: workID, trackID: imageNode.id, track: imageNode,
+            relativePath: "cover.jpg", state: .paused
+        )
+        let missingRemoteEntry = DownloadEntry(
+            id: UUID(), key: DownloadStore.key(for: textNode, workID: 1),
+            workID: 1, localWorkID: workID, trackID: textNode.id, track: textNode,
+            relativePath: "readme.txt", state: .completed
+        )
+        let failedRemoteEntry = DownloadEntry(
+            id: UUID(), key: DownloadStore.key(for: vttNode, workID: 1),
+            workID: 1, localWorkID: workID, trackID: vttNode.id, track: vttNode,
+            relativePath: "01.vtt", state: .failed, error: "net"
+        )
+        downloads.entries = [completedEntry, downloadingEntry, pausedEntry, missingRemoteEntry, failedRemoteEntry]
+
+        #expect(onlineSupport.rowStatus(for: track)?.title == "已下载")
+        #expect(onlineSupport.rowStatus(for: secondAudio)?.title == "下载中 50%")
+        #expect(onlineSupport.rowStatus(for: imageNode)?.title == "已暂停")
+        #expect(onlineSupport.rowStatus(for: textNode)?.title == "文件缺失")
+        #expect(onlineSupport.rowStatus(for: vttNode)?.title == "失败")
+        #expect(managedSupport.rowStatus(for: secondAudio)?.tone == .active)
+        #expect(managedSupport.rowStatus(for: imageNode)?.tone == .neutral)
+        #expect(managedSupport.rowStatus(for: textNode)?.tone == .failed)
+        #expect(managedSupport.rowStatus(for: vttNode)?.tone == .failed)
+
+        #expect(TrackTransferAction(entry: completedEntry, downloads: downloads) == nil)
+        let pauseAction = try #require(TrackTransferAction(entry: downloadingEntry, downloads: downloads))
+        #expect(pauseAction.shortTitle == "暂停" && pauseAction.symbol == "pause")
+        pauseAction.perform()
+        #expect(downloads.entries[1].state == .paused)
+
+        let resumeAction = try #require(TrackTransferAction(entry: pausedEntry, downloads: downloads))
+        #expect(resumeAction.shortTitle == "继续" && resumeAction.symbol == "play")
+        resumeAction.perform()
+        #expect(downloads.entries[2].state == .downloading)
+
+        let imagePreview = onlineSupport.preview(
+            for: TrackDisplayItem(id: "img", node: imageNode),
+            localEntry: nil
+        )
+        let textPreview = onlineSupport.preview(
+            for: TrackDisplayItem(id: "txt", node: textNode),
+            localEntry: nil
+        )
+        let audioPreview = onlineSupport.preview(
+            for: TrackDisplayItem(id: "aud", node: secondAudio),
+            localEntry: nil
+        )
+        #expect(imagePreview?.id == "image-img")
+        #expect(textPreview?.id == "text-txt")
+        #expect(audioPreview == nil)
+
+        for status in [AISubtitleJobStatus.transcribing, .paused, .failed, .completed] {
+            aiStore.jobs[0].status = status
+            _ = managedSupport.rowStatus(for: track)
+        }
+        let localOnlySupport = TrackBrowserSupport(
+            tracks: [track, vttNode, secondAudio],
+            currentPath: [],
+            onlineWork: nil,
+            localWorkID: workID,
+            downloadManagedWorkID: nil,
+            hasBatchAISubtitleSelection: false,
+            downloads: downloads,
+            aiSubtitles: aiStore
+        )
+        #expect(localOnlySupport.selectableFiles(in: [track]).isEmpty)
+        #expect(localOnlySupport.subtitleBadge(for: track) == "原配字幕")
+        #expect(localOnlySupport.subtitleBadge(for: secondAudio) == nil)
+        aiStore.recordsByWork[workID] = [
+            AISubtitleKey.trackKey(for: track): AISubtitleTrackRecord(
+                trackKey: AISubtitleKey.trackKey(for: track),
+                trackTitle: track.title,
+                fileName: "01.vtt",
+                bilingual: true,
+                source: .asr,
+                languageCode: "ja",
+                degradedCueCount: 0,
+                updatedAt: Date()
+            )
+        ]
+        #expect(localOnlySupport.subtitleBadge(for: track) == "AI 双语")
     }
 }

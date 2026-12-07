@@ -79,4 +79,116 @@ struct DownloadQueueCoreTests {
         }
         #expect((try? DownloadQueueCore.validateDownloadedFileSize(100, expectedTrackSize: 100)) == 100)
     }
+
+    @Test
+    func randomizedQueueOperationsAndProgressInvariants() {
+        let allStates: [DownloadEntryState] = [.downloading, .paused, .completed, .failed]
+        var prng = DeterministicPRNG(seed: 0xD00D_10AD_0002)
+
+        for _ in 0..<25 {
+            let workIDs = [UUID(), UUID()]
+            var items: [DownloadQueueItemSnapshot] = (0..<prng.nextInt(in: 2...12)).map { idx in
+                let expected = Int64(prng.nextInt(in: 0...10_000))
+                let received = Int64(prng.nextInt(in: -50...12_000))
+                return DownloadQueueItemSnapshot(
+                    id: UUID(),
+                    workID: idx + 1,
+                    localWorkID: workIDs[prng.nextInt(in: 0...1)],
+                    state: allStates[prng.nextInt(in: 0...(allStates.count - 1))],
+                    received: received,
+                    expected: expected
+                )
+            }
+
+            for _ in 0..<30 {
+                let targetIndex = prng.nextInt(in: 0...(items.count - 1))
+                let targetID = items[targetIndex].id
+                let workID = workIDs[prng.nextInt(in: 0...1)]
+                let snapshotBefore = items
+
+                switch prng.nextInt(in: 0...3) {
+                case 0:
+                    let changedAt = DownloadQueueCore.pause(id: targetID, in: &items)
+                    if snapshotBefore[targetIndex].state == .downloading {
+                        #expect(changedAt == targetIndex)
+                        #expect(items[targetIndex].state == .paused)
+                        #expect(DownloadQueueCore.pause(id: targetID, in: &items) == nil)
+                    } else {
+                        #expect(changedAt == nil)
+                    }
+                case 1:
+                    let changedIndices = DownloadQueueCore.pauseAll(localWorkID: workID, in: &items)
+                    let expected = snapshotBefore.indices.filter {
+                        snapshotBefore[$0].localWorkID == workID && snapshotBefore[$0].state == .downloading
+                    }
+                    #expect(changedIndices == expected)
+                    #expect(DownloadQueueCore.pauseAll(localWorkID: workID, in: &items).isEmpty)
+                    for idx in items.indices where snapshotBefore[idx].localWorkID != workID {
+                        #expect(items[idx].state == snapshotBefore[idx].state)
+                    }
+                case 2:
+                    let changedAt = DownloadQueueCore.resume(id: targetID, in: &items)
+                    if snapshotBefore[targetIndex].state == .paused || snapshotBefore[targetIndex].state == .failed {
+                        #expect(changedAt == targetIndex)
+                        #expect(items[targetIndex].state == .downloading)
+                        #expect(DownloadQueueCore.resume(id: targetID, in: &items) == nil)
+                    } else {
+                        #expect(changedAt == nil)
+                    }
+                default:
+                    let changedIndices = DownloadQueueCore.resumeAll(localWorkID: workID, in: &items)
+                    let expected = snapshotBefore.indices.filter {
+                        snapshotBefore[$0].localWorkID == workID
+                            && (snapshotBefore[$0].state == .paused || snapshotBefore[$0].state == .failed)
+                    }
+                    #expect(changedIndices == expected)
+                    #expect(DownloadQueueCore.resumeAll(localWorkID: workID, in: &items).isEmpty)
+                    for idx in items.indices where snapshotBefore[idx].localWorkID != workID {
+                        #expect(items[idx].state == snapshotBefore[idx].state)
+                    }
+                }
+
+                #expect(items.map(\.id) == snapshotBefore.map(\.id))
+
+                for item in items {
+                    let itemFraction = DownloadQueueCore.itemProgress(received: item.received, expected: item.expected)
+                    if item.expected <= 0 {
+                        #expect(itemFraction == nil)
+                    } else {
+                        let value = try? #require(itemFraction)
+                        #expect((value ?? -1) >= 0 && (value ?? 2) <= 1)
+                    }
+                }
+
+                let aggregate = DownloadQueueCore.aggregateProgress(for: items.map { ($0.received, $0.expected) })
+                let validItems = items.filter { $0.expected > 0 }
+                if validItems.isEmpty {
+                    #expect(aggregate == nil)
+                } else if let aggregate {
+                    #expect(aggregate >= 0 && aggregate <= 1)
+                } else {
+                    Issue.record("Expected non-nil aggregateProgress when valid items exist")
+                }
+            }
+        }
+    }
+
+    @Test
+    func sanitizedPathComponentNeverCollides() {
+        let samples = ["..", ".", "a/b.mp3", "dir:file?.wav", "track", "folder/sub/track.flac", ""]
+        var prng = DeterministicPRNG(seed: 0x5A17_F11E_0003)
+        var used: Set<String> = []
+        var outputs: [String] = []
+
+        for _ in 0..<80 {
+            let candidate = samples[prng.nextInt(in: 0...(samples.count - 1))]
+            let sanitized = DownloadQueueCore.sanitizedPathComponent(candidate, used: &used)
+            #expect(!sanitized.isEmpty)
+            #expect(sanitized != "." && sanitized != "..")
+            #expect(!sanitized.contains("/"))
+            outputs.append(sanitized)
+        }
+
+        #expect(Set(outputs).count == outputs.count)
+    }
 }

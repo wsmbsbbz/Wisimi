@@ -136,7 +136,7 @@ extension WorkAudioPlayer {
 }
 
 #if os(iOS)
-private extension AVAudioSessionPortDescription {
+nonisolated private extension AVAudioSessionPortDescription {
     var isDisconnectableAudioOutput: Bool {
         [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .headphones].contains(portType)
     }

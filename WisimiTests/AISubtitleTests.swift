@@ -1377,6 +1377,148 @@ struct AISubtitleTests {
         let data = try JSONSerialization.data(withJSONObject: obj)
         return String(decoding: data, as: UTF8.self)
     }
+
+    @Test func multimodalProtocolPromptParsingAndNormalization() throws {
+        let chunk = EncodedAudioChunk(
+            index: 1,
+            totalCount: 3,
+            startOffset: 10.0,
+            duration: 20.0,
+            overlapLeadSeconds: 2.5,
+            m4aData: Data("m4a".utf8),
+            speechIntervals: [SpeechInterval(start: 1.0, end: 4.5)]
+        )
+        var options = AIMultimodalSubtitleOptions.default
+        options.providerSort = .price
+
+        for language in AISubtitleLanguage.allCases {
+            let prompt = OpenRouterMultimodalSubtitleEngine.buildUserPrompt(
+                chunk: chunk,
+                language: language,
+                translateToChinese: language != .chinese,
+                style: .literal,
+                context: AISubtitleWorkContext(workTitle: "作品", trackTitle: "01.mp3"),
+                previousCues: [
+                    SubtitleLine(start: 0, end: 2, originalText: "prev-only", translatedText: nil),
+                    SubtitleLine(start: 2, end: 4, originalText: "prev-orig", translatedText: "prev-zh")
+                ]
+            )
+            #expect(!prompt.isEmpty)
+        }
+
+        let request = try OpenRouterMultimodalSubtitleEngine.makeRequest(
+            chunk: chunk,
+            language: .english,
+            translateToChinese: false,
+            options: options,
+            context: AISubtitleWorkContext(workTitle: "Work", trackTitle: "Track"),
+            previousCues: [],
+            credential: "sk-or-test"
+        )
+        let body = try #require(request.httpBody)
+        let payload = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect((payload["provider"] as? [String: Any])?["sort"] as? String == "price")
+
+        // Empty choices -> malformedResponse
+        do {
+            _ = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+                data: Data(#"{"choices":[]}"#.utf8),
+                chunkDuration: 20,
+                expectTranslation: true
+            )
+            Issue.record("Expected malformedResponse")
+        } catch {
+            #expect(OpenRouterMultimodalSubtitleEngine.describeParseError(error, chunkIndex: 0, totalChunks: 1).contains("为空"))
+        }
+
+        // Content filter with native reason, provider, and numeric error code
+        let blockedJSON = """
+        {
+          "provider": "Google",
+          "choices": [
+            {
+              "finish_reason": "content_filter",
+              "native_finish_reason": "SAFETY",
+              "error": {"code": 429, "message": "blocked"},
+              "message": {"content": ""}
+            }
+          ]
+        }
+        """
+        do {
+            _ = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+                data: Data(blockedJSON.utf8),
+                chunkDuration: 20,
+                expectTranslation: true
+            )
+            Issue.record("Expected blocked error")
+        } catch {
+            let description = OpenRouterMultimodalSubtitleEngine.describeParseError(error, chunkIndex: 0, totalChunks: 1)
+            #expect(description.contains("SAFETY") && description.contains("Google") && description.contains("429"))
+        }
+
+        // Empty content string -> malformedResponse
+        do {
+            _ = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+                data: Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"   "}}]}"#.utf8),
+                chunkDuration: 20,
+                expectTranslation: false
+            )
+            Issue.record("Expected malformedResponse for empty content")
+        } catch {}
+
+        // Markdown fenced JSON + multipart message content array
+        let fencedJSON = """
+        {
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "message": {
+                "content": [
+                  {"text": "```json\\n"},
+                  {"text": "{\\"cues\\":[{\\"start\\":-1,\\"end\\":6,\\"orig\\":\\"  hello  \\",\\"zh\\":\\"  你好  \\"},{\\"start\\":5.0,\\"end\\":8.0,\\"orig\\":\\"second\\"},{\\"start\\":8.1,\\"end\\":9.0,\\"orig\\":\\"   \\"}]}\\n"},
+                  {"text": "```"}
+                ]
+              }
+            }
+          ]
+        }
+        """
+        let parsed = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+            data: Data(fencedJSON.utf8),
+            chunkDuration: 20,
+            expectTranslation: true
+        )
+        #expect(parsed.count == 2)
+
+        let normalized = OpenRouterMultimodalSubtitleEngine.normalizeChunkCues(parsed, chunk: chunk)
+        #expect(normalized.count == 2)
+        #expect(normalized[0].start == 10.0)
+        #expect(normalized[0].end <= normalized[1].start)
+        #expect(normalized[0].translatedText == "你好")
+
+        // Bilingual refusal in zh cue triggers blocked error
+        let zhRefusalJSON = try Self.chatCompletionJSON(
+            content: #"{"cues":[{"start":0,"end":2,"orig":"ok","zh":"抱歉，我无法完成此请求"}]}"#,
+            finishReason: "stop"
+        )
+        do {
+            _ = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+                data: Data(zhRefusalJSON.utf8),
+                chunkDuration: 20,
+                expectTranslation: true
+            )
+            Issue.record("Expected blocked error on zh refusal")
+        } catch {
+            #expect(OpenRouterMultimodalSubtitleEngine.describeParseError(error, chunkIndex: 0, totalChunks: 1).contains("拒答"))
+        }
+
+        // extractAPIErrorMessage + generic JSON decode error description
+        #expect(OpenRouterMultimodalSubtitleEngine.extractAPIErrorMessage(from: Data(#"{"error":{"message":"Quota exceeded"}}"#.utf8)) == "Quota exceeded")
+        #expect(OpenRouterMultimodalSubtitleEngine.extractAPIErrorMessage(from: Data(#"{"error":{"message":""}}"#.utf8)) == nil)
+        #expect(OpenRouterMultimodalSubtitleEngine.extractAPIErrorMessage(from: Data("{".utf8)) == nil)
+        #expect(OpenRouterMultimodalSubtitleEngine.describeParseError(URLError(.cannotDecodeContentData), chunkIndex: 0, totalChunks: 1).contains("JSON"))
+    }
 }
 
 private actor StubMultimodalEngine: MultimodalSubtitleProviding {
