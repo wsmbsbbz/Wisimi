@@ -17,7 +17,7 @@
 | 命令 | 用途 | 耗时参考 |
 | --- | --- | --- |
 | `make test` | 运行 `Packages/WisimiCore` SwiftPM 单测并校验覆盖率门禁（`>= 80%`） | ~2.5s |
-| `make lint` | 执行 `swiftlint lint --quiet` 与 `swiftformat ... --lint` | < 1s |
+| `make lint` | 执行 `swiftlint lint --quiet`、`swiftformat ... --lint`、脚本单测与增量防退化门禁 | < 1s |
 | `make snap SCREEN=player` | 在 6.3" Pro 基准模拟器构建、拉起 `WISIMI_DEBUG_SCREEN=$(SCREEN)` 并导出 `.build/snap/<fixture>.png` | ~15s |
 | `make smoke-device` | 动态发现已连接 iPhone UDID，运行 `WisimiDeviceSmoke.xctestplan`（`@Test(.tags(.deviceSmoke))`） | 视真机构建而定 |
 | `make pull-crash` | 从真机拉取最新 `Wisimi-*.ips`（或传 `IPS=<path>`）并解析崩溃摘要 | < 2s |

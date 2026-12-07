@@ -17,6 +17,7 @@ opt_in_rules:
   - force_unwrapping
   - empty_count
   - closure_spacing
+  - unowned_variable_capture
 
 disabled_rules:
   - identifier_name
@@ -28,7 +29,6 @@ disabled_rules:
   - cyclomatic_complexity
   - multiple_closures_with_trailing_closure
   - line_length
-  - blanket_disable_command
 
 file_length:
   warning: 550
@@ -48,4 +48,35 @@ custom_rules:
     name: "禁止新增 CoreML 依赖"
     regex: '^\s*(@preconcurrency\s+)?import\s+CoreML\b'
     message: "禁止引入 CoreML（历史 MLE5BindEmptyMemoryObjectToPort 实机崩溃）。请使用 Accelerate 或纯 Swift 实现。"
+    severity: error
+  forbid_hardcoded_ui_color_or_font:
+    name: "禁止在视图中硬编码 RGB 颜色或固定字号"
+    included:
+      - "Wisimi/Features/Works/Views/.*"
+      - "Wisimi/Shared/UI/.*"
+    regex: '(\bColor\s*\(\s*red:|\bUIColor\s*\(|\.font\s*\(\s*\.system\s*\(\s*size:)'
+    message: "禁止在视图中硬编码 RGB 颜色或固定字号（依据 AGENTS.md iPhone 16 Pro 基准规范）。请使用系统语义样式或动态字体。"
+    severity: error
+  forbid_imperative_timer_in_views:
+    name: "禁止在视图中使用命令式定时器或延时回调"
+    included:
+      - "Wisimi/Features/Works/Views/.*"
+      - "Wisimi/Shared/UI/.*"
+    regex: '\b(Timer\.(scheduledTimer|publish)|DispatchQueue\.main\.asyncAfter)\b'
+    message: "禁止在 SwiftUI 视图中使用命令式定时器或延时回调。请将状态收敛到 @Observable 状态机或使用 .task(id:) 生命周期。"
+    severity: error
+  forbid_view_direct_foundation_io:
+    name: "禁止在视图中直接访问底层存储或系统 IO 单例"
+    included:
+      - "Wisimi/Features/Works/Views/.*"
+      - "Wisimi/Shared/UI/.*"
+    regex: '\b(FileManager\.default|URLSession\.shared|UserDefaults\.standard|AISubtitleStorage\.shared)\b'
+    message: "禁止在 SwiftUI 视图中直接访问文件系统、网络、UserDefaults 或底层存储单例。请通过状态层或服务接口转发。"
+    severity: error
+  forbid_silent_try_in_local_library:
+    name: "禁止在 LocalWorkLibrary 中使用 try? 静默吞错"
+    included:
+      - "Wisimi/Features/Works/Download/LocalWorkLibrary\\.swift"
+    regex: '\btry\?'
+    message: "LocalWorkLibrary 禁止使用 try? 静默吞错（参见 REVIEW.md #2）。请使用 do/catch 记录日志或向上抛出错误。"
     severity: error

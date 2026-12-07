@@ -503,17 +503,19 @@ struct LocalWorkDetailView: View {
             downloads.message = nil
             return
         }
+        await aiSubtitles.removeSubtitlesForDeletedTracks(localWorkID: id, tracks: entries.map(\.track))
         for entry in entries {
-            aiSubtitles.cancelJobs(forLocalWork: id, trackID: entry.trackID)
-            try? await AISubtitleStorage.shared.remove(localWorkID: id, trackKey: AISubtitleKey.trackKey(for: entry.track))
             player.removeLocalWorkFromPlayback(id, trackID: entry.trackID)
         }
         if downloads.savedWork(localWorkID: id) == nil {
-            try? await source.library.remove(id)
-            onDeleted()
-            dismiss()
+            do {
+                try await source.library.remove(id)
+                onDeleted()
+                dismiss()
+            } catch {
+                deleteError = error.userFacingMessage
+            }
         } else {
-            await aiSubtitles.loadRecordsIfNeeded(for: id)
             await source.library.refreshSubtitleAvailability(for: id)
             await source.library.invalidateCatalog()
             await reloadPreservingPath()

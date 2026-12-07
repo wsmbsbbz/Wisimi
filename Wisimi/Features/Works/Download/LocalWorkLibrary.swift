@@ -1,89 +1,10 @@
 import AVFoundation
 import Foundation
-
-nonisolated struct LocalWorkMetadata: Codable, Sendable {
-    var title: String?
-    var circle: String?
-    var duration: Double?
-    var rating: Double?
-    var sales: Int?
-    var catalogCode: String?
-    var tags: [String]?
-    var voiceActors: [String]?
-    var cover: String?
-}
-
-nonisolated struct LocalWorkEntry: Codable, Identifiable, Sendable {
-    let id: UUID
-    let importedAt: Date
-    let folderName: String
-    let metadata: LocalWorkMetadata
-    let hasSubtitle: Bool
-    let metadataWarning: String?
-    var needsDLsiteSync: Bool = false
-    var onlineWorkID: Int? = nil
-    var byteCount: Int64 = 0
-
-    var title: String { Self.text(metadata.title) ?? folderName }
-
-    func updating(
-        metadata: LocalWorkMetadata,
-        hasSubtitle: Bool? = nil,
-        needsDLsiteSync: Bool,
-        warning: String?,
-        byteCount: Int64? = nil
-    ) -> LocalWorkEntry {
-        LocalWorkEntry(
-            id: id,
-            importedAt: importedAt,
-            folderName: folderName,
-            metadata: metadata,
-            hasSubtitle: hasSubtitle ?? self.hasSubtitle,
-            metadataWarning: warning,
-            needsDLsiteSync: needsDLsiteSync,
-            onlineWorkID: onlineWorkID,
-            byteCount: byteCount ?? self.byteCount
-        )
-    }
-
-    func presentation(in directory: URL) -> WorkPresentation {
-        WorkPresentation(
-            reference: .local(id), title: title, circle: Self.text(metadata.circle),
-            duration: metadata.duration.flatMap { $0 >= 0 && Int(exactly: $0.rounded()) != nil ? $0 : nil },
-            rating: metadata.rating.flatMap { (0...5).contains($0) ? $0 : nil },
-            sales: metadata.sales.flatMap { $0 >= 0 ? $0 : nil }, catalogCode: Self.text(metadata.catalogCode),
-            hasSubtitle: hasSubtitle, coverURL: metadata.cover.map { directory.appendingPathComponent($0) },
-            tags: Self.names(metadata.tags), voiceActors: Self.names(metadata.voiceActors)
-        )
-    }
-
-    private static func text(_ value: String?) -> String? {
-        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
-        return trimmed
-    }
-
-    private static func names(_ values: [String]?) -> [NameItem] {
-        var seen: Set<String> = []
-        return (values ?? []).compactMap { value in
-            guard let name = text(value), seen.insert(name).inserted else { return nil }
-            return NameItem(id: FlexibleID(name), name: name)
-        }
-    }
-}
-
-nonisolated struct LocalImportPlan: Sendable {
-    let source: URL
-    let title: String
-    let bytes: Int64
-}
-
-nonisolated struct LocalWorkManifest: Codable, Sendable {
-    let entry: LocalWorkEntry
-    let tracks: [TrackNode]
-}
+import OSLog
 
 actor LocalWorkLibrary: WorkCatalog {
     static let shared = LocalWorkLibrary()
+    private nonisolated static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "LocalWorkLibrary")
 
     private struct ManifestHeader: Decodable {
         let entry: LocalWorkEntry
@@ -181,13 +102,19 @@ actor LocalWorkLibrary: WorkCatalog {
         let id = UUID()
         let staging = directory.appendingPathComponent(".import-\(id.uuidString)", isDirectory: true)
         let destination = staging.appendingPathComponent("files", isDirectory: true)
-        defer { try? files.removeItem(at: staging) }
+        defer { removeItemBestEffort(staging, context: "import-staging") }
 
         let copiedManifest = try coordinatedRead(plan.source) { source in
             let scan = try scan(source, id: id)
-            let volume = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityKey])
-            if let available = volume?.volumeAvailableCapacity, Int64(available) < scan.bytes {
-                throw LocalLibraryError.insufficientSpace
+            do {
+                let volume = try directory.resourceValues(forKeys: [.volumeAvailableCapacityKey])
+                if let available = volume.volumeAvailableCapacity, Int64(available) < scan.bytes {
+                    throw LocalLibraryError.insufficientSpace
+                }
+            } catch let error as LocalLibraryError {
+                throw error
+            } catch {
+                Self.logger.warning("读取磁盘可用空间失败，跳过容量预检：\(error.localizedDescription, privacy: .public)")
             }
             try files.createDirectory(at: destination, withIntermediateDirectories: true)
             try copy(scan.tracks, from: source, to: destination)
@@ -209,13 +136,21 @@ actor LocalWorkLibrary: WorkCatalog {
         if files.fileExists(atPath: workDir.path) {
             let staging = directory.appendingPathComponent(".remove-\(id.uuidString)", isDirectory: true)
             try files.moveItem(at: workDir, to: staging)
-            try? files.removeItem(at: staging)
+            removeItemBestEffort(staging, context: "remove-staging")
         }
         catalog?.removeAll { $0.id == id }
     }
 
     func refreshSubtitleAvailability(for id: UUID, storage: AISubtitleStorage = .shared) async {
-        guard let manifest = try? read(id) else { return }
+        let manifest: LocalWorkManifest
+        do {
+            manifest = try read(id)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return
+        } catch {
+            Self.logger.error("刷新字幕可用状态时读取清单失败（\(id.uuidString, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+            return
+        }
         let hasOriginal = Self.containsSubtitleFile(in: manifest.tracks)
         let hasAI = await storage.hasAnySubtitle(for: id)
         let updatedHasSubtitle = hasOriginal || hasAI
@@ -226,7 +161,11 @@ actor LocalWorkLibrary: WorkCatalog {
             needsDLsiteSync: manifest.entry.needsDLsiteSync,
             warning: manifest.entry.metadataWarning
         )
-        try? persistUpdatedEntry(updatedEntry, manifest: manifest)
+        do {
+            try persistUpdatedEntry(updatedEntry, manifest: manifest)
+        } catch {
+            Self.logger.error("保存字幕可用状态失败（\(id.uuidString, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+        }
     }
 
     private static func containsSubtitleFile(in tracks: [TrackNode]) -> Bool {
@@ -237,7 +176,14 @@ actor LocalWorkLibrary: WorkCatalog {
     }
 
     func syncPendingDLsiteMetadataIfNeeded() async -> Bool {
-        if catalog == nil { try? loadCatalog() }
+        if catalog == nil {
+            do {
+                try loadCatalog()
+            } catch {
+                Self.logger.error("同步 DLsite 元数据前加载目录失败：\(error.localizedDescription, privacy: .public)")
+                return false
+            }
+        }
         var didUpdate = false
         var attemptedIDs: Set<UUID> = []
         while !Task.isCancelled {
@@ -254,13 +200,13 @@ actor LocalWorkLibrary: WorkCatalog {
 
     private func performDLsiteSync(for entry: LocalWorkEntry) async -> Bool {
         guard entry.onlineWorkID == nil, let rjCode = RJCodeExtractor.extract(from: entry.folderName) else {
-            try? persistUpdatedEntry(entry.updating(metadata: entry.metadata, needsDLsiteSync: false, warning: entry.metadataWarning))
+            clearPendingDLsiteSync(for: entry, context: "missing-rj-code")
             return false
         }
         let root = contentDirectory(for: entry.id)
         let jsonURL = root.appendingPathComponent("wisimi.json")
         if files.fileExists(atPath: jsonURL.path) {
-            try? persistUpdatedEntry(entry.updating(metadata: entry.metadata, needsDLsiteSync: false, warning: entry.metadataWarning))
+            clearPendingDLsiteSync(for: entry, context: "existing-wisimi-json")
             return false
         }
 
@@ -273,16 +219,24 @@ actor LocalWorkLibrary: WorkCatalog {
             merged.duration = merged.duration ?? entry.metadata.duration
             merged.cover = entry.metadata.cover
             if merged.cover == nil, let coverURL = result.coverURL {
-                let coverData = try? await dlsiteClient.downloadCover(from: coverURL)
-                try Task.checkCancellation()
-                guard files.fileExists(atPath: workDirectory(entry.id).path) else { return false }
-                if let coverData {
+                do {
+                    let coverData = try await dlsiteClient.downloadCover(from: coverURL)
+                    try Task.checkCancellation()
+                    guard files.fileExists(atPath: workDirectory(entry.id).path) else { return false }
                     let ext = coverURL.pathExtension.isEmpty ? "jpg" : coverURL.pathExtension.lowercased()
                     let coverName = "cover.\(ext)"
-                    if (try? coverData.write(to: root.appendingPathComponent(coverName), options: .atomic)) != nil {
-                        merged.cover = coverName
+                    try coverData.write(to: root.appendingPathComponent(coverName), options: .atomic)
+                    merged.cover = coverName
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    try Task.checkCancellation()
+                    if let urlError = error as? URLError, urlError.code == .cancelled {
+                        throw CancellationError()
                     }
+                    Self.logger.warning("下载或写入 DLsite 封面失败（\(rjCode, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
                 }
+                try Task.checkCancellation()
             }
 
             let encoder = JSONEncoder()
@@ -292,10 +246,21 @@ actor LocalWorkLibrary: WorkCatalog {
             return true
         } catch DLsiteMetadataError.notFound {
             guard files.fileExists(atPath: workDirectory(entry.id).path) else { return false }
-            try? persistUpdatedEntry(entry.updating(metadata: entry.metadata, needsDLsiteSync: false, warning: entry.metadataWarning))
+            clearPendingDLsiteSync(for: entry, context: "dlsite-not-found")
+            return false
+        } catch is CancellationError {
             return false
         } catch {
+            Self.logger.warning("同步 DLsite 元数据失败（\(rjCode, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
             return false
+        }
+    }
+
+    private func clearPendingDLsiteSync(for entry: LocalWorkEntry, context: String) {
+        do {
+            try persistUpdatedEntry(entry.updating(metadata: entry.metadata, needsDLsiteSync: false, warning: entry.metadataWarning))
+        } catch {
+            Self.logger.error("清除 DLsite 同步标记失败（\(context, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -318,9 +283,19 @@ actor LocalWorkLibrary: WorkCatalog {
         try root.setResourceValues(values)
         for url in try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         where url.lastPathComponent.hasPrefix(".import-") || url.lastPathComponent.hasPrefix(".remove-") {
-            try? files.removeItem(at: url)
+            removeItemBestEffort(url, context: "stale-staging")
         }
         isPrepared = true
+    }
+
+    private func removeItemBestEffort(_ url: URL, context: String) {
+        do {
+            try files.removeItem(at: url)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return
+        } catch {
+            Self.logger.warning("清理临时目录失败（\(context, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+        }
     }
 
     private func workDirectory(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString, isDirectory: true) }
@@ -510,9 +485,16 @@ actor LocalWorkLibrary: WorkCatalog {
 
     nonisolated private static func readDuration(at url: URL) async -> Double? {
         let asset = AVURLAsset(url: url)
-        guard let seconds = try? await asset.load(.duration).seconds,
-              seconds.isFinite, seconds > 0 else { return nil }
-        return seconds
+        do {
+            let seconds = try await asset.load(.duration).seconds
+            guard seconds.isFinite, seconds > 0 else { return nil }
+            return seconds
+        } catch is CancellationError {
+            return nil
+        } catch {
+            logger.warning("读取音轨时长失败（\(url.lastPathComponent, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
 
     private func applyDurations(_ durations: [String: Double], to tracks: [TrackNode]) -> [TrackNode] {
@@ -537,18 +519,6 @@ actor LocalWorkLibrary: WorkCatalog {
                 return sum + totalPlayableDuration(in: children)
             }
             return sum + (track.isPlayable ? (track.duration ?? 0) : 0)
-        }
-    }
-}
-
-private enum LocalLibraryError: LocalizedError {
-    case accessDenied, noMedia, insufficientSpace
-
-    var errorDescription: String? {
-        switch self {
-        case .accessDenied: "无法读取所选文件夹，请在「文件」中重新选择。"
-        case .noMedia: "这个文件夹中没有可导入的音频或 MP4。"
-        case .insufficientSpace: "设备空间不足，无法导入此作品。"
         }
     }
 }

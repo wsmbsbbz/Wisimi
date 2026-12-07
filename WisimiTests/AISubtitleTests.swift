@@ -364,6 +364,33 @@ struct AISubtitleTests {
         try await recoveredStore.deleteSubtitle(localWorkID: imported.id, track: track)
         let afterDelete = try await library.loadWork(imported.id)
         #expect(!afterDelete.work.hasSubtitle)
+
+        try await storage.save(
+            lines: [SubtitleLine(start: 0, end: 2, text: "もう一度")],
+            header: AISubtitleVTTHeader(bilingual: false, source: .asr, languageCode: "ja", degradedCount: 0),
+            record: AISubtitleTrackRecord(
+                trackKey: AISubtitleKey.trackKey(for: track),
+                trackTitle: track.title,
+                fileName: "\(AISubtitleKey.trackKey(for: track)).vtt",
+                bilingual: false,
+                source: .asr,
+                languageCode: "ja",
+                degradedCueCount: 0,
+                updatedAt: Date()
+            ),
+            localWorkID: imported.id
+        )
+        await library.refreshSubtitleAvailability(for: imported.id, storage: storage)
+        let refreshedAfterSave = try await library.loadWork(imported.id)
+        #expect(refreshedAfterSave.work.hasSubtitle)
+        var notifiedTracks: [String] = []
+        staleRecoveryStore.onSubtitleUpdated = { _, trackID in notifiedTracks.append(trackID) }
+        let revisionBefore = staleRecoveryStore.revision
+        await staleRecoveryStore.removeSubtitlesForDeletedTracks(localWorkID: imported.id, tracks: [track])
+        #expect(staleRecoveryStore.revision == revisionBefore + 1)
+        #expect(notifiedTracks == [track.id])
+        let afterBulkDelete = try await library.loadWork(imported.id)
+        #expect(!afterBulkDelete.work.hasSubtitle)
     }
 
     @Test func playerHotReloadAndSourceDisplayModeSwitching() async throws {
