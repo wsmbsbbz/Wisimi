@@ -2,7 +2,7 @@ import SwiftUI
 import WisimiCore
 
 struct PlayerVideoContent: View {
-    @ObservedObject var player: WorkAudioPlayer
+    let player: WorkAudioPlayer
     let isFullscreen: Bool
     let openFullscreen: () -> Void
 
@@ -44,7 +44,7 @@ struct PlayerVideoContent: View {
 }
 
 struct VideoFullscreenView: View {
-    @ObservedObject var player: WorkAudioPlayer
+    let player: WorkAudioPlayer
     let onNarrationTap: () -> Void
     let openAISettings: () -> Void
     let openSubtitleSheet: (() -> Void)?
@@ -106,7 +106,7 @@ struct VideoFullscreenView: View {
 }
 
 struct VideoSubtitleOverlay: View {
-    @ObservedObject var player: WorkAudioPlayer
+    let player: WorkAudioPlayer
 
     var body: some View {
         if let subtitle = player.currentSubtitle, player.position < subtitle.end {

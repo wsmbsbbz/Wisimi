@@ -1,65 +1,69 @@
 import AVFoundation
 import Combine
 import Foundation
+import Observation
 import WisimiCore
 #if os(iOS)
 import MediaPlayer
 import UIKit
 #endif
 
+@Observable
 @MainActor
-final class WorkAudioPlayer: ObservableObject {
-    @Published private(set) var queue: [TrackNode] = []
-    @Published private(set) var currentIndex = 0
-    @Published private(set) var workReference: WorkReference?
-    @Published private(set) var workTitle = ""
-    @Published private(set) var circleName = ""
-    @Published private(set) var coverURL: URL?
-    @Published private(set) var position: TimeInterval = 0
-    @Published private(set) var duration: TimeInterval = 0
-    @Published private(set) var playbackState: PlaybackState = .paused
-    @Published private(set) var playbackError: String?
-    @Published private(set) var sleepTimer: SleepTimer = .off
-    @Published private(set) var subtitles: [SubtitleLine] = []
-    @Published private(set) var currentSubtitleIndex: Int?
-    @Published private(set) var subtitleDisplayMode: SubtitleDisplayMode
-    @Published private(set) var activeSubtitleSource: SubtitleSourceKind = .original
-    @Published private(set) var availableSubtitleSources: [SubtitleSourceKind] = []
-    @Published private(set) var narrationState: NarrationState = .off
-    @Published private(set) var isNarrationEnabled: Bool
+final class WorkAudioPlayer {
+    private(set) var queue: [TrackNode] = []
+    private(set) var currentIndex = 0
+    private(set) var workReference: WorkReference?
+    private(set) var workTitle = ""
+    private(set) var circleName = ""
+    private(set) var coverURL: URL?
+    private(set) var position: TimeInterval = 0
+    private(set) var duration: TimeInterval = 0
+    private(set) var playbackState: PlaybackState = .paused
+    private(set) var playbackError: String?
+    private(set) var sleepTimer: SleepTimer = .off
+    private(set) var subtitles: [SubtitleLine] = []
+    private(set) var currentSubtitleIndex: Int?
+    private(set) var subtitleDisplayMode: SubtitleDisplayMode
+    private(set) var activeSubtitleSource: SubtitleSourceKind = .original
+    private(set) var availableSubtitleSources: [SubtitleSourceKind] = []
+    private(set) var narrationState: NarrationState = .off
+    private(set) var isNarrationEnabled: Bool
 
-    let narrationSettings: AINarrationSettings
-    let source: WorkSource
-    let subtitleController: SubtitleTrackController
-    let snapshotStore: PlaybackSnapshotStore
-    let synthesis = TTSCoordinator()
-    let player = AVPlayer()
-    let narrationPlayer = AVPlayer()
+    @ObservationIgnored let narrationSettings: AINarrationSettings
+    @ObservationIgnored let source: WorkSource
+    @ObservationIgnored let subtitleController: SubtitleTrackController
+    @ObservationIgnored let snapshotStore: PlaybackSnapshotStore
+    @ObservationIgnored let synthesis: TTSCoordinator
+    @ObservationIgnored let player = AVPlayer()
+    @ObservationIgnored let narrationPlayer = AVPlayer()
 
-    var siblings: [TrackNode] = []
-    var sleepTimerTask: Task<Void, Never>?
-    var timeObserver: Any?
-    var endObserver: NSObjectProtocol?
-    var failureObserver: NSObjectProtocol?
-    var itemStatusCancellable: AnyCancellable?
-    var interruptionObserver: NSObjectProtocol?
-    var resumptionObserver: NSObjectProtocol?
-    var routeChangeObserver: NSObjectProtocol?
-    var playerStatusCancellable: AnyCancellable?
-    var settingsCancellables: Set<AnyCancellable> = []
-    var loadTask: Task<Void, Never>?
-    var durationLoadTask: Task<Void, Never>?
-    var narrationTask: Task<Void, Never>?
-    var narrationCutoffTask: Task<Void, Never>?
-    var prefetchTasks: [SubtitleLine.ID: Task<Void, Never>] = [:]
-    var artworkTask: Task<Void, Never>?
-    var nowPlayingArtworkURL: URL?
-    var wasPlayingBeforeInterruption = false
-    var isActivatingAudioSession = false
-    var lastSavedPosition: TimeInterval = -1
-    var lastNarrationID: String?
-    var activeSeekID: UInt64 = 0
-    var isSeekingPlayer = false
+    @ObservationIgnored var siblings: [TrackNode] = []
+    @ObservationIgnored var sleepTimerTask: Task<Void, Never>?
+    @ObservationIgnored var timeObserver: Any?
+    @ObservationIgnored var endObserver: NSObjectProtocol?
+    @ObservationIgnored var failureObserver: NSObjectProtocol?
+    @ObservationIgnored var itemStatusCancellable: AnyCancellable?
+    @ObservationIgnored var interruptionObserver: NSObjectProtocol?
+    @ObservationIgnored var resumptionObserver: NSObjectProtocol?
+    @ObservationIgnored var routeChangeObserver: NSObjectProtocol?
+    @ObservationIgnored var playerStatusCancellable: AnyCancellable?
+    @ObservationIgnored var narrationSettingsObserverID: UUID?
+    @ObservationIgnored var loadTask: Task<Void, Never>?
+    @ObservationIgnored var durationLoadTask: Task<Void, Never>?
+    @ObservationIgnored var narrationTask: Task<Void, Never>?
+    @ObservationIgnored var narrationCutoffTask: Task<Void, Never>?
+    @ObservationIgnored var prefetchTasks: [SubtitleLine.ID: Task<Void, Never>] = [:]
+    @ObservationIgnored var failedPrefetchIDs: Set<SubtitleLine.ID> = []
+    @ObservationIgnored var prefetchGeneration: UInt64 = 0
+    @ObservationIgnored var artworkTask: Task<Void, Never>?
+    @ObservationIgnored var nowPlayingArtworkURL: URL?
+    @ObservationIgnored var wasPlayingBeforeInterruption = false
+    @ObservationIgnored var isActivatingAudioSession = false
+    @ObservationIgnored var lastSavedPosition: TimeInterval = -1
+    @ObservationIgnored var lastNarrationID: String?
+    @ObservationIgnored var activeSeekID: UInt64 = 0
+    @ObservationIgnored var isSeekingPlayer = false
 
     static let subtitleEndGraceSeconds: TimeInterval = PlayerTimelineIndex.subtitleEndGraceSeconds
 
@@ -75,7 +79,8 @@ final class WorkAudioPlayer: ObservableObject {
         source: WorkSource,
         narrationSettings: AINarrationSettings,
         subtitleStorage: AISubtitleStorage = .shared,
-        snapshotStore: PlaybackSnapshotStore = PlaybackSnapshotStore()
+        snapshotStore: PlaybackSnapshotStore = PlaybackSnapshotStore(),
+        synthesis: TTSCoordinator = TTSCoordinator()
     ) {
         self.source = source
         self.narrationSettings = narrationSettings
@@ -83,6 +88,7 @@ final class WorkAudioPlayer: ObservableObject {
         let controller = SubtitleTrackController(source: source, storage: subtitleStorage)
         self.subtitleController = controller
         self.snapshotStore = snapshotStore
+        self.synthesis = synthesis
         self.subtitleDisplayMode = controller.displayMode
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         configureAudioSession()
@@ -103,6 +109,9 @@ final class WorkAudioPlayer: ObservableObject {
 
     isolated deinit {
         if let timeObserver { player.removeTimeObserver(timeObserver) }
+        if let narrationSettingsObserverID {
+            narrationSettings.removeChangeObserver(narrationSettingsObserverID)
+        }
         for observer in [endObserver, failureObserver, interruptionObserver, resumptionObserver, routeChangeObserver].compactMap({ $0 }) {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -351,41 +360,29 @@ final class WorkAudioPlayer: ObservableObject {
                 guard let self else { return }
                 Task { @MainActor in self.syncProgress() }
             }
-        narrationSettings.$volume
-            .sink { [weak self] volume in
-                self?.narrationPlayer.volume = Float(volume)
-            }
-            .store(in: &settingsCancellables)
-        narrationSettings.$isEnabled
-            .sink { [weak self] isEnabled in
-                guard let self else { return }
+        narrationSettingsObserverID = narrationSettings.addChangeObserver { [weak self] change in
+            guard let self else { return }
+            switch change {
+            case .volume(let volume):
+                self.narrationPlayer.volume = Float(volume)
+            case .isEnabled(let isEnabled):
                 self.isNarrationEnabled = isEnabled
                 if isEnabled {
                     self.narrationState = .enabled
-                    Task { @MainActor [weak self] in
-                        self?.syncNarration()
-                        self?.prefetchUpcomingNarration()
-                    }
+                    self.syncNarration()
+                    self.prefetchUpcomingNarration()
                 } else {
                     self.stopNarration(clearLast: true)
                     self.cancelPrefetchTasks()
                     self.synthesis.reset()
                     self.narrationState = .off
                 }
+            case .configuration:
+                self.reloadNarrationConfiguration()
+            case .credential:
+                self.resetOpenRouterSession()
+                self.reloadNarrationConfiguration()
             }
-            .store(in: &settingsCancellables)
-        narrationSettings.$configuration
-            .dropFirst()
-            .sink { [weak self] _ in
-                Task { @MainActor [weak self] in self?.reloadNarrationConfiguration() }
-            }
-            .store(in: &settingsCancellables)
-        narrationSettings.$credentialRevision
-            .dropFirst()
-            .sink { [weak self] _ in
-                self?.resetOpenRouterSession()
-                self?.reloadNarrationConfiguration()
-            }
-            .store(in: &settingsCancellables)
+        }
     }
 }

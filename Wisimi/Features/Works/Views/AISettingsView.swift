@@ -3,7 +3,7 @@ import WisimiCore
 
 struct AISettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject var narrationSettings: AINarrationSettings
+    let narrationSettings: AINarrationSettings
     @State private var accountStore = OpenRouterAccountStore.shared
     @State private var preferences = AISubtitlePreferences.shared
     @State private var modelCatalog: [OpenRouterModelInfo] = []
@@ -56,7 +56,7 @@ struct AISettingsSheet: View {
 }
 
 private struct AINarrationSettingsSection: View {
-    @ObservedObject var settings: AINarrationSettings
+    @Bindable var settings: AINarrationSettings
     var accountStore: OpenRouterAccountStore
     @State private var isVoicePreviewConfirmationPresented = false
 

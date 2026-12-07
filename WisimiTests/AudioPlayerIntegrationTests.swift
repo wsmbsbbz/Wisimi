@@ -362,4 +362,106 @@ struct AudioPlayerIntegrationTests {
         #expect(!player.isNarrationEnabled && !settings.isEnabled)
         #expect(player.narrationState == .off)
     }
+
+    @Test func narrationSettingsObservationUpdatesPlayerWithoutCombine() {
+        let suite = "NarrationObservation-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = AINarrationSettings(defaults: defaults)
+        let source = WorkSource(client: makeStubClient(), library: .shared)
+        let player = WorkAudioPlayer(source: source, narrationSettings: settings)
+
+        settings.volume = 0.25
+        #expect(abs(player.narrationPlayer.volume - 0.25) < 0.001)
+
+        settings.isEnabled = true
+        #expect(player.isNarrationEnabled)
+        #expect(player.narrationState == .enabled)
+
+        player.setNarrationState(.fallback)
+        settings.maxSpeechRate = 1.5
+        #expect(player.narrationState == .enabled)
+
+        settings.isEnabled = false
+        #expect(!player.isNarrationEnabled)
+        #expect(player.narrationState == .off)
+    }
+
+    @Test func syncProgressSkipsRedundantNowPlayingWrites() async throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing && player.duration > 0 }
+
+        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = 999.0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+
+        player.syncProgress()
+        #expect(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? TimeInterval == 999.0)
+
+        player.pauseCurrent()
+        let updatedElapsed = MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] as? TimeInterval ?? -1
+        #expect(updatedElapsed != 999.0)
+        #expect(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Int == 0)
+    }
+
+    @Test func prefetchTasksCleanUpAfterSuccessAndFailure() async throws {
+        let suite = "PrefetchCleanup-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("wisimi-prefetch-cache-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+
+        let settings = AINarrationSettings(defaults: defaults)
+        settings.model = .edge
+        let stubProvider = StubPrefetchTTSProvider()
+        let coordinator = TTSCoordinator(edge: stubProvider, cacheDirectory: cacheDir)
+        let source = WorkSource(client: makeStubClient(), library: .shared)
+        let player = WorkAudioPlayer(source: source, narrationSettings: settings, synthesis: coordinator)
+        try player.prepareDebugPlayback()
+        await player.loadTask?.value
+        settings.isEnabled = true
+        player.updatePlaybackProgress(state: .playing)
+
+        let subtitles = [
+            SubtitleLine(start: 0, end: 5, text: "第一句"),
+            SubtitleLine(start: 6, end: 10, text: "成功预取"),
+            SubtitleLine(start: 11, end: 15, text: "失败预取")
+        ]
+        player.setSubtitleState(lines: subtitles, sources: [.original], active: .original)
+        player.setCurrentSubtitleIndex(0)
+
+        player.prefetchUpcomingNarration()
+        try await waitUntil {
+            player.prefetchTasks.isEmpty && stubProvider.requestedTexts.count == 2
+        }
+        #expect(player.failedPrefetchIDs == [subtitles[2].id])
+
+        // Re-running on next heartbeat must neither re-spawn failed line nor keep tasks.
+        player.prefetchUpcomingNarration()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(player.prefetchTasks.isEmpty)
+        #expect(stubProvider.requestedTexts.count == 2)
+
+        player.cancelPrefetchTasks()
+        #expect(player.failedPrefetchIDs.isEmpty)
+        player.pauseCurrent()
+    }
+}
+
+private final class StubPrefetchTTSProvider: TTSProviderSynthesizing, @unchecked Sendable {
+    var requestedTexts: [String] = []
+
+    func synthesize(_ request: TTSSynthesisRequest, credential _: String?, to outputURL: URL) async throws {
+        requestedTexts.append(request.text)
+        if request.text == "失败预取" {
+            throw TTSSynthesisError.transport
+        }
+        try Data(repeating: 0x11, count: 512).write(to: outputURL)
+    }
 }

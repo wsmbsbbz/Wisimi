@@ -123,6 +123,44 @@ class CheckDiffGuardrailsTests(unittest.TestCase):
                 os.chdir(old_cwd)
             self.assertEqual([v.rule for v in violations], ["no-new-view-singleton"])
 
+    def test_blocks_observable_object_in_prod_but_allows_observable_and_comments_and_tests(self) -> None:
+        diff = "\n".join(
+            [
+                make_diff(
+                    "Wisimi/Features/Works/Player/SampleState.swift",
+                    [
+                        "final class SampleState: ObservableObject {",
+                        "    @Published var value = 0",
+                        "// Migrate away from ObservableObject and @Published",
+                    ],
+                ),
+                make_diff(
+                    "Wisimi/Features/Works/Views/SampleView.swift",
+                    [
+                        "@StateObject private var legacy = SampleState()",
+                        "@ObservedObject var injected: SampleState",
+                        "@State private var modern = ModernState()",
+                    ],
+                ),
+                make_diff(
+                    "WisimiTests/LegacyTestHelper.swift",
+                    [
+                        "final class TestObservableStub: ObservableObject { @Published var flag = false }",
+                    ],
+                ),
+            ]
+        )
+        violations = guardrails.evaluate_unified_diff(diff)
+        self.assertEqual(
+            [(v.path, v.line, v.rule) for v in violations],
+            [
+                ("Wisimi/Features/Works/Player/SampleState.swift", 10, "no-new-observable-object"),
+                ("Wisimi/Features/Works/Player/SampleState.swift", 11, "no-new-observable-object"),
+                ("Wisimi/Features/Works/Views/SampleView.swift", 10, "no-new-observable-object"),
+                ("Wisimi/Features/Works/Views/SampleView.swift", 11, "no-new-observable-object"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,20 +1,21 @@
 import Foundation
-import Combine
+import Observation
 import Security
 
+@Observable
 @MainActor
-final class AuthSession: ObservableObject {
-    @Published private(set) var auth: AuthResponse?
-    @Published private(set) var isLoading = false
-    @Published var errorMessage: String?
+final class AuthSession {
+    private(set) var auth: AuthResponse?
+    private(set) var isLoading = false
+    var errorMessage: String?
 
     var isLoggedIn: Bool { auth?.token.isEmpty == false }
     var username: String? { auth?.user?.name }
     var token: String? { auth?.token }
     var recommenderUuid: String? { auth?.user?.recommenderUuid }
 
-    private let client: ASMRClient
-    private let store = KeychainItem(service: "wisimi.auth", account: "auth")
+    @ObservationIgnored private let client: ASMRClient
+    @ObservationIgnored private let store = KeychainItem(service: "wisimi.auth", account: "auth")
 
     init(client: ASMRClient) {
         self.client = client
@@ -54,5 +55,3 @@ struct AuthUser: Codable {
     let email: String?
     let recommenderUuid: String?
 }
-
-

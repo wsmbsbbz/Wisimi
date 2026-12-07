@@ -1,24 +1,39 @@
-import Combine
+import Observation
 import Foundation
 
+@Observable
 @MainActor
-final class AINarrationSettings: ObservableObject {
-    @Published var isEnabled: Bool {
-        didSet { defaults.set(isEnabled, forKey: Self.enabledKey) }
+final class AINarrationSettings {
+    enum Change {
+        case volume(Double)
+        case isEnabled(Bool)
+        case configuration
+        case credential
     }
 
-    @Published var volume: Double {
+    var isEnabled: Bool {
+        didSet {
+            guard isEnabled != oldValue else { return }
+            defaults.set(isEnabled, forKey: Self.enabledKey)
+            notify(.isEnabled(isEnabled))
+        }
+    }
+
+    var volume: Double {
         didSet {
             let clamped = Self.clampedVolume(volume)
             if volume != clamped {
                 volume = clamped
             } else {
                 defaults.set(clamped, forKey: Self.volumeKey)
+                if volume != oldValue {
+                    notify(.volume(clamped))
+                }
             }
         }
     }
 
-    @Published private(set) var configuration: TTSSynthesisConfiguration
+    private(set) var configuration: TTSSynthesisConfiguration
 
     var maxSpeechRate: Double {
         get { configuration.speechRate }
@@ -41,9 +56,9 @@ final class AINarrationSettings: ObservableObject {
         set { update { $0.inlineEffect = newValue } }
     }
 
-    @Published private(set) var voicePreviewState: OpenRouterConnectionTestState = .idle
-    @Published private(set) var credentialRevision = 0
-    @Published var runtimeNotice: String?
+    private(set) var voicePreviewState: OpenRouterConnectionTestState = .idle
+    private(set) var credentialRevision = 0
+    var runtimeNotice: String?
 
     var isOpenRouterConfigured: Bool { accountStore.isConfigured }
 
@@ -54,10 +69,11 @@ final class AINarrationSettings: ObservableObject {
     private static let voiceKey = "TTSMixSettings.voice"
     private static let expressionKey = "TTSMixSettings.expression"
     private static let inlineEffectKey = "TTSMixSettings.inlineEffect"
-    private let defaults: UserDefaults
-    private let accountStore: OpenRouterAccountStore
-    private let openRouterClient: OpenRouterTTSClient
-    private var credentialObserver: NSObjectProtocol?
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let accountStore: OpenRouterAccountStore
+    @ObservationIgnored private let openRouterClient: OpenRouterTTSClient
+    @ObservationIgnored private var credentialObserver: NSObjectProtocol?
+    @ObservationIgnored private var changeHandlers: [UUID: @MainActor (Change) -> Void] = [:]
 
     init(
         defaults: UserDefaults = .standard,
@@ -97,6 +113,23 @@ final class AINarrationSettings: ObservableObject {
     isolated deinit {
         if let credentialObserver {
             NotificationCenter.default.removeObserver(credentialObserver)
+        }
+    }
+
+    @discardableResult
+    func addChangeObserver(_ handler: @escaping @MainActor (Change) -> Void) -> UUID {
+        let id = UUID()
+        changeHandlers[id] = handler
+        return id
+    }
+
+    func removeChangeObserver(_ id: UUID) {
+        changeHandlers.removeValue(forKey: id)
+    }
+
+    private func notify(_ change: Change) {
+        for handler in changeHandlers.values {
+            handler(change)
         }
     }
 
@@ -147,6 +180,7 @@ final class AINarrationSettings: ObservableObject {
             voicePreviewState = .success("验证成功，当前音色可正常合成")
             runtimeNotice = nil
             credentialRevision += 1
+            notify(.credential)
         } catch {
             voicePreviewState = .failure(error.localizedDescription)
         }
@@ -164,6 +198,7 @@ final class AINarrationSettings: ObservableObject {
             runtimeNotice = "OpenRouter API Key 已移除，已切换到 Edge TTS"
         }
         credentialRevision += 1
+        notify(.credential)
     }
 
     private func update(_ change: (inout TTSSynthesisConfiguration) -> Void) {
@@ -177,6 +212,7 @@ final class AINarrationSettings: ObservableObject {
         defaults.set(candidate.speechRate, forKey: Self.maxSpeechRateKey)
         defaults.set(candidate.expression.rawValue, forKey: Self.expressionKey)
         defaults.set(candidate.inlineEffect.rawValue, forKey: Self.inlineEffectKey)
+        notify(.configuration)
     }
 
     private static func clampedVolume(_ value: Double) -> Double {

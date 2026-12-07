@@ -2,7 +2,7 @@ import SwiftUI
 import WisimiCore
 
 struct PlayerTransport: View {
-    @ObservedObject var player: WorkAudioPlayer
+    let player: WorkAudioPlayer
     let onNarrationTap: () -> Void
     let openAISettings: () -> Void
     let openSubtitleSheet: (() -> Void)?
@@ -56,7 +56,7 @@ struct PlayerTransport: View {
 }
 
 struct PlayerProgress: View {
-    @ObservedObject var player: WorkAudioPlayer
+    let player: WorkAudioPlayer
     @State private var dragPosition: TimeInterval?
     @State private var lockedSeekPosition: TimeInterval = 0
     @State private var seekLockUntil = Date.distantPast
@@ -103,7 +103,7 @@ struct PlayerProgress: View {
 }
 
 struct PlayerControls: View {
-    @ObservedObject var player: WorkAudioPlayer
+    let player: WorkAudioPlayer
     let onNarrationTap: () -> Void
     let openAISettings: () -> Void
     let openSubtitleSheet: (() -> Void)?
@@ -284,7 +284,7 @@ struct NarrationStatusStrip: View {
 }
 
 struct SleepTimerMenu: View {
-    @ObservedObject var player: WorkAudioPlayer
+    let player: WorkAudioPlayer
 
     var body: some View {
         Menu {

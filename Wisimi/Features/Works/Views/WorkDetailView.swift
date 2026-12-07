@@ -3,7 +3,7 @@ import SwiftUI
 struct WorkDetailView: View {
     let workID: Int
     let client: ASMRClient
-    @ObservedObject var auth: AuthSession
+    let auth: AuthSession
     let player: WorkAudioPlayer
     let onSearch: (String, String) -> Void
     let onLoginRequired: () -> Void

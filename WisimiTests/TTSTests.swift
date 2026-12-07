@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import Security
 import Testing
@@ -277,7 +276,12 @@ struct TTSTests {
         #expect(settings.inlineEffectPreset == .automatic)
 
         var changes: [TTSSynthesisRequest] = []
-        let subscription = settings.$configuration.dropFirst().sink { changes.append($0.request(text: "test")) }
+        let observerID = settings.addChangeObserver { change in
+            if case .configuration = change {
+                changes.append(settings.configuration.request(text: "test"))
+            }
+        }
+        defer { settings.removeChangeObserver(observerID) }
         settings.model = .minimaxHD
         #expect(changes.count == 1 && changes[0].normalizedVoiceID == TTSModelID.minimaxHD.defaultVoiceID)
         settings.maxSpeechRate = 9
@@ -333,7 +337,6 @@ struct TTSTests {
 
         try accountStore.deleteToken()
         #expect(!connection.isOpenRouterConfigured && connection.model == .edge && connection.voicePreviewState == .idle)
-        withExtendedLifetime(subscription) {}
     }
 
     @Test(.tags(.deviceSmoke))
