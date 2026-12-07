@@ -15,6 +15,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - name: Verify toolchain
         run: |
@@ -30,6 +32,12 @@ jobs:
           command -v swiftformat >/dev/null 2>&1 || brew install swiftformat
           swiftlint lint --quiet
           swiftformat Wisimi WisimiTests Packages/WisimiCore/Sources Packages/WisimiCore/Tests --lint
+          python3 -m unittest discover -s scripts -p "test_*.py"
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            python3 scripts/check-diff-guardrails.py --base "origin/${{ github.base_ref }}"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            python3 scripts/check-diff-guardrails.py --range "HEAD~1..HEAD"
+          fi
 
       - name: Run WisimiCore SwiftPM tests with coverage
         run: |

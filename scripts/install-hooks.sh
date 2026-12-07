@@ -25,6 +25,7 @@ done <<< "$STAGED_SWIFT"
 
 swiftformat "${FILES[@]}" --lint
 swiftlint lint --quiet -- "${FILES[@]}"
+python3 scripts/check-diff-guardrails.py --staged
 HOOK
 
 chmod +x "$HOOK_PATH"

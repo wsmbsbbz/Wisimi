@@ -1,11 +1,13 @@
 import Foundation
 import Observation
+import OSLog
 import WisimiCore
 
 @MainActor
 @Observable
 final class AISubtitleStore {
     static let shared = AISubtitleStore()
+    private nonisolated static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "AISubtitleStore")
 
     var jobs: [AISubtitleJob] = []
     var recordsByWork: [UUID: [String: AISubtitleTrackRecord]] = [:]
@@ -262,6 +264,25 @@ final class AISubtitleStore {
         await library?.refreshSubtitleAvailability(for: localWorkID, storage: storage)
         revision += 1
         onSubtitleUpdated?(localWorkID, track.id)
+    }
+
+    func removeSubtitlesForDeletedTracks(localWorkID: UUID, tracks: [TrackNode]) async {
+        guard !tracks.isEmpty else { return }
+        for track in tracks {
+            let key = AISubtitleKey.trackKey(for: track)
+            cancelMatchingJobs(localWorkID: localWorkID, trackKey: key)
+            do {
+                try await storage.remove(localWorkID: localWorkID, trackKey: key)
+            } catch {
+                Self.logger.error("清理已删除音轨的 AI 字幕失败：\(error.localizedDescription, privacy: .public)")
+            }
+        }
+        await loadRecordsIfNeeded(for: localWorkID)
+        await library?.refreshSubtitleAvailability(for: localWorkID, storage: storage)
+        revision += 1
+        for track in tracks {
+            onSubtitleUpdated?(localWorkID, track.id)
+        }
     }
 
     func cancelJobs(forLocalWork id: UUID, trackID: String? = nil) {

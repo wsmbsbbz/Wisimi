@@ -19,6 +19,8 @@ test:
 lint:
 	swiftlint lint --quiet
 	swiftformat Wisimi WisimiTests Packages/WisimiCore/Sources Packages/WisimiCore/Tests --lint
+	/usr/bin/python3 -m unittest discover -s scripts -p "test_*.py"
+	/usr/bin/python3 scripts/check-diff-guardrails.py --auto
 
 snap:
 	@set -euo pipefail; \
