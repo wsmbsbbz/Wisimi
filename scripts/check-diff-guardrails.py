@@ -23,6 +23,7 @@ SILENT_TRY_SCOPES = (
 USER_DEFAULTS_ALLOWED_FILES = {
     "Wisimi/Features/AI/AINarrationSettings.swift",
     "Wisimi/Features/AI/AISubtitlePreferences.swift",
+    "Wisimi/Features/Works/Player/PlaybackSnapshotStore.swift",
 }
 
 RE_VIEW_SINGLETON = re.compile(r"\b([A-Z][A-Za-z0-9_]*\.shared|UserDefaults\.standard|FileManager\.default)\b")

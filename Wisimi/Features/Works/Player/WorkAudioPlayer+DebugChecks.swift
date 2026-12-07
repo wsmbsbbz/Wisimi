@@ -14,19 +14,17 @@ extension WorkAudioPlayer {
         let input = root.appendingPathComponent("无元信息作品/音轨", isDirectory: true)
         let library = LocalWorkLibrary(directory: root.appendingPathComponent("Library"), requiresSecurityScope: false)
         let testSource = WorkSource(client: source.client, library: library)
-        let saved = UserDefaults.standard.data(forKey: PlaybackSnapshot.storageKey)
         let settingsSuite = "Wisimi.local-check.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: settingsSuite)!
         let settings = AINarrationSettings(defaults: defaults)
+        let snapshotStore = PlaybackSnapshotStore(defaults: defaults)
         let text = "本地旁白自检 \(UUID().uuidString)"
         let cache = TTSCache.url(for: settings.synthesisRequest(text: text))
         defer {
-            UserDefaults.standard.set(saved, forKey: PlaybackSnapshot.storageKey)
             defaults.removePersistentDomain(forName: settingsSuite)
             try? files.removeItem(at: cache)
             try? files.removeItem(at: root)
         }
-        UserDefaults.standard.removeObject(forKey: PlaybackSnapshot.storageKey)
         try files.createDirectory(at: input, withIntermediateDirectories: true)
         try files.copyItem(at: movie, to: input.appendingPathComponent("01.mp4"))
         try files.copyItem(at: root.appendingPathComponent("sound.caf"), to: input.appendingPathComponent("02.caf"))
@@ -45,7 +43,7 @@ extension WorkAudioPlayer {
         assert(entry.title == "无元信息作品" && tracks.count == 2)
 
         settings.isEnabled = true
-        let test = WorkAudioPlayer(source: testSource, narrationSettings: settings)
+        let test = WorkAudioPlayer(source: testSource, narrationSettings: settings, snapshotStore: snapshotStore)
         test.play(queue: tracks, start: tracks[0], siblings: siblings, work: loaded.work)
         for _ in 0..<100 {
             if test.playbackState == .playing, test.narrationPlayer.currentItem != nil { break }
@@ -64,7 +62,7 @@ extension WorkAudioPlayer {
         settings.isEnabled = false
         test.seek(to: 3)
 
-        let restored = WorkAudioPlayer(source: testSource, narrationSettings: settings)
+        let restored = WorkAudioPlayer(source: testSource, narrationSettings: settings, snapshotStore: snapshotStore)
         for _ in 0..<100 {
             if restored.duration > 4, abs(restored.player.currentTime().seconds - 3) < 0.1 { break }
             try await Task.sleep(for: .milliseconds(50))
@@ -76,7 +74,7 @@ extension WorkAudioPlayer {
         assert(restored.position == 4 && restored.playbackState == .paused)
         try await library.remove(entry.id)
         restored.removeLocalWorkFromPlayback(entry.id)
-        assert(restored.currentTrack == nil && UserDefaults.standard.data(forKey: PlaybackSnapshot.storageKey) == nil)
+        assert(restored.currentTrack == nil && snapshotStore.load() == nil)
         assert(files.fileExists(atPath: input.appendingPathComponent("01.mp4").path))
         NSLog("Local media checks passed: MP4, CAF, VTT/LRC, cached narration, resume, delete and original preservation")
     }

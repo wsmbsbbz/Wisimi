@@ -995,6 +995,50 @@ struct AISubtitleTests {
         #expect(abs(finalLines[1].start - 31.0) < 0.01)
     }
 
+    @Test func openRouterMultimodalProtocolEdgeCases() throws {
+        let reversedBraces = Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"} {"}}]}"#.utf8)
+        do {
+            _ = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+                data: reversedBraces,
+                chunkDuration: 10,
+                expectTranslation: false
+            )
+            Issue.record("Reversed braces should fail JSON decoding without crashing")
+        } catch {
+            let description = OpenRouterMultimodalSubtitleEngine.describeParseError(error, chunkIndex: 1, totalChunks: 1)
+            #expect(description == "模型返回 JSON 解析失败")
+        }
+
+        let blockedWithBoolCode = Data(#"{"choices":[{"finish_reason":"content_filter","error":{"code":true,"message":123},"message":{"content":""}}]}"#.utf8)
+        do {
+            _ = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+                data: blockedWithBoolCode,
+                chunkDuration: 10,
+                expectTranslation: true
+            )
+            Issue.record("content_filter should throw blocked error even with non-string error fields")
+        } catch {
+            let description = OpenRouterMultimodalSubtitleEngine.describeParseError(error, chunkIndex: 1, totalChunks: 1)
+            #expect(description.contains("安全策略拦截"))
+        }
+
+        let nullPartContent = Data(#"{"choices":[{"finish_reason":"stop","message":{"content":[null]}}]}"#.utf8)
+        do {
+            _ = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+                data: nullPartContent,
+                chunkDuration: 10,
+                expectTranslation: false
+            )
+            Issue.record("[null] content should report malformedResponse")
+        } catch {
+            let description = OpenRouterMultimodalSubtitleEngine.describeParseError(error, chunkIndex: 1, totalChunks: 1)
+            #expect(description == "模型返回内容为空或格式异常")
+        }
+
+        let nonStringErrorBody = Data(#"{"error":{"message":{"nested":1}}}"#.utf8)
+        #expect(OpenRouterMultimodalSubtitleEngine.extractAPIErrorMessage(from: nonStringErrorBody) == nil)
+    }
+
     @Test func multimodalCatalogPreferencesAndStoreSinglePassDispatch() async throws {
         defer { AISubtitleHTTPStub.reset() }
         let root = try Self.makeTempDir("multimodal-dispatch")

@@ -1,7 +1,7 @@
 import Foundation
 import WisimiCore
 
-extension DownloadStore: URLSessionDownloadDelegate {
+extension DownloadStore {
     func start(_ entry: DownloadEntry) {
         guard let url = entry.track.downloadSourceURL else { return }
         guard url.scheme == "https" || url.scheme == "http" else {

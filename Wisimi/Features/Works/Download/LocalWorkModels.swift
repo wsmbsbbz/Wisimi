@@ -20,7 +20,7 @@ nonisolated struct LocalWorkEntry: Codable, Identifiable, Sendable {
     let hasSubtitle: Bool
     let metadataWarning: String?
     var needsDLsiteSync: Bool = false
-    var onlineWorkID: Int? = nil
+    var onlineWorkID: Int?
     var byteCount: Int64 = 0
 
     var title: String { Self.text(metadata.title) ?? folderName }

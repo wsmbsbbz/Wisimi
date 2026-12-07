@@ -168,7 +168,7 @@ actor LocalWorkLibrary: WorkCatalog {
         }
     }
 
-    private static func containsSubtitleFile(in tracks: [TrackNode]) -> Bool {
+    private nonisolated static func containsSubtitleFile(in tracks: [TrackNode]) -> Bool {
         tracks.contains { track in
             if track.isSubtitle { return true }
             return track.children.map(containsSubtitleFile(in:)) ?? false
