@@ -1396,7 +1396,7 @@ struct AISubtitleTests {
                 chunk: chunk,
                 language: language,
                 translateToChinese: language != .chinese,
-                style: .literal,
+                style: .faithfulLearning,
                 context: AISubtitleWorkContext(workTitle: "作品", trackTitle: "01.mp3"),
                 previousCues: [
                     SubtitleLine(start: 0, end: 2, originalText: "prev-only", translatedText: nil),
