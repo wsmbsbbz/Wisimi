@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import Wisimi
+import WisimiCore
 
 @Suite("State, Navigation, and Timers", .serialized)
 @MainActor

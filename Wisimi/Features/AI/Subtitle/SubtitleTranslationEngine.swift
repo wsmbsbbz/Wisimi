@@ -1,6 +1,6 @@
 import Foundation
 import NaturalLanguage
-import Translation
+@preconcurrency import Translation
 import WisimiCore
 
 nonisolated struct TranslationBatchResult: Sendable {
