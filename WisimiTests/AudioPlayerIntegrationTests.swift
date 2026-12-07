@@ -380,7 +380,7 @@ struct AudioPlayerIntegrationTests {
         #expect(player.narrationState == .enabled)
 
         player.setNarrationState(.fallback)
-        settings.maxSpeechRate = 1.5
+        settings.model = .minimaxHD
         #expect(player.narrationState == .enabled)
 
         settings.isEnabled = false
@@ -462,6 +462,6 @@ private final class StubPrefetchTTSProvider: TTSProviderSynthesizing, @unchecked
         if request.text == "失败预取" {
             throw TTSSynthesisError.transport
         }
-        try Data(repeating: 0x11, count: 512).write(to: outputURL)
+        try Data(contentsOf: TestFixtures.silenceMP3URL).write(to: outputURL)
     }
 }
