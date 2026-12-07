@@ -153,9 +153,10 @@ struct DownloadQueueCoreTests {
                     let itemFraction = DownloadQueueCore.itemProgress(received: item.received, expected: item.expected)
                     if item.expected <= 0 {
                         #expect(itemFraction == nil)
+                    } else if let itemFraction {
+                        #expect(itemFraction >= 0 && itemFraction <= 1)
                     } else {
-                        let value = try? #require(itemFraction)
-                        #expect((value ?? -1) >= 0 && (value ?? 2) <= 1)
+                        Issue.record("Expected non-nil itemProgress when expected > 0")
                     }
                 }
 

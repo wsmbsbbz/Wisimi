@@ -104,7 +104,12 @@ struct AISubtitleErrorAndModelsTests {
         let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600)!
         buffer.frameLength = 1600
-        try AVAudioFile(forWriting: wavURL, settings: format.settings).write(from: buffer)
+        try AVAudioFile(
+            forWriting: wavURL,
+            settings: format.settings,
+            commonFormat: .pcmFormatInt16,
+            interleaved: true
+        ).write(from: buffer)
 
         let asset = AVURLAsset(url: wavURL)
         let tracks = try await asset.loadTracks(withMediaType: .audio)
