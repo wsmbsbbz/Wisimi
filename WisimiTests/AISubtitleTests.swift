@@ -370,11 +370,12 @@ struct AISubtitleTests {
             header: AISubtitleVTTHeader(bilingual: false, source: .asr, languageCode: "ja", degradedCount: 0),
             record: AISubtitleTrackRecord(
                 trackKey: AISubtitleKey.trackKey(for: track),
+                trackTitle: track.title,
                 fileName: "\(AISubtitleKey.trackKey(for: track)).vtt",
                 bilingual: false,
                 source: .asr,
                 languageCode: "ja",
-                degradedCount: 0,
+                degradedCueCount: 0,
                 updatedAt: Date()
             ),
             localWorkID: imported.id
