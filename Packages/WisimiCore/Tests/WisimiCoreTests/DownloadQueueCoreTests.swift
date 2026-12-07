@@ -128,7 +128,7 @@ struct DownloadQueueCoreTests {
                     }
                 case 2:
                     let changedAt = DownloadQueueCore.resume(id: targetID, in: &items)
-                    if snapshotBefore[targetIndex].state == .paused || snapshotBefore[targetIndex].state == .failed {
+                    if snapshotBefore[targetIndex].state == .paused {
                         #expect(changedAt == targetIndex)
                         #expect(items[targetIndex].state == .downloading)
                         #expect(DownloadQueueCore.resume(id: targetID, in: &items) == nil)
@@ -138,8 +138,7 @@ struct DownloadQueueCoreTests {
                 default:
                     let changedIndices = DownloadQueueCore.resumeAll(localWorkID: workID, in: &items)
                     let expected = snapshotBefore.indices.filter {
-                        snapshotBefore[$0].localWorkID == workID
-                            && (snapshotBefore[$0].state == .paused || snapshotBefore[$0].state == .failed)
+                        snapshotBefore[$0].localWorkID == workID && snapshotBefore[$0].state == .paused
                     }
                     #expect(changedIndices == expected)
                     #expect(DownloadQueueCore.resumeAll(localWorkID: workID, in: &items).isEmpty)
@@ -161,13 +160,12 @@ struct DownloadQueueCoreTests {
                 }
 
                 let aggregate = DownloadQueueCore.aggregateProgress(for: items.map { ($0.received, $0.expected) })
-                let validItems = items.filter { $0.expected > 0 }
-                if validItems.isEmpty {
+                if items.isEmpty || !items.allSatisfy({ $0.expected > 0 }) {
                     #expect(aggregate == nil)
                 } else if let aggregate {
                     #expect(aggregate >= 0 && aggregate <= 1)
                 } else {
-                    Issue.record("Expected non-nil aggregateProgress when valid items exist")
+                    Issue.record("Expected non-nil aggregateProgress when all items have expected > 0")
                 }
             }
         }

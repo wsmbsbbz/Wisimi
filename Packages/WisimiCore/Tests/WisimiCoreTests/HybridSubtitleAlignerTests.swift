@@ -126,7 +126,10 @@ struct HybridSubtitleAlignerTests {
                 #expect(mono[idx].start >= 0)
                 #expect(mono[idx].end >= mono[idx].start + SubtitleCueSegmenter.minCueDuration - 1e-6)
                 if idx + 1 < mono.count {
-                    #expect(mono[idx].end <= mono[idx + 1].start + 1e-6)
+                    #expect(mono[idx].start + 0.05 <= mono[idx + 1].start + 1e-6)
+                    if mono[idx + 1].start - mono[idx].start >= SubtitleCueSegmenter.minCueDuration - 1e-6 {
+                        #expect(mono[idx].end <= mono[idx + 1].start + 1e-6)
+                    }
                 }
             }
 

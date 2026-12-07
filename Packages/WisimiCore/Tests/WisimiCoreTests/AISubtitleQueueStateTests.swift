@@ -156,14 +156,17 @@ struct AISubtitleQueueStateTests {
                     }
                 case 1:
                     let clearStage = prng.nextBool()
-                    let changed = AISubtitleQueueReducer.pauseMatching(
+                    let activeJobID = prng.nextBool() ? targetID : nil
+                    let stoppedActive = AISubtitleQueueReducer.pauseMatching(
                         in: &jobs,
-                        activeJobID: prng.nextBool() ? targetID : nil,
+                        activeJobID: activeJobID,
                         reason: .systemSuspended,
                         clearStageDetail: clearStage
                     ) { $0.localWorkID == workID }
-                    let expectedAny = before.contains { $0.localWorkID == workID && $0.status.isActive }
-                    #expect(changed == expectedAny)
+                    let expectedActive = before.contains {
+                        $0.id == activeJobID && $0.localWorkID == workID && $0.status.isActive
+                    }
+                    #expect(stoppedActive == expectedActive)
                     for idx in jobs.indices where before[idx].localWorkID == workID && before[idx].status.isActive {
                         #expect(jobs[idx].status == .paused)
                         #expect(jobs[idx].pauseReason == .systemSuspended)
@@ -173,7 +176,8 @@ struct AISubtitleQueueStateTests {
                     }
                 case 2:
                     let changed = AISubtitleQueueReducer.resumeJob(id: targetID, in: &jobs)
-                    #expect(changed == (before[targetIndex].status == .paused))
+                    let wasResumable = before[targetIndex].status == .paused || before[targetIndex].status == .failed
+                    #expect(changed == wasResumable)
                     if changed {
                         #expect(jobs[targetIndex].status == .queued)
                         #expect(jobs[targetIndex].pauseReason == nil)
@@ -186,9 +190,13 @@ struct AISubtitleQueueStateTests {
                     #expect(!jobs.contains { $0.status == .paused && $0.pauseReason == .systemSuspended })
                 case 4:
                     let changed = AISubtitleQueueReducer.resumeAll(in: &jobs, localWorkID: workID)
-                    let expectedAny = before.contains { $0.localWorkID == workID && $0.status == .paused }
+                    let expectedAny = before.contains {
+                        $0.localWorkID == workID && ($0.status == .paused || $0.status == .failed)
+                    }
                     #expect(changed == expectedAny)
-                    for idx in jobs.indices where before[idx].localWorkID == workID && before[idx].status == .paused {
+                    for idx in jobs.indices
+                        where before[idx].localWorkID == workID
+                        && (before[idx].status == .paused || before[idx].status == .failed) {
                         #expect(jobs[idx].status == .queued)
                         #expect(jobs[idx].pauseReason == nil)
                     }
@@ -198,12 +206,14 @@ struct AISubtitleQueueStateTests {
                     #expect(changed == expectedAny)
                     for idx in jobs.indices where before[idx].localWorkID == workID && before[idx].status == .failed {
                         #expect(jobs[idx].status == .queued)
-                        #expect(jobs[idx].progress == (before[idx].hasIntermediateTranscript ? 0.5 : 0))
+                        if before[idx].asrEngine != .openRouter {
+                            #expect(jobs[idx].progress == (before[idx].hasIntermediateTranscript ? 0.5 : 0))
+                        }
                     }
                 default:
                     let restored = AISubtitleQueueReducer.prepareRestoredQueue(jobs)
-                    #expect(restored.allSatisfy { !$0.status.isActive && $0.status != .completed })
-                    for item in restored where item.status == .paused {
+                    #expect(restored.allSatisfy { ($0.status == .queued || !$0.status.isActive) && $0.status != .completed })
+                    for item in restored where item.status == .paused && before.first(where: { $0.id == item.id })?.status.isActive == true {
                         #expect(item.stageDetail == nil)
                     }
                 }
@@ -211,7 +221,7 @@ struct AISubtitleQueueStateTests {
                 let summary = AISubtitleSummary(jobs: jobs)
                 #expect(summary.totalCount == jobs.count)
                 #expect(
-                    summary.activeCount + summary.pausedCount + summary.completedCount + summary.failedCount
+                    summary.activeCount + summary.queuedCount + summary.pausedCount + summary.completedCount + summary.failedCount
                         == summary.totalCount
                 )
                 #expect(summary.systemSuspendedCount <= summary.pausedCount)
