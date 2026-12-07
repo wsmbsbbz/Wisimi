@@ -226,7 +226,7 @@ struct AISubtitleErrorAndModelsTests {
             trackTitle: "02.mp3",
             fileName: "02.vtt",
             bilingual: false,
-            source: .imported,
+            source: .translate,
             languageCode: "ja",
             degradedCueCount: 0,
             updatedAt: Date(timeIntervalSince1970: 100)
