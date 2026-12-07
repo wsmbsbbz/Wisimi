@@ -157,17 +157,15 @@ extension WorkAudioPlayer {
             circleName: circleName,
             coverURL: workReference.onlineID == nil ? nil : coverURL?.absoluteString
         )
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        UserDefaults.standard.set(data, forKey: PlaybackSnapshot.storageKey)
+        snapshotStore.save(snapshot)
     }
 
     func restorePlayback() async {
-        guard let data = UserDefaults.standard.data(forKey: PlaybackSnapshot.storageKey),
-              let snapshot = try? JSONDecoder().decode(PlaybackSnapshot.self, from: data),
+        guard let (snapshot, rawData) = snapshotStore.load(),
               let reference = snapshot.reference, currentTrack == nil,
               let loaded = try? await source.loadWork(reference) else { return }
         guard currentTrack == nil,
-              UserDefaults.standard.data(forKey: PlaybackSnapshot.storageKey) == data,
+              snapshotStore.hasUnchangedData(rawData),
               let context = Self.playbackContext(for: snapshot.trackID, in: loaded.tracks) else { return }
         let restoredCover = loaded.work.coverURL ?? (reference.onlineID == nil ? nil : snapshot.coverURL.flatMap(URL.init(string:)))
         applyRestoredPlayback(context: context, work: loaded.work, coverURL: restoredCover, resumePosition: snapshot.position)
@@ -285,22 +283,5 @@ extension WorkAudioPlayer {
                 self.failPlayback(message ?? "媒体播放失败，请重试")
             }
         }
-    }
-}
-
-struct PlaybackSnapshot: Codable {
-    static let storageKey = "WorkAudioPlayer.playbackSnapshot"
-
-    let workID: Int?
-    let localWorkID: UUID?
-    let trackID: String
-    let position: TimeInterval
-    let workTitle: String
-    let circleName: String
-    let coverURL: String?
-
-    var reference: WorkReference? {
-        if let localWorkID { return .local(localWorkID) }
-        return workID.map(WorkReference.asmrOne)
     }
 }

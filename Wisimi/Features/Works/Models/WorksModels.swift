@@ -210,7 +210,7 @@ nonisolated struct TrackNode: Codable, Identifiable, Sendable {
     var durationText: String { duration.formattedDuration }
 }
 
-extension Array where Element == TrackNode {
+nonisolated extension Array where Element == TrackNode {
     func matchingSubtitle(for audio: TrackNode) -> TrackNode? {
         let base = (audio.title as NSString).deletingPathExtension.lowercased()
         let subtitleFiles = filter(\.isSubtitle)
@@ -256,8 +256,7 @@ nonisolated struct FlexibleID: Codable, Hashable, Sendable {
     }
 }
 
-
-extension Array where Element == TrackNode {
+nonisolated extension Array where Element == TrackNode {
     func resolvingDirectoryPath(ids: [TrackNode.ID]) -> [TrackNode]? {
         guard !ids.isEmpty else { return [] }
 
@@ -272,7 +271,7 @@ extension Array where Element == TrackNode {
     }
 }
 
-enum TrackTextDecodeError: LocalizedError {
+nonisolated enum TrackTextDecodeError: LocalizedError {
     case fileTooLarge(limitBytes: Int)
 
     var errorDescription: String? {
@@ -283,7 +282,7 @@ enum TrackTextDecodeError: LocalizedError {
     }
 }
 
-enum TrackTextDecoder {
+nonisolated enum TrackTextDecoder {
     static let defaultMaxBytes = 2_000_000
 
     static func decode(_ data: Data, maxBytes: Int = defaultMaxBytes) throws -> String {

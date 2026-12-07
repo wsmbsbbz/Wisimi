@@ -237,7 +237,7 @@ nonisolated struct AppleTranslationEngine: SubtitleTranslating {
     }
 }
 
-nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, @unchecked Sendable {
+nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendable {
     private static let endpoint = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
     private let session: URLSession
     private let tokenProvider: @Sendable () async throws -> String?

@@ -431,4 +431,154 @@ struct StateAndTimerTests {
         #expect(catalog.playlists.isEmpty)
         HTTPStub.hold = nil
     }
+
+    @Test func playbackSnapshotStoreAndTrackBrowserSupport() async throws {
+        let suiteName = "Wisimi.snapshot-test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = PlaybackSnapshotStore(defaults: defaults)
+        #expect(store.load() == nil)
+
+        defaults.set(Data("{broken".utf8), forKey: PlaybackSnapshot.storageKey)
+        #expect(store.load() == nil)
+
+        let workID = UUID()
+        let snapshot = PlaybackSnapshot(
+            workID: nil,
+            localWorkID: workID,
+            trackID: "track-1",
+            position: 42.5,
+            workTitle: "测试作品",
+            circleName: "测试社团",
+            coverURL: nil
+        )
+        store.save(snapshot)
+        let loaded = try #require(store.load())
+        #expect(loaded.snapshot.localWorkID == workID)
+        #expect(loaded.snapshot.trackID == "track-1")
+        #expect(loaded.snapshot.position == 42.5)
+        #expect(store.hasUnchangedData(loaded.rawData))
+
+        store.clearIfMatchesLocalWork(workID, trackID: "other-track")
+        #expect(store.load() != nil)
+        store.clearIfMatchesLocalWork(workID, trackID: "track-1")
+        #expect(store.load() == nil)
+
+        store.save(snapshot)
+        store.clearIfMatchesLocalWork(workID, trackID: nil)
+        #expect(store.load() == nil)
+
+        let audioJSON = #"{"type":"audio","title":"01.mp3","hash":"t1","mediaStreamUrl":"https://example.com/01.mp3","mediaDownloadUrl":"https://example.com/01.mp3"}"#
+        let track = try JSONDecoder().decode(TrackNode.self, from: Data(audioJSON.utf8))
+        let folderJSON = #"{"type":"folder","title":"Disc 1","hash":"f1","children":[\#(audioJSON)]}"#
+        let folder = try JSONDecoder().decode(TrackNode.self, from: Data(folderJSON.utf8))
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("wisimi-tb-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let downloads = DownloadStore(directory: directory, configuration: .ephemeral)
+        defer { downloads.closeForCheck() }
+        let aiStore = AISubtitleStore(
+            queueURL: directory.appendingPathComponent("queue.json"),
+            library: nil,
+            preferences: nil
+        )
+        let support = TrackBrowserSupport(
+            tracks: [folder],
+            currentPath: [folder],
+            onlineWork: nil,
+            localWorkID: workID,
+            downloadManagedWorkID: nil,
+            hasBatchAISubtitleSelection: true,
+            downloads: downloads,
+            aiSubtitles: aiStore
+        )
+        #expect(support.isSingleRootFolder)
+        #expect(support.currentTitle == "Disc 1")
+        #expect(support.visiblePath.map(\.title) == ["Disc 1"])
+        #expect(support.playableItems.map(\.id) == [track.id])
+
+        var selection: Set<String> = []
+        support.toggleSelection([folder], selection: &selection)
+        #expect(selection == [track.id])
+        #expect(support.selectedPlayableTracks(selection: selection).map(\.id) == [track.id])
+        support.toggleSelection([folder], selection: &selection)
+        #expect(selection.isEmpty)
+
+        let failedEntry = DownloadEntry(
+            id: UUID(),
+            key: "k1",
+            workID: 1,
+            localWorkID: workID,
+            trackID: track.id,
+            track: track,
+            relativePath: "01.mp3",
+            state: .failed
+        )
+        let missingCompletedEntry = DownloadEntry(
+            id: UUID(),
+            key: "k2",
+            workID: 1,
+            localWorkID: workID,
+            trackID: track.id,
+            track: track,
+            relativePath: "01.mp3",
+            state: .completed
+        )
+        #expect(TrackTransferAction(entry: failedEntry, downloads: downloads)?.shortTitle == "重试")
+        #expect(TrackTransferAction(entry: missingCompletedEntry, downloads: downloads)?.shortTitle == "重试")
+
+        let downloadedDir = directory.appendingPathComponent(workID.uuidString).appendingPathComponent("files")
+        try FileManager.default.createDirectory(at: downloadedDir, withIntermediateDirectories: true)
+        try Data("audio".utf8).write(to: downloadedDir.appendingPathComponent("01.mp3"))
+        let completedEntry = DownloadEntry(
+            id: UUID(),
+            key: DownloadStore.key(for: track, workID: 1),
+            workID: 1,
+            localWorkID: workID,
+            trackID: track.id,
+            track: track,
+            relativePath: "01.mp3",
+            state: .completed
+        )
+        downloads.entries = [completedEntry]
+        aiStore.jobs = [
+            AISubtitleJob(
+                id: UUID(),
+                localWorkID: workID,
+                workTitle: "测试作品",
+                trackID: track.id,
+                trackKey: AISubtitleKey.trackKey(for: track),
+                trackTitle: track.title,
+                audioURLString: "https://example.com/01.mp3",
+                existingSubtitleURLString: nil,
+                duration: 30,
+                mode: .transcribeAudio,
+                sourceLanguage: .japanese,
+                translateToChinese: true,
+                asrEngine: .appleOffline,
+                multimodalOptions: .default,
+                translationEngine: .openRouter,
+                translationOptions: .default,
+                status: .queued,
+                progress: 0,
+                stageDetail: nil,
+                pauseReason: nil,
+                errorMessage: nil,
+                degradedCueCount: 0,
+                hasIntermediateTranscript: false,
+                createdAt: Date()
+            )
+        ]
+        let managedSupport = TrackBrowserSupport(
+            tracks: [folder],
+            currentPath: [folder],
+            onlineWork: nil,
+            localWorkID: workID,
+            downloadManagedWorkID: workID,
+            hasBatchAISubtitleSelection: true,
+            downloads: downloads,
+            aiSubtitles: aiStore
+        )
+        #expect(managedSupport.rowStatus(for: track)?.title == "字幕排队中")
+    }
 }

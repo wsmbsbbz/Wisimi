@@ -38,7 +38,7 @@ struct DownloadManifest: Codable {
 
 @MainActor
 @Observable
-final class DownloadStore: NSObject {
+final class DownloadStore: NSObject, URLSessionDownloadDelegate {
     static let shared = DownloadStore()
     nonisolated static let sessionIdentifier = "com.wisimi.file-downloads"
 

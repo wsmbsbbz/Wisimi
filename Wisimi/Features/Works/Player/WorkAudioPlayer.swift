@@ -31,6 +31,7 @@ final class WorkAudioPlayer: ObservableObject {
     let narrationSettings: AINarrationSettings
     let source: WorkSource
     let subtitleController: SubtitleTrackController
+    let snapshotStore: PlaybackSnapshotStore
     let synthesis = TTSCoordinator()
     let player = AVPlayer()
     let narrationPlayer = AVPlayer()
@@ -70,12 +71,18 @@ final class WorkAudioPlayer: ObservableObject {
         PlayerTimelineIndex.prefetchIndices(after: index, subtitleCount: subtitleCount)
     }
 
-    init(source: WorkSource, narrationSettings: AINarrationSettings, subtitleStorage: AISubtitleStorage = .shared) {
+    init(
+        source: WorkSource,
+        narrationSettings: AINarrationSettings,
+        subtitleStorage: AISubtitleStorage = .shared,
+        snapshotStore: PlaybackSnapshotStore = PlaybackSnapshotStore()
+    ) {
         self.source = source
         self.narrationSettings = narrationSettings
         self.isNarrationEnabled = narrationSettings.isEnabled
         let controller = SubtitleTrackController(source: source, storage: subtitleStorage)
         self.subtitleController = controller
+        self.snapshotStore = snapshotStore
         self.subtitleDisplayMode = controller.displayMode
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         configureAudioSession()
@@ -158,12 +165,7 @@ final class WorkAudioPlayer: ObservableObject {
                 clearCurrentPlaybackState()
             }
         }
-        if let data = UserDefaults.standard.data(forKey: PlaybackSnapshot.storageKey),
-           let snapshot = try? JSONDecoder().decode(PlaybackSnapshot.self, from: data),
-           snapshot.localWorkID == id,
-           trackID == nil || snapshot.trackID == trackID {
-            UserDefaults.standard.removeObject(forKey: PlaybackSnapshot.storageKey)
-        }
+        snapshotStore.clearIfMatchesLocalWork(id, trackID: trackID)
     }
 
     func togglePlayback() {
