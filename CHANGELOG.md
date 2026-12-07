@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.7.10
+
+- 并发安全收尾：全局启用 `SWIFT_STRICT_CONCURRENCY = complete`，消除 OpenRouter 引擎 `@unchecked Sendable` 与播放器/错误扩展隔离警告，生产目标零严格并发警告。
+- 结构解耦与存储封装：拆分 `TrackBrowserView` 与 `OpenRouterMultimodalSubtitleEngine`，将 `UserDefaults.standard` 封装为可注入的 `PlaybackSnapshotStore`，提取 `LocalWorkModels` 并清理静默 `try?`。
+- 质量护栏与测试验证升级：新增 `SwiftLint` 反退化自定义规则与 diff 护栏校验；为 `WisimiCore` 核心算法补充确定性随机序列属性测试并将调试自检收敛至 `WisimiTests`（覆盖率门禁扩展至全部 14 个 `WisimiCore` 模块与 19 个 App 核心模块，共 33 个模块 `>= 80%`）。
+
+GitHub Release 提供未签名 IPA，需自行签名后侧载。
+
 ## 1.7.9
 
 - 架构重构与核心解耦：抽出本地 Swift Package `WisimiCore`（动态库嵌入 App），将字幕解析、Silero VAD、时间轴对齐、下载队列状态机、AI 字幕任务状态与播放器时间轴索引下沉为可独立秒级测试的纯 Swift 核心模块。
