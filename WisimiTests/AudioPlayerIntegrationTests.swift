@@ -50,6 +50,7 @@ struct AudioPlayerIntegrationTests {
     @Test func narrationCutoffAndStaleStateReset() async throws {
         let player = Self.makePlayer()
         try player.prepareDebugPlayback()
+        await player.loadTask?.value
         try await waitUntil { player.narrationState == .off }
 
         let subtitle = SubtitleLine(start: 0, end: 30, text: "截止任务取消验证")
@@ -71,6 +72,7 @@ struct AudioPlayerIntegrationTests {
 
         player.setNarrationState(.failed("旧曲失败"))
         player.loadCurrent(siblings: player.queue, autoPlay: false)
+        await player.loadTask?.value
         #expect(player.narrationState == .off)
 
         player.narrationSettings.isEnabled = true
