@@ -50,4 +50,64 @@ struct PlayerTimelineIndexTests {
         #expect(PlayerTimelineIndex.narrationCutoff(forSubtitleAt: 0, in: subtitles, trackDuration: 10) == 6)
         #expect(PlayerTimelineIndex.narrationCutoff(forSubtitleAt: 1, in: subtitles, trackDuration: 10) == 10)
     }
+
+    @Test
+    func randomizedTimelineIndexingAndClampingInvariants() {
+        var prng = DeterministicPRNG(seed: 0x71DE_11DE_0004)
+
+        for _ in 0..<40 {
+            let count = prng.nextInt(in: 1...20)
+            var cursor = prng.nextDouble(in: 0...3)
+            var lines: [SubtitleLine] = []
+            for idx in 0..<count {
+                let gap = prng.nextDouble(in: 0...2.5)
+                let start = cursor + gap
+                let length = prng.nextDouble(in: 0.2...5.0)
+                let end = start + length
+                lines.append(SubtitleLine(start: start, end: end, text: "Cue \(idx)"))
+                cursor = end
+            }
+            let trackDuration = cursor + prng.nextDouble(in: 0...10)
+            let grace = prng.nextDouble(in: -0.2...1.0)
+
+            for _ in 0..<50 {
+                let probe = prng.nextDouble(in: -2...(trackDuration + 3))
+                let resolved = PlayerTimelineIndex.currentSubtitleIndex(at: probe, in: lines, graceSeconds: grace)
+                if let resolved {
+                    #expect(lines.indices.contains(resolved))
+                    let cue = lines[resolved]
+                    let nextStart = resolved + 1 < lines.count ? lines[resolved + 1].start : .infinity
+                    let effectiveEnd = min(nextStart, cue.end + max(0, grace))
+                    #expect(probe >= cue.start && probe <= effectiveEnd)
+                    #expect(lines.lastIndex { probe >= $0.start } == resolved)
+                }
+
+                let clamped = PlayerTimelineIndex.clampedSeekTarget(probe, duration: trackDuration)
+                #expect(clamped.isFinite && clamped >= 0 && clamped <= trackDuration)
+            }
+
+            for idx in lines.indices {
+                let lookahead = prng.nextInt(in: -1...8)
+                let prefetch = PlayerTimelineIndex.prefetchIndices(
+                    after: idx,
+                    subtitleCount: lines.count,
+                    lookaheadCount: lookahead
+                )
+                #expect(prefetch.count <= max(0, lookahead))
+                #expect(prefetch.allSatisfy { $0 > idx && $0 < lines.count })
+                #expect(prefetch == prefetch.sorted() && Set(prefetch).count == prefetch.count)
+
+                let cutoff = PlayerTimelineIndex.narrationCutoff(
+                    forSubtitleAt: idx,
+                    in: lines,
+                    trackDuration: trackDuration
+                )
+                if idx + 1 < lines.count {
+                    #expect(cutoff == lines[idx + 1].start)
+                } else {
+                    #expect(cutoff == trackDuration)
+                }
+            }
+        }
+    }
 }

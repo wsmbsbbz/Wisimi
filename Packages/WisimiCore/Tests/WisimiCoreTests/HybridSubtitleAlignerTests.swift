@@ -88,4 +88,88 @@ struct HybridSubtitleAlignerTests {
         #expect(mono[1].end >= mono[1].start + SubtitleCueSegmenter.minCueDuration)
         #expect(HybridSubtitleAligner.enforceMonotonic([]).isEmpty)
     }
+
+    @Test
+    func randomizedMonotonicAndDPAlignmentInvariants() {
+        var prng = DeterministicPRNG(seed: 0xA119_AE70_0005)
+        let samples = ["ゆっくりおやすみ", "（吐息）ふぅ", "静かな夜だね", "耳元でささやくよ", "Good night"]
+
+        for _ in 0..<25 {
+            let cueCount = prng.nextInt(in: 1...12)
+            var overlappingCues: [SubtitleLine] = []
+            var monotonicCursor = 0.0
+            var sortedCues: [SubtitleLine] = []
+            var fallbackCues: [SubtitleLine] = []
+
+            for idx in 0..<cueCount {
+                let rawStart = prng.nextDouble(in: -2...30)
+                let rawEnd = rawStart + prng.nextDouble(in: -0.5...4.0)
+                let text = samples[idx % samples.count]
+                overlappingCues.append(SubtitleLine(start: rawStart, end: rawEnd, text: text))
+
+                let start = monotonicCursor + prng.nextDouble(in: 0.1...1.5)
+                let end = start + prng.nextDouble(in: 0.4...3.5)
+                sortedCues.append(SubtitleLine(start: start, end: end, text: text))
+                fallbackCues.append(
+                    SubtitleLine(
+                        start: start + prng.nextDouble(in: 0...0.2),
+                        end: end + prng.nextDouble(in: 0...0.2),
+                        text: text
+                    )
+                )
+                monotonicCursor = end
+            }
+
+            func assertMonotonicContract(_ lines: [SubtitleLine]) {
+                for idx in lines.indices {
+                    #expect(lines[idx].start >= 0)
+                    #expect(lines[idx].end >= lines[idx].start + SubtitleCueSegmenter.minCueDuration - 1e-6)
+                    if idx + 1 < lines.count {
+                        #expect(lines[idx].start + 0.05 <= lines[idx + 1].start + 1e-6)
+                        if lines[idx + 1].start - lines[idx].start >= SubtitleCueSegmenter.minCueDuration - 1e-6 {
+                            #expect(lines[idx].end <= lines[idx + 1].start + 1e-6)
+                        }
+                    }
+                }
+            }
+
+            let mono = HybridSubtitleAligner.enforceMonotonic(overlappingCues)
+            #expect(mono.count == overlappingCues.count)
+            assertMonotonicContract(mono)
+
+            var vadCursor = 0.0
+            var vads: [SpeechInterval] = []
+            var tokens: [WordLevelSpeechToken] = []
+            for _ in 0..<prng.nextInt(in: 0...8) {
+                let vadStart = vadCursor + prng.nextDouble(in: 0.1...2.0)
+                let vadEnd = vadStart + prng.nextDouble(in: 0.3...3.0)
+                vads.append(SpeechInterval(start: vadStart, end: vadEnd))
+                tokens.append(
+                    WordLevelSpeechToken(
+                        start: vadStart,
+                        end: min(vadEnd, vadStart + 0.5),
+                        text: samples[prng.nextInt(in: 0...(samples.count - 1))],
+                        romaji: "token",
+                        hiragana: "とーくん",
+                        confidence: prng.nextDouble(in: 0.4...0.99)
+                    )
+                )
+                vadCursor = vadEnd
+            }
+
+            let dpAligned = HybridSubtitleAligner.dpVADAlignChunk(sortedCues, vadIntervals: vads, chunkOffset: 0)
+            #expect(dpAligned.count == sortedCues.count)
+            assertMonotonicContract(dpAligned)
+
+            let hybrid = HybridSubtitleAligner.align(
+                cues: sortedCues,
+                vadFallbackCues: fallbackCues,
+                wordTokens: tokens,
+                vadSegments: vads,
+                language: .japanese
+            )
+            #expect(hybrid.count == sortedCues.count)
+            assertMonotonicContract(hybrid)
+        }
+    }
 }

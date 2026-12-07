@@ -559,4 +559,98 @@ struct LocalLibraryAndDownloadTests {
         #expect(!broken.enqueue([audio], work: work, tracks: nodes))
         #expect(broken.entries.isEmpty && broken.works.isEmpty && broken.message != nil)
     }
+
+    @Test func dlsiteMetadataErrorAndCoverPaths() async throws {
+        defer { HTTPStub.reset() }
+
+        let allErrors: [DLsiteMetadataError] = [
+            .invalidRJCode,
+            .notFound,
+            .invalidResponse,
+            .network("timeout")
+        ]
+        for error in allErrors {
+            #expect(error.errorDescription?.isEmpty == false)
+        }
+
+        let client = DLsiteMetadataClient(session: URLSession(configuration: Self.downloadSessionConfiguration()))
+        do {
+            _ = try await client.fetchMetadata(for: "not-an-rj")
+            Issue.record("Expected invalidRJCode error")
+        } catch let error as DLsiteMetadataError {
+            #expect(error == .invalidRJCode)
+        }
+
+        let coverURL = URL(string: "https://example.com/cover.jpg")!
+
+        HTTPStub.respondWithHeaders = { _ in (200, ["Content-Type": "image/jpeg"], Data([0xFF, 0xD8, 0xFF])) }
+        let validCover = try await client.downloadCover(from: coverURL)
+        #expect(validCover.count == 3)
+
+        HTTPStub.respondWithHeaders = { _ in (200, ["Content-Type": "text/html"], Data([0xFF, 0xD8])) }
+        do {
+            _ = try await client.downloadCover(from: coverURL)
+            Issue.record("Expected invalidResponse for text/html MIME")
+        } catch let error as DLsiteMetadataError {
+            #expect(error == .invalidResponse)
+        }
+
+        HTTPStub.respondWithHeaders = { _ in (200, ["Content-Type": "application/json"], Data("<html>".utf8)) }
+        do {
+            _ = try await client.downloadCover(from: coverURL)
+            Issue.record("Expected invalidResponse for HTML body")
+        } catch let error as DLsiteMetadataError {
+            #expect(error == .invalidResponse)
+        }
+
+        HTTPStub.respondWithHeaders = nil
+        HTTPStub.respond = { _ in (404, "") }
+        do {
+            _ = try await client.downloadCover(from: coverURL)
+            Issue.record("Expected notFound for 404")
+        } catch let error as DLsiteMetadataError {
+            #expect(error == .notFound)
+        }
+
+        HTTPStub.respond = { _ in (500, "") }
+        do {
+            _ = try await client.downloadCover(from: coverURL)
+            Issue.record("Expected network error for HTTP 500")
+        } catch let error as DLsiteMetadataError {
+            #expect(error == .network("HTTP 500"))
+        }
+
+        HTTPStub.respond = { _ in throw URLError(.timedOut) }
+        do {
+            _ = try await client.downloadCover(from: coverURL)
+            Issue.record("Expected URLError passthrough")
+        } catch is URLError {}
+
+        do {
+            _ = try DLsiteMetadataClient.parseProductJSON(Data("{bad".utf8))
+            Issue.record("Expected invalidResponse for malformed JSON")
+        } catch let error as DLsiteMetadataError {
+            #expect(error == .invalidResponse)
+        }
+
+        do {
+            _ = try DLsiteMetadataClient.parseProductJSON(Data("[]".utf8))
+            Issue.record("Expected notFound for empty list")
+        } catch let error as DLsiteMetadataError {
+            #expect(error == .notFound)
+        }
+
+        let fallbackAjax = try DLsiteMetadataClient.parseAjaxJSON(
+            Data(#"{"RJ000001":{"dl_count":5,"rate_average_2dp":4.1}}"#.utf8),
+            for: "RJ999999"
+        )
+        #expect(fallbackAjax.dlCount == 5)
+
+        do {
+            _ = try DLsiteMetadataClient.parseAjaxJSON(Data("{}".utf8), for: "RJ01649840")
+            Issue.record("Expected notFound for empty ajax map")
+        } catch let error as DLsiteMetadataError {
+            #expect(error == .notFound)
+        }
+    }
 }

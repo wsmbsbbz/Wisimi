@@ -93,4 +93,57 @@ struct SubtitleCueSegmenterTests {
         #expect(SubtitleCueSegmenter.textSimilarity("あ", "い") == 0.0)
         #expect(SubtitleCueSegmenter.textSimilarity("ゆっくり休んでね", "ゆっくり休もう") > 0.3)
     }
+
+    @Test
+    func randomizedCueSplittingAndSimilarityInvariants() {
+        var prng = DeterministicPRNG(seed: 0xC0E5_E6AE_0006)
+        let phrases = [
+            "今夜はゆっくり休んでくださいね。",
+            "温かいお茶を飲みながら深呼吸しましょう、大丈夫ですよ。",
+            "耳元でそっとささやきます。",
+            "Tonight we rest quietly together, listening to soft rain."
+        ]
+
+        for _ in 0..<25 {
+            var cursor = 0.0
+            var cues: [SubtitleLine] = []
+            for _ in 0..<prng.nextInt(in: 1...6) {
+                let start = cursor + prng.nextDouble(in: 0.1...1.5)
+                let end = start + prng.nextDouble(in: 1.5...12.0)
+                let text = Array(repeating: phrases[prng.nextInt(in: 0...(phrases.count - 1))], count: prng.nextInt(in: 1...3)).joined()
+                let translated = prng.nextBool() ? "今晚请好好休息，慢慢深呼吸。" : nil
+                cues.append(SubtitleLine(start: start, end: end, originalText: text, translatedText: translated))
+                cursor = end
+            }
+
+            let split = SubtitleCueSegmenter.splitLongCues(cues)
+            #expect(split.count >= cues.count)
+            for idx in split.indices {
+                #expect(!split[idx].originalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                #expect(split[idx].start >= 0 && split[idx].end > split[idx].start)
+                if idx > 0 {
+                    #expect(split[idx].start >= split[idx - 1].start - 1e-6)
+                }
+            }
+
+            let boundary = cursor * 0.5
+            let previous = Array(split.prefix(split.count / 2 + 1))
+            let incoming = Array(split.dropFirst(max(0, split.count / 2 - 1)))
+            let merged = SubtitleCueSegmenter.deduplicateOverlap(
+                previous: previous,
+                incoming: incoming,
+                boundaryTime: boundary,
+                overlapSeconds: prng.nextDouble(in: 0...4)
+            )
+            #expect(merged.count <= previous.count + incoming.count)
+
+            let first = phrases[prng.nextInt(in: 0...(phrases.count - 1))]
+            let second = phrases[prng.nextInt(in: 0...(phrases.count - 1))]
+            let simAB = SubtitleCueSegmenter.textSimilarity(first, second)
+            let simBA = SubtitleCueSegmenter.textSimilarity(second, first)
+            #expect(simAB >= 0 && simAB <= 1)
+            #expect(abs(simAB - simBA) < 1e-9)
+            #expect(abs(SubtitleCueSegmenter.textSimilarity(first, first) - 1.0) < 1e-9)
+        }
+    }
 }
