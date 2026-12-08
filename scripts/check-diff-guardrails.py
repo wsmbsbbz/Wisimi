@@ -33,6 +33,7 @@ RE_UNCHECKED_SENDABLE = re.compile(r"@unchecked\s+Sendable\b")
 RE_SWIFTLINT_DISABLE = re.compile(r"//\s*swiftlint:disable\b")
 RE_VIEW_TIMER_OR_SLEEP = re.compile(r"\b(Task\.sleep|DispatchQueue\.main\.asyncAfter|Timer\.(scheduledTimer|publish))\b")
 RE_USER_DEFAULTS_STANDARD = re.compile(r"\bUserDefaults\.standard\b")
+RE_OBSERVABLE_OBJECT = re.compile(r"(\bObservableObject\b|@Published\b|@StateObject\b|@ObservedObject\b)")
 
 
 @dataclass(frozen=True)
@@ -152,6 +153,16 @@ def evaluate_added_line(path: str, line_number: int, raw_line: str) -> list[Viol
                     line=line_number,
                     rule="no-new-raw-userdefaults",
                     message="禁止在偏好设置 Store 外新增 UserDefaults.standard 直接读写；请封装为可注入存储以便测试隔离。",
+                    snippet=raw_line,
+                )
+            )
+        if RE_OBSERVABLE_OBJECT.search(code):
+            violations.append(
+                Violation(
+                    path=path,
+                    line=line_number,
+                    rule="no-new-observable-object",
+                    message="禁止在生产代码中新增 ObservableObject / @Published / @StateObject / @ObservedObject；请统一使用 @Observable。",
                     snippet=raw_line,
                 )
             )

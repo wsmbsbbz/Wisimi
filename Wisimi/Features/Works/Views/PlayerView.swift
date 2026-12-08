@@ -2,7 +2,7 @@ import SwiftUI
 import WisimiCore
 
 struct PlayerView: View {
-    @ObservedObject var player: WorkAudioPlayer
+    let player: WorkAudioPlayer
     let openWorkDetail: () -> Void
     @State private var isShowingSubtitles = false
     @State private var isShowingVideoFullscreen = false

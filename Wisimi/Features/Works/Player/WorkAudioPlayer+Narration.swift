@@ -100,23 +100,34 @@ extension WorkAudioPlayer {
         if synthesis.cachedAudio(for: synthesisRequest, hasCredential: narrationSettings.isOpenRouterConfigured) != nil {
             return
         }
-        guard prefetchTasks[subtitle.id] == nil else { return }
+        guard prefetchTasks[subtitle.id] == nil, !failedPrefetchIDs.contains(subtitle.id) else { return }
 
+        let expectedGeneration = prefetchGeneration
         prefetchTasks[subtitle.id] = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if self.prefetchGeneration == expectedGeneration {
+                    self.prefetchTasks.removeValue(forKey: subtitle.id)
+                }
+            }
             do {
                 _ = try await self.synthesizeWithFallback(synthesisRequest)
             } catch {
+                if !Task.isCancelled, self.prefetchGeneration == expectedGeneration {
+                    self.failedPrefetchIDs.insert(subtitle.id)
+                }
                 // Current playback will surface a remembered failure, without hot-loop retries.
             }
         }
     }
 
     func cancelPrefetchTasks() {
+        prefetchGeneration &+= 1
         for task in prefetchTasks.values {
             task.cancel()
         }
         prefetchTasks = [:]
+        failedPrefetchIDs = []
         synthesis.cancelPending()
     }
 

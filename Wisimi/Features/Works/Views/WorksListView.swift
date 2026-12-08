@@ -4,9 +4,9 @@ import WisimiCore
 struct WorksListView: View {
     private let client: ASMRClient
     private let source: WorkSource
-    @StateObject private var player: WorkAudioPlayer
-    @StateObject private var auth: AuthSession
-    @StateObject private var narrationSettings: AINarrationSettings
+    @State private var player: WorkAudioPlayer
+    @State private var auth: AuthSession
+    @State private var narrationSettings: AINarrationSettings
     @State private var path: [WorksRoute] = []
     @State private var browser: WorksBrowserState
     @State private var showsLocalLibrary = false
@@ -45,7 +45,7 @@ struct WorksListView: View {
         let source = WorkSource(client: client, library: .shared)
         self.source = source
         _browser = State(initialValue: WorksBrowserState(client: client, catalog: PlaylistCatalog(client: client)))
-        _narrationSettings = StateObject(wrappedValue: narrationSettings)
+        _narrationSettings = State(initialValue: narrationSettings)
         let player = WorkAudioPlayer(source: source, narrationSettings: narrationSettings)
         AISubtitleStore.shared.onSubtitleUpdated = { [weak player] localWorkID, trackID in
             player?.reloadSubtitlesIfNeeded(localWorkID: localWorkID, trackID: trackID)
@@ -53,8 +53,8 @@ struct WorksListView: View {
         AISubtitleStore.shared.isAudioPlaybackActiveProvider = { [weak player] in
             player?.playbackState.wantsPlayback ?? false
         }
-        _player = StateObject(wrappedValue: player)
-        _auth = StateObject(wrappedValue: AuthSession(client: client))
+        _player = State(initialValue: player)
+        _auth = State(initialValue: AuthSession(client: client))
         #if DEBUG
         let debugState = debugConfig.configureInitialState(player: player)
         _path = State(initialValue: debugState.path)
@@ -375,7 +375,7 @@ struct WorksListView: View {
 
 private struct LoginSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject var auth: AuthSession
+    let auth: AuthSession
     let onSuccess: () -> Void
     @State private var name = ""
     @State private var password = ""
@@ -528,7 +528,7 @@ private struct ParsedSearchTag {
 }
 
 private struct MiniPlayerBar: View {
-    @ObservedObject var player: WorkAudioPlayer
+    let player: WorkAudioPlayer
     let openPlayer: () -> Void
 
     var body: some View {

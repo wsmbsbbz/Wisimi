@@ -123,17 +123,21 @@ extension WorkAudioPlayer {
         case .paused: nil
         @unknown default: nil
         }
+        let previousDuration = duration
+        let previousState = playbackState
         updatePlaybackProgress(
             position: nextModel.position != position ? nextModel.position : nil,
             duration: nextModel.duration != duration ? nextModel.duration : nil,
             state: nextState
         )
+        if duration != previousDuration || playbackState != previousState {
+            updateNowPlaying()
+        }
         if currentSubtitleIndex != nextModel.currentSubtitleIndex {
             setCurrentSubtitleIndex(nextModel.currentSubtitleIndex)
         }
         syncNarration()
         prefetchUpcomingNarration()
-        updateNowPlaying()
         savePlayback()
     }
 
@@ -219,6 +223,7 @@ extension WorkAudioPlayer {
         stopNarration(clearLast: true)
         cancelPrefetchTasks()
         syncProgress()
+        updateNowPlaying()
         savePlayback(force: true)
     }
 

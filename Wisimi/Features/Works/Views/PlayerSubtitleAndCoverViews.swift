@@ -2,7 +2,7 @@ import SwiftUI
 import WisimiCore
 
 struct PlayerMainContent: View {
-    @ObservedObject var player: WorkAudioPlayer
+    let player: WorkAudioPlayer
     @Binding var isShowingSubtitles: Bool
     let openWorkDetail: () -> Void
     let openSubtitleSheet: (AISubtitleTaskMode) -> Void
@@ -28,7 +28,7 @@ struct PlayerMainContent: View {
 }
 
 struct PlayerCoverContent: View {
-    @ObservedObject var player: WorkAudioPlayer
+    let player: WorkAudioPlayer
     @Binding var isShowingSubtitles: Bool
 
     var body: some View {
@@ -75,7 +75,7 @@ struct PlayerCoverContent: View {
 }
 
 struct SubtitleListView: View {
-    @ObservedObject var player: WorkAudioPlayer
+    let player: WorkAudioPlayer
     let hideSubtitles: () -> Void
     let openWorkDetail: () -> Void
     let openSubtitleSheet: (AISubtitleTaskMode) -> Void
@@ -286,7 +286,7 @@ struct SubtitleListView: View {
 }
 
 struct SubtitleToolbarView: View {
-    @ObservedObject var player: WorkAudioPlayer
+    let player: WorkAudioPlayer
     let translateCurrent: () -> Void
 
     static func shouldShow(for player: WorkAudioPlayer) -> Bool {
