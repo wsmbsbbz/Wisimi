@@ -197,13 +197,26 @@ public enum SubtitleParser {
     }
 
     public static func parseDocument(_ content: String) -> ParsedSubtitleDocument {
-        let normalized = content
+        let strippedBOM = content.hasPrefix("\u{FEFF}") ? String(content.dropFirst()) : content
+        let normalized = strippedBOM
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         if normalized.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("WEBVTT") {
             return parseVTT(normalized)
         }
+        if containsTimedCue(in: normalized) {
+            return ParsedSubtitleDocument(lines: parseCueBlocks(normalized, isBilingual: false), header: nil)
+        }
         return ParsedSubtitleDocument(lines: parseLRC(normalized), header: nil)
+    }
+
+    private static func containsTimedCue(in content: String) -> Bool {
+        content.split(whereSeparator: \.isNewline).contains { rawLine in
+            let line = String(rawLine)
+            guard line.contains("-->") else { return false }
+            let parts = line.components(separatedBy: "-->")
+            return parts.count == 2 && parseTimestamp(parts[0]) != nil && parseTimestamp(parts[1]) != nil
+        }
     }
 
     private static func parseVTT(_ content: String) -> ParsedSubtitleDocument {
@@ -217,8 +230,16 @@ public enum SubtitleParser {
             }
         }
 
-        let isBilingualDocument = header?.bilingual == true
-        let lines: [SubtitleLine] = blocks.compactMap { block in
+        let lines = parseCueBlocks(blocks: blocks, isBilingual: header?.bilingual == true)
+        return ParsedSubtitleDocument(lines: lines, header: header)
+    }
+
+    private static func parseCueBlocks(_ content: String, isBilingual: Bool) -> [SubtitleLine] {
+        parseCueBlocks(blocks: content.components(separatedBy: "\n\n"), isBilingual: isBilingual)
+    }
+
+    private static func parseCueBlocks(blocks: [String], isBilingual: Bool) -> [SubtitleLine] {
+        blocks.compactMap { block in
             let rowLines = block.split(whereSeparator: \.isNewline).map(String.init)
             guard let timing = rowLines.first(where: { $0.contains("-->") }) else { return nil }
             let parts = timing.components(separatedBy: "-->")
@@ -230,7 +251,7 @@ public enum SubtitleParser {
                 .filter { !$0.isEmpty }
             guard !textLines.isEmpty else { return nil }
 
-            if isBilingualDocument {
+            if isBilingual {
                 let original = textLines[0]
                 let translated = textLines.count > 1 ? textLines.dropFirst().joined(separator: " ") : nil
                 return SubtitleLine(start: start, end: end, originalText: original, translatedText: translated)
@@ -238,7 +259,6 @@ public enum SubtitleParser {
                 return SubtitleLine(start: start, end: end, text: textLines.joined(separator: "\n"))
             }
         }
-        return ParsedSubtitleDocument(lines: lines, header: header)
     }
 
     private static func parseLRC(_ content: String) -> [SubtitleLine] {

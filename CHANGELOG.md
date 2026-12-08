@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.7.11
+
+- 新增 `.srt`（SubRip）字幕支持：`SubtitleParser` 支持解析标准 `.srt` 时间轴与多行文本（含 BOM/CRLF 归一化），`TrackNode` 字幕识别、音视频自动匹配（`.vtt` > `.lrc` > `.srt`）及本地库扫描均已接入 `.srt`。
+- 播放器与状态管理优化：完成剩余 `ObservableObject` 到 `@Observable` 的迁移与播放热路径优化。
+
+GitHub Release 提供未签名 IPA，需自行签名后侧载。
+
 ## 1.7.10
 
 - 并发安全收尾：全局启用 `SWIFT_STRICT_CONCURRENCY = complete`，消除 OpenRouter 引擎 `@unchecked Sendable` 与播放器/错误扩展隔离警告，生产目标零严格并发警告。

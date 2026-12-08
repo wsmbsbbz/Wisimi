@@ -43,6 +43,20 @@ struct WisimiCoreTests {
         #expect(SubtitleDisplayMode.originalOnly.next == .bilingual)
     }
 
+    @Test func subtitleParserSRT() {
+        let srt = "\u{FEFF}1\r\n00:00:01,250 --> 00:00:04,500\r\n第一行\r\n第二行\r\n\r\n2\r\n00:01:05,000 --> 00:01:08,100 X1:10\r\nおやすみなさい\r\n\r\n"
+        let doc = SubtitleParser.parseDocument(srt)
+        #expect(doc.header == nil)
+        #expect(doc.lines.count == 2)
+        #expect(doc.lines[0].start == 1.25)
+        #expect(doc.lines[0].end == 4.5)
+        #expect(doc.lines[0].originalText == "第一行\n第二行")
+        #expect(!doc.lines[0].isBilingual)
+        #expect(doc.lines[1].start == 65.0)
+        #expect(doc.lines[1].end == 68.1)
+        #expect(doc.lines[1].originalText == "おやすみなさい")
+    }
+
     @Test func aiModelCatalogAndReasoningDefaults() {
         #expect(AIMultimodalAudioModelPreset.gemini38Flash.defaultReasoningEffort == "minimal")
         #expect(AIMultimodalAudioModelPreset.gemini4Hydrogen.defaultReasoningEffort == "low")
