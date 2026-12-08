@@ -117,4 +117,13 @@ struct ModelsAndDecodingTests {
         #expect(WorksRoute.replacingPlayer(withDetail: online, in: [.detail(online), .player]) == [.detail(online)])
         #expect(WorksRoute.replacingPlayer(withDetail: local, in: [.detail(online), .player]) == [.detail(online), .detail(local)])
     }
+
+    @Test func srtSubtitleRecognitionAndMatchingPriority() throws {
+        let json = #"[{"type":"audio","title":"01.mp3","hash":"a1","mediaDownloadUrl":"https://example.com/01.mp3"},{"type":"text","title":"01.srt","hash":"s1","mediaDownloadUrl":"https://example.com/01.srt"},{"type":"audio","title":"02.mp3","hash":"a2","mediaDownloadUrl":"https://example.com/02.mp3"},{"type":"text","title":"02.srt","hash":"s2","mediaDownloadUrl":"https://example.com/02.srt"},{"type":"text","title":"02.vtt","hash":"v2","mediaDownloadUrl":"https://example.com/02.vtt"}]"#
+        let nodes = try JSONDecoder().decode([TrackNode].self, from: Data(json.utf8))
+        #expect(nodes[1].isSubtitle)
+        #expect(nodes[1].isReadableText)
+        #expect(nodes.matchingSubtitle(for: nodes[0])?.id == "s1")
+        #expect(nodes.matchingSubtitle(for: nodes[2])?.id == "v2")
+    }
 }

@@ -653,4 +653,25 @@ struct LocalLibraryAndDownloadTests {
             #expect(error == .notFound)
         }
     }
+
+    @Test func importLocalWorkWithSRTSubtitle() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("wisimi-srt-local-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: root) }
+
+        let original = root.appendingPathComponent("SRT作品")
+        let storage = root.appendingPathComponent("Library")
+        try files.createDirectory(at: original, withIntermediateDirectories: true)
+        try files.copyItem(at: TestFixtures.silenceMP3URL, to: original.appendingPathComponent("01.mp3"))
+        try "1\n00:00:00,000 --> 00:00:02,000\nSRT测试\n".write(
+            to: original.appendingPathComponent("01.srt"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let library = LocalWorkLibrary(directory: storage, requiresSecurityScope: false)
+        let plan = try await library.inspect(original)
+        let imported = try await library.importWork(plan)
+        #expect(imported.hasSubtitle)
+    }
 }

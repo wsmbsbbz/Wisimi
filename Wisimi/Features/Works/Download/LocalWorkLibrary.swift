@@ -380,10 +380,10 @@ actor LocalWorkLibrary: WorkCatalog {
             case "mp4":
                 type = "video"
                 scan.playable = true
-            case "lrc", "vtt":
+            case "lrc", "vtt", "srt":
                 type = "text"
                 scan.hasSubtitle = true
-            case "txt", "srt", "md", "log":
+            case "txt", "md", "log":
                 type = "text"
             case "jpg", "jpeg", "png", "webp", "gif":
                 type = "image"

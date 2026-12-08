@@ -183,8 +183,11 @@ nonisolated struct TrackNode: Codable, Identifiable, Sendable {
     var isPlayable: Bool { isAudio || isVideo }
     var isFolder: Bool { type == "folder" }
     private static let readableTextExtensions = [".txt", ".vtt", ".lrc", ".srt", ".md", ".log"]
+    static let subtitleExtensions = [".vtt", ".lrc", ".srt"]
 
-    var isSubtitle: Bool { title.lowercased().hasSuffix(".vtt") || title.lowercased().hasSuffix(".lrc") }
+    var isSubtitle: Bool {
+        Self.subtitleExtensions.contains { title.lowercased().hasSuffix($0) }
+    }
     var isReadableText: Bool {
         !isFolder && Self.readableTextExtensions.contains { title.lowercased().hasSuffix($0) }
     }
@@ -214,7 +217,9 @@ nonisolated extension Array where Element == TrackNode {
     func matchingSubtitle(for audio: TrackNode) -> TrackNode? {
         let base = (audio.title as NSString).deletingPathExtension.lowercased()
         let subtitleFiles = filter(\.isSubtitle)
-        return subtitleFiles.first { $0.title.lowercased() == "\(base).vtt" || $0.title.lowercased() == "\(base).lrc" }
+        return TrackNode.subtitleExtensions.lazy
+            .compactMap { ext in subtitleFiles.first { $0.title.lowercased() == "\(base)\(ext)" } }
+            .first
             ?? subtitleFiles.first { file in
                 let subtitleBase = (file.title as NSString).deletingPathExtension.lowercased()
                 return subtitleBase.hasPrefix(base) || base.hasPrefix(subtitleBase)
