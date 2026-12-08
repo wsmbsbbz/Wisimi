@@ -62,6 +62,7 @@ final class WorkAudioPlayer {
     @ObservationIgnored var isActivatingAudioSession = false
     @ObservationIgnored var lastSavedPosition: TimeInterval = -1
     @ObservationIgnored var lastNarrationID: String?
+    @ObservationIgnored var lastNarrationWindow: Range<TimeInterval>?
     @ObservationIgnored var activeSeekID: UInt64 = 0
     @ObservationIgnored var isSeekingPlayer = false
 

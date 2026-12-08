@@ -3,6 +3,7 @@
 ## 1.7.11
 
 - 新增 `.srt`（SubRip）字幕支持：`SubtitleParser` 支持解析标准 `.srt` 时间轴与多行文本（含 BOM/CRLF 归一化），`TrackNode` 字幕识别、音视频自动匹配（`.vtt` > `.lrc` > `.srt`）及本地库扫描均已接入 `.srt`。
+- 修复旁白在字幕句间静音段被误截断的问题：在 `lastNarrationWindow`（至下一句起点 `cutoff`）期间保持当前旁白播放与延迟起播校验，并在到达 `cutoff` 时准时截断。
 - 播放器与状态管理优化：完成剩余 `ObservableObject` 到 `@Observable` 的迁移与播放热路径优化。
 
 GitHub Release 提供未签名 IPA，需自行签名后侧载。
