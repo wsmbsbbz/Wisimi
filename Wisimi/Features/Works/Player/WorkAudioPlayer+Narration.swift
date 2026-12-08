@@ -25,6 +25,11 @@ extension WorkAudioPlayer {
             return
         }
         guard let currentSubtitleIndex, subtitles.indices.contains(currentSubtitleIndex) else {
+            if lastNarrationID != nil,
+               let window = lastNarrationWindow,
+               window.contains(position) {
+                return
+            }
             stopNarration(clearLast: true)
             setNarrationState(.enabled)
             return
@@ -41,9 +46,10 @@ extension WorkAudioPlayer {
         let synthesisRequest = narrationSettings.synthesisRequest(text: text)
         let narrationID = "\(currentTrack.id)|\(subtitle.start)|\(TTSCache.fingerprint(for: synthesisRequest))"
         guard lastNarrationID != narrationID else { return }
-        lastNarrationID = narrationID
-        stopNarration(clearLast: false)
         let cutoff = narrationCutoff(forSubtitleAt: currentSubtitleIndex)
+        lastNarrationID = narrationID
+        lastNarrationWindow = subtitle.start ..< max(subtitle.start, cutoff)
+        stopNarration(clearLast: false)
         let cached = synthesis.cachedAudio(for: synthesisRequest, hasCredential: narrationSettings.isOpenRouterConfigured)
         setNarrationState(cached != nil ? .enabled : .preparing)
         narrationTask = Task { [weak self] in
@@ -53,7 +59,8 @@ extension WorkAudioPlayer {
                 guard !Task.isCancelled else { return }
                 guard self.narrationSettings.isEnabled,
                       self.playbackState == .playing,
-                      self.currentNarrationID() == narrationID else { return }
+                      self.lastNarrationID == narrationID,
+                      self.position < cutoff else { return }
                 self.setNarrationState(audio.isFallback ? .fallback : .enabled)
                 if let notice = audio.notice { self.narrationSettings.runtimeNotice = notice }
                 let item = AVPlayerItem(url: audio.url)
@@ -79,6 +86,7 @@ extension WorkAudioPlayer {
         narrationPlayer.replaceCurrentItem(with: nil)
         if clearLast {
             lastNarrationID = nil
+            lastNarrationWindow = nil
         }
     }
 
@@ -141,7 +149,7 @@ extension WorkAudioPlayer {
                 return
             }
             await MainActor.run {
-                guard self.currentNarrationID() == narrationID else { return }
+                guard self.lastNarrationID == narrationID || self.currentNarrationID() == narrationID else { return }
                 self.stopNarration(clearLast: false)
             }
         }

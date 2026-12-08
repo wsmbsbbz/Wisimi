@@ -82,6 +82,25 @@ struct AudioPlayerIntegrationTests {
         player.syncNarration()
         #expect(player.narrationState == .enabled)
 
+        // Silence gap between subtitles must not interrupt active narration before next subtitle start.
+        let gapLines = [
+            SubtitleLine(start: 1, end: 3, text: "第一句"),
+            SubtitleLine(start: 10, end: 12, text: "第二句")
+        ]
+        player.setSubtitleState(lines: gapLines, sources: player.availableSubtitleSources, active: player.activeSubtitleSource)
+        player.setCurrentSubtitleIndex(0)
+        player.updatePlaybackProgress(position: 2.0, state: .playing)
+        player.syncNarration()
+        player.narrationPlayer.replaceCurrentItem(with: AVPlayerItem(url: playbackURL))
+        player.updatePlaybackProgress(position: 5.0, state: .playing)
+        player.setCurrentSubtitleIndex(nil)
+        player.syncNarration()
+        #expect(player.narrationPlayer.currentItem != nil)
+
+        player.updatePlaybackProgress(position: 10.0, state: .playing)
+        player.syncNarration()
+        #expect(player.narrationPlayer.currentItem == nil)
+
         player.narrationSettings.isEnabled = false
         player.pauseCurrent()
     }

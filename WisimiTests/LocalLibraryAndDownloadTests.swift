@@ -115,13 +115,13 @@ struct LocalLibraryAndDownloadTests {
         let textOnlyPlan = try await textLibrary.inspect(textOnlySource)
         let textOnlyImported = try await textLibrary.importWork(textOnlyPlan)
         let textOnlyLoaded = try await textSource.loadWork(.local(textOnlyImported.id))
-        #expect(textOnlyLoaded.work.hasSubtitle == false)
+        #expect(textOnlyLoaded.work.hasSubtitle == true)
         let wavNode = textOnlyLoaded.tracks.first { $0.title == "02.wav" }
         #expect((wavNode?.duration ?? 0) >= 0.9)
         let txtNode = textOnlyLoaded.tracks.first { $0.title == "script.txt" }
         let srtNode = textOnlyLoaded.tracks.first { $0.title == "01.srt" }
         #expect(txtNode?.isReadableText == true && txtNode?.isSubtitle == false && txtNode?.textPreviewURL?.isFileURL == true)
-        #expect(srtNode?.isReadableText == true && srtNode?.isSubtitle == false && srtNode?.textPreviewURL?.isFileURL == true)
+        #expect(srtNode?.isReadableText == true && srtNode?.isSubtitle == true && srtNode?.textPreviewURL?.isFileURL == true)
 
         #expect((try? TrackTextDecoder.decode(Data())) == "")
         let shiftJIS = Data("おやすみ".utf8)
