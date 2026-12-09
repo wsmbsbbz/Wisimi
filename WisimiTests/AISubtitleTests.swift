@@ -234,11 +234,11 @@ struct AISubtitleTests {
         }
 
         #expect(updatedEvents.count == 1)
-        #expect(store.recordsByWork[imported.id]?.count == 1)
         #expect(store.noticeMessage?.contains("1 句") == true)
 
         let refreshed = try await library.loadWork(imported.id)
         #expect(refreshed.work.hasSubtitle)
+        #expect(refreshed.tracks.contains { $0.title == "01.ai.zh.vtt" })
 
         // Verify crash recovery resets active jobs to .paused and resumes translation using intermediate cache
         let interruptedJob = AISubtitleJob(
@@ -1118,11 +1118,14 @@ struct AISubtitleTests {
         #expect(await multimodalStub.callCount == 1)
         #expect(await multimodalStub.lastModelID == "google/gemini-4-hydrogen")
         #expect(await multimodalStub.lastWorkTitle == imported.title)
-        let loaded = try await AISubtitleStorage(directory: libraryDir).loadSubtitles(
-            for: imported.id,
-            trackKey: AISubtitleKey.trackKey(for: track)
-        )
+        let siblingURL = library.contentDirectory(for: imported.id).appendingPathComponent("01.ai.zh.vtt")
+        let loaded = try await AISubtitleStorage(directory: libraryDir).loadSubtitles(at: siblingURL)
         #expect(loaded?.first?.translatedText == "呐，小M。")
+
+        try await store.deleteSubtitle(localWorkID: imported.id, track: track)
+        #expect(!FileManager.default.fileExists(atPath: siblingURL.path))
+        let afterDelete = try await library.loadWork(imported.id)
+        #expect(!afterDelete.tracks.contains { $0.title == "01.ai.zh.vtt" })
 
         // Verify retryFailed preserves progress on openRouter job and refreshes options from preferences
         let failedJob = AISubtitleJob(

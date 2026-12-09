@@ -1,4 +1,5 @@
 import Foundation
+import WisimiCore
 
 struct WorksResponse: Decodable {
     let works: [WorkSummary]
@@ -213,17 +214,50 @@ nonisolated struct TrackNode: Codable, Identifiable, Sendable {
     var durationText: String { duration.formattedDuration }
 }
 
+nonisolated struct MatchedTrackSubtitles: Sendable {
+    let bundled: TrackNode?
+    let aiOriginal: TrackNode?
+    let aiBilingual: TrackNode?
+
+    var preferredAI: TrackNode? { aiBilingual ?? aiOriginal }
+    var anyOriginal: TrackNode? { bundled ?? aiOriginal }
+}
+
 nonisolated extension Array where Element == TrackNode {
-    func matchingSubtitle(for audio: TrackNode) -> TrackNode? {
-        let base = (audio.title as NSString).deletingPathExtension.lowercased()
+    func matchingSubtitles(for audio: TrackNode) -> MatchedTrackSubtitles {
+        let base = SubtitleFileNaming.stemForAudioFileName(audio.title).lowercased()
         let subtitleFiles = filter(\.isSubtitle)
-        return TrackNode.subtitleExtensions.lazy
-            .compactMap { ext in subtitleFiles.first { $0.title.lowercased() == "\(base)\(ext)" } }
-            .first
-            ?? subtitleFiles.first { file in
-                let subtitleBase = (file.title as NSString).deletingPathExtension.lowercased()
-                return subtitleBase.hasPrefix(base) || base.hasPrefix(subtitleBase)
+        var bundledCandidates: [TrackNode] = []
+        var aiOriginal: TrackNode?
+        var aiBilingual: TrackNode?
+
+        for file in subtitleFiles {
+            guard SubtitleFileNaming.matches(subtitleFileName: file.title, audioFileName: audio.title),
+                  let parsed = SubtitleFileNaming.parse(fileName: file.title) else {
+                continue
             }
+            switch parsed.origin {
+            case .bundled:
+                bundledCandidates.append(file)
+            case .ai:
+                if parsed.isChinese {
+                    aiBilingual = aiBilingual ?? file
+                } else {
+                    aiOriginal = aiOriginal ?? file
+                }
+            }
+        }
+
+        let bundled = TrackNode.subtitleExtensions.lazy
+            .compactMap { ext in bundledCandidates.first { $0.title.lowercased() == "\(base)\(ext)" } }
+            .first
+            ?? bundledCandidates.first
+
+        return MatchedTrackSubtitles(bundled: bundled, aiOriginal: aiOriginal, aiBilingual: aiBilingual)
+    }
+
+    func matchingSubtitle(for audio: TrackNode) -> TrackNode? {
+        matchingSubtitles(for: audio).bundled
     }
 
     var downloadableFiles: [TrackNode] {

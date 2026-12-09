@@ -65,8 +65,10 @@ final class SubtitleTrackController {
         siblings: [TrackNode],
         localWorkID: UUID?
     ) async -> [SubtitleLine] {
+        let matched = siblings.matchingSubtitles(for: track)
+
         async let originalTask: [SubtitleLine] = {
-            guard let subtitle = siblings.matchingSubtitle(for: track),
+            guard let subtitle = matched.bundled,
                   let url = subtitle.downloadSourceURL,
                   let content = try? await source.subtitleText(at: url) else {
                 return []
@@ -75,6 +77,17 @@ final class SubtitleTrackController {
         }()
 
         async let aiTask: [SubtitleLine] = {
+            if let aiNode = matched.preferredAI,
+               let url = aiNode.downloadSourceURL,
+               let loaded = try? await storage.loadSubtitles(at: url) {
+                return loaded
+            }
+            if let audioURL = track.playbackURL,
+               audioURL.isFileURL,
+               let diskURL = Self.findSiblingAISubtitleURL(forAudioFileURL: audioURL),
+               let loaded = try? await storage.loadSubtitles(at: diskURL) {
+                return loaded
+            }
             guard let localWorkID else { return [] }
             let key = AISubtitleKey.trackKey(for: track)
             return (try? await storage.loadSubtitles(for: localWorkID, trackKey: key)) ?? []
@@ -113,5 +126,30 @@ final class SubtitleTrackController {
         availableSources = sources
         activeSource = sources.contains(preferredSource) ? preferredSource : (sources.first ?? .original)
         return activeLines
+    }
+
+    private nonisolated static func findSiblingAISubtitleURL(forAudioFileURL audioURL: URL) -> URL? {
+        let dir = audioURL.deletingLastPathComponent()
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: nil,
+            options: .skipsHiddenFiles
+        ) else {
+            return nil
+        }
+        let audioName = audioURL.lastPathComponent
+        var fallbackOriginal: URL?
+        for url in urls.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            guard let parsed = SubtitleFileNaming.parse(fileName: url.lastPathComponent),
+                  parsed.origin == .ai,
+                  SubtitleFileNaming.matches(subtitleFileName: url.lastPathComponent, audioFileName: audioName) else {
+                continue
+            }
+            if parsed.isChinese {
+                return url
+            }
+            fallbackOriginal = fallbackOriginal ?? url
+        }
+        return fallbackOriginal
     }
 }

@@ -91,7 +91,7 @@ final class AISubtitleStore {
     ) {
         var added = false
         for item in items {
-            guard let audioURL = item.track.playbackURL else { continue }
+            guard let mediaURL = item.track.playbackURL ?? item.existingSubtitleURL ?? item.track.downloadSourceURL else { continue }
             let key = AISubtitleKey.trackKey(for: item.track)
             if let existingIndex = jobs.firstIndex(where: { $0.localWorkID == item.localWorkID && $0.trackKey == key }) {
                 if jobs[existingIndex].status.isActive { continue }
@@ -108,7 +108,7 @@ final class AISubtitleStore {
                 trackID: item.track.id,
                 trackKey: key,
                 trackTitle: item.track.title,
-                audioURLString: audioURL.absoluteString,
+                audioURLString: mediaURL.absoluteString,
                 existingSubtitleURLString: item.existingSubtitleURL?.absoluteString,
                 duration: item.track.duration,
                 mode: item.mode,
@@ -257,9 +257,7 @@ final class AISubtitleStore {
     }
 
     func deleteSubtitle(localWorkID: UUID, track: TrackNode) async throws {
-        let key = AISubtitleKey.trackKey(for: track)
-        cancelMatchingJobs(localWorkID: localWorkID, trackKey: key)
-        try await storage.remove(localWorkID: localWorkID, trackKey: key)
+        try await removeSubtitleAssets(localWorkID: localWorkID, track: track)
         await loadRecordsIfNeeded(for: localWorkID)
         await library?.refreshSubtitleAvailability(for: localWorkID, storage: storage)
         revision += 1
@@ -269,10 +267,8 @@ final class AISubtitleStore {
     func removeSubtitlesForDeletedTracks(localWorkID: UUID, tracks: [TrackNode]) async {
         guard !tracks.isEmpty else { return }
         for track in tracks {
-            let key = AISubtitleKey.trackKey(for: track)
-            cancelMatchingJobs(localWorkID: localWorkID, trackKey: key)
             do {
-                try await storage.remove(localWorkID: localWorkID, trackKey: key)
+                try await removeSubtitleAssets(localWorkID: localWorkID, track: track)
             } catch {
                 Self.logger.error("清理已删除音轨的 AI 字幕失败：\(error.localizedDescription, privacy: .public)")
             }
@@ -282,6 +278,21 @@ final class AISubtitleStore {
         revision += 1
         for track in tracks {
             onSubtitleUpdated?(localWorkID, track.id)
+        }
+    }
+
+    private func removeSubtitleAssets(localWorkID: UUID, track: TrackNode) async throws {
+        let key = AISubtitleKey.trackKey(for: track)
+        cancelMatchingJobs(localWorkID: localWorkID, trackKey: key)
+        if let parsed = SubtitleFileNaming.parse(fileName: track.title), parsed.origin == .ai {
+            if let fileURL = track.downloadSourceURL ?? track.playbackURL, fileURL.isFileURL {
+                try await storage.removeSubtitleFile(at: fileURL)
+            }
+        } else {
+            if let audioURL = track.playbackURL, audioURL.isFileURL {
+                try await storage.removeAISubtitles(forAudioFileURL: audioURL)
+            }
+            try await storage.remove(localWorkID: localWorkID, trackKey: key)
         }
     }
 
