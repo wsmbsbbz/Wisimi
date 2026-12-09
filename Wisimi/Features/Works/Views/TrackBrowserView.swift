@@ -138,8 +138,9 @@ struct TrackBrowserView: View {
             ForEach(support.itemRows) { item in
                 let localEntry = downloadManagedWorkID != nil ? support.downloadEntry(for: item.node) : nil
                 let transferAction = localEntry.flatMap { TrackTransferAction(entry: $0, downloads: downloads) }
-                let hasOriginalSub = support.currentItems.matchingSubtitle(for: item.node) != nil
+                let matchedSubtitles = support.currentItems.matchingSubtitles(for: item.node)
                 let aiRecord = localWorkID.flatMap { aiSubtitles.record(localWorkID: $0, track: item.node) }
+                let hasAISubtitle = matchedSubtitles.preferredAI != nil || aiRecord != nil
                 let aiJob = localWorkID.flatMap { aiSubtitles.activeJob(localWorkID: $0, track: item.node) }
                 let row = TrackBrowserNode(
                     item: item,
@@ -147,8 +148,7 @@ struct TrackBrowserView: View {
                     subtitleBadge: support.subtitleBadge(for: item.node),
                     localEntry: localEntry,
                     localWorkID: localWorkID,
-                    hasOriginalSubtitle: hasOriginalSub,
-                    aiRecord: aiRecord,
+                    hasAISubtitle: hasAISubtitle,
                     aiJob: aiJob,
                     downloads: downloads,
                     aiSubtitles: aiSubtitles,

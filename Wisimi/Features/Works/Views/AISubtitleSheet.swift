@@ -5,14 +5,30 @@ struct AISubtitleCandidate: Identifiable {
     let track: TrackNode
     let existingSubtitleURL: URL?
     let aiRecord: AISubtitleTrackRecord?
+    let siblingAITrack: TrackNode?
+
+    init(
+        track: TrackNode,
+        existingSubtitleURL: URL?,
+        aiRecord: AISubtitleTrackRecord?,
+        siblingAITrack: TrackNode? = nil
+    ) {
+        self.track = track
+        self.existingSubtitleURL = existingSubtitleURL
+        self.aiRecord = aiRecord
+        self.siblingAITrack = siblingAITrack
+    }
 
     var id: String { track.id }
 
     var recommendedMode: AISubtitleTaskMode {
-        existingSubtitleURL != nil ? .translateExistingSubtitle : .transcribeAudio
+        track.isSubtitle ? .translateExistingSubtitle : .transcribeAudio
     }
 
     var statusBadgeText: String? {
+        if let siblingAITrack {
+            return SubtitleFileNaming.parse(fileName: siblingAITrack.title)?.aiBadgeText ?? "AI 字幕"
+        }
         if let aiRecord {
             return aiRecord.badgeText
         }
@@ -23,6 +39,9 @@ struct AISubtitleCandidate: Identifiable {
     }
 
     var needsCompletion: Bool {
+        if let siblingAITrack {
+            return SubtitleFileNaming.parse(fileName: siblingAITrack.title)?.isChinese != true
+        }
         guard let aiRecord else { return true }
         return !aiRecord.bilingual
     }
@@ -45,12 +64,13 @@ struct AISubtitleCandidate: Identifiable {
             if let children = node.children {
                 collectRecursive(nodes: children, records: records, into: &result)
             } else if node.isPlayable, node.playbackURL != nil {
-                let subtitleURL = nodes.matchingSubtitle(for: node)?.downloadSourceURL
+                let matched = nodes.matchingSubtitles(for: node)
                 let key = AISubtitleKey.trackKey(for: node)
                 result.append(AISubtitleCandidate(
                     track: node,
-                    existingSubtitleURL: subtitleURL,
-                    aiRecord: records[key]
+                    existingSubtitleURL: matched.bundled?.downloadSourceURL,
+                    aiRecord: records[key],
+                    siblingAITrack: matched.preferredAI
                 ))
             }
         }

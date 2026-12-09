@@ -45,6 +45,7 @@ REQUIRED_CORE_PACKAGE_MODULES = (
     "PlayerTimelineIndex.swift",
     "SileroVADEngine.swift",
     "SubtitleCueSegmenter.swift",
+    "SubtitleFileNaming.swift",
     "SubtitleParser.swift",
     "SubtitlePostProcessor.swift",
 )

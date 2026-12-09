@@ -7,8 +7,7 @@ struct TrackBrowserNode: View {
     let subtitleBadge: String?
     let localEntry: DownloadEntry?
     let localWorkID: UUID?
-    let hasOriginalSubtitle: Bool
-    let aiRecord: AISubtitleTrackRecord?
+    let hasAISubtitle: Bool
     let aiJob: AISubtitleJob?
     let downloads: DownloadStore
     let aiSubtitles: AISubtitleStore
@@ -27,8 +26,7 @@ struct TrackBrowserNode: View {
                 node: item.node,
                 localEntry: localEntry,
                 localWorkID: localWorkID,
-                hasOriginalSubtitle: hasOriginalSubtitle,
-                aiRecord: aiRecord,
+                hasAISubtitle: hasAISubtitle,
                 aiJob: aiJob,
                 downloads: downloads,
                 aiSubtitles: aiSubtitles,
@@ -64,8 +62,7 @@ private struct TrackNodeMenuModifier: ViewModifier {
     let node: TrackNode
     let localEntry: DownloadEntry?
     let localWorkID: UUID?
-    let hasOriginalSubtitle: Bool
-    let aiRecord: AISubtitleTrackRecord?
+    let hasAISubtitle: Bool
     let aiJob: AISubtitleJob?
     let downloads: DownloadStore
     let aiSubtitles: AISubtitleStore
@@ -79,9 +76,15 @@ private struct TrackNodeMenuModifier: ViewModifier {
         node.isFolder || (node.isPlayable && node.playbackURL != nil)
     }
 
+    private var parsedSubtitle: ParsedSubtitleFileName? {
+        guard node.isSubtitle else { return nil }
+        return SubtitleFileNaming.parse(fileName: node.title)
+    }
+
     private var showsContextMenu: Bool {
         localEntry != nil
             || (localWorkID != nil && node.isPlayable && node.playbackURL != nil)
+            || (localWorkID != nil && node.isSubtitle)
             || (canEnqueue && (onEnqueueNext != nil || onAppendToQueue != nil))
     }
 
@@ -121,16 +124,9 @@ private struct TrackNodeMenuModifier: ViewModifier {
                             aiSubtitles.cancel(jobID: aiJob.id)
                         }
                     } else if let onRequestAISubtitle {
-                        if hasOriginalSubtitle && aiRecord == nil {
-                            Button("翻译为中文双语", systemImage: "character.bubble") {
-                                onRequestAISubtitle(node, .translateExistingSubtitle)
-                            }
-                            Button("语音重新生成字幕", systemImage: "waveform") {
-                                onRequestAISubtitle(node, .transcribeAudio)
-                            }
-                        } else if aiRecord != nil {
+                        if hasAISubtitle {
                             Button("重新生成 AI 字幕", systemImage: "arrow.clockwise") {
-                                onRequestAISubtitle(node, nil)
+                                onRequestAISubtitle(node, .transcribeAudio)
                             }
                         } else {
                             Button("AI 生成字幕", systemImage: "captions.bubble") {
@@ -139,7 +135,32 @@ private struct TrackNodeMenuModifier: ViewModifier {
                         }
                     }
 
-                    if aiRecord != nil {
+                    if hasAISubtitle {
+                        Button("删除 AI 字幕", systemImage: "trash", role: .destructive) {
+                            onDeleteAISubtitle(localWorkID, node)
+                        }
+                    }
+                } else if let localWorkID, node.isSubtitle {
+                    if let aiJob {
+                        if aiJob.status.isActive {
+                            Button("暂停字幕任务", systemImage: "pause") {
+                                aiSubtitles.pause(jobID: aiJob.id)
+                            }
+                        } else if aiJob.status == .paused || aiJob.status == .failed {
+                            Button(aiJob.status == .failed ? "重试字幕任务" : "继续字幕任务", systemImage: "arrow.clockwise") {
+                                aiSubtitles.resume(jobID: aiJob.id)
+                            }
+                        }
+                        Button("取消字幕任务", systemImage: "xmark.circle", role: .destructive) {
+                            aiSubtitles.cancel(jobID: aiJob.id)
+                        }
+                    } else if let onRequestAISubtitle, let parsedSubtitle, !parsedSubtitle.isChinese {
+                        Button("翻译为中文", systemImage: "character.bubble") {
+                            onRequestAISubtitle(node, .translateExistingSubtitle)
+                        }
+                    }
+
+                    if parsedSubtitle?.origin == .ai {
                         Button("删除 AI 字幕", systemImage: "trash", role: .destructive) {
                             onDeleteAISubtitle(localWorkID, node)
                         }

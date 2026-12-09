@@ -67,30 +67,63 @@ actor AISubtitleStorage {
     func save(
         lines: [SubtitleLine],
         header: AISubtitleVTTHeader,
+        to fileURL: URL
+    ) throws {
+        let dir = fileURL.deletingLastPathComponent()
+        try files.createDirectory(at: dir, withIntermediateDirectories: true)
+        let vttContent = VTTWriter.render(lines, header: header)
+        try Data(vttContent.utf8).write(to: fileURL, options: .atomic)
+    }
+
+    func save(
+        lines: [SubtitleLine],
+        header: AISubtitleVTTHeader,
         record: AISubtitleTrackRecord,
         localWorkID: UUID
     ) throws {
         let dir = subtitleDirectory(for: localWorkID)
-        try files.createDirectory(at: dir, withIntermediateDirectories: true)
-        let vttContent = VTTWriter.render(lines, header: header)
         let vttURL = dir.appendingPathComponent(record.fileName)
-        try Data(vttContent.utf8).write(to: vttURL, options: .atomic)
+        try save(lines: lines, header: header, to: vttURL)
 
         var manifest = readManifest(for: localWorkID)
         manifest.records[record.trackKey] = record
         try writeManifest(manifest, for: localWorkID)
     }
 
-    func loadSubtitles(for localWorkID: UUID, trackKey: String) throws -> [SubtitleLine]? {
-        guard let record = record(for: localWorkID, trackKey: trackKey) else { return nil }
-        let url = subtitleDirectory(for: localWorkID).appendingPathComponent(record.fileName)
-        guard files.fileExists(atPath: url.path) else { return nil }
-        let data = try Data(contentsOf: url)
+    func loadSubtitles(at fileURL: URL) throws -> [SubtitleLine]? {
+        guard files.fileExists(atPath: fileURL.path) else { return nil }
+        let data = try Data(contentsOf: fileURL)
         guard data.count <= 10_000_000 else {
             throw AISubtitleError.existingSubtitleUnreadable
         }
         let text = String(decoding: data, as: UTF8.self)
         return SubtitleParser.parse(text)
+    }
+
+    func loadSubtitles(for localWorkID: UUID, trackKey: String) throws -> [SubtitleLine]? {
+        guard let record = record(for: localWorkID, trackKey: trackKey) else { return nil }
+        let url = subtitleDirectory(for: localWorkID).appendingPathComponent(record.fileName)
+        return try loadSubtitles(at: url)
+    }
+
+    func removeSubtitleFile(at fileURL: URL) throws {
+        guard files.fileExists(atPath: fileURL.path) else { return }
+        try files.removeItem(at: fileURL)
+    }
+
+    func removeAISubtitles(forAudioFileURL audioURL: URL) throws {
+        let dir = audioURL.deletingLastPathComponent()
+        guard files.fileExists(atPath: dir.path) else { return }
+        let audioName = audioURL.lastPathComponent
+        let siblings = try files.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+        for url in siblings {
+            guard let parsed = SubtitleFileNaming.parse(fileName: url.lastPathComponent),
+                  parsed.origin == .ai,
+                  SubtitleFileNaming.matches(subtitleFileName: url.lastPathComponent, audioFileName: audioName) else {
+                continue
+            }
+            try files.removeItem(at: url)
+        }
     }
 
     func saveIntermediate(lines: [SubtitleLine], for localWorkID: UUID, trackKey: String) throws {

@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import OSLog
+import WisimiCore
 
 actor LocalWorkLibrary: WorkCatalog {
     static let shared = LocalWorkLibrary()
@@ -151,10 +152,21 @@ actor LocalWorkLibrary: WorkCatalog {
             Self.logger.error("刷新字幕可用状态时读取清单失败（\(id.uuidString, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
             return
         }
-        let hasOriginal = Self.containsSubtitleFile(in: manifest.tracks)
+        let root = contentDirectory(for: id)
+        var updatedTracks = manifest.tracks
+        var didSyncTracks = false
+        if files.fileExists(atPath: root.path) {
+            do {
+                updatedTracks = try syncAISubtitleNodes(in: manifest.tracks, folder: root, prefix: "")
+                didSyncTracks = true
+            } catch {
+                Self.logger.error("刷新字幕可用状态时同步目录失败（\(id.uuidString, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+            }
+        }
+        let hasOriginal = Self.containsSubtitleFile(in: updatedTracks)
         let hasAI = await storage.hasAnySubtitle(for: id)
         let updatedHasSubtitle = hasOriginal || hasAI
-        guard updatedHasSubtitle != manifest.entry.hasSubtitle else { return }
+        guard didSyncTracks || updatedHasSubtitle != manifest.entry.hasSubtitle else { return }
         let updatedEntry = manifest.entry.updating(
             metadata: manifest.entry.metadata,
             hasSubtitle: updatedHasSubtitle,
@@ -162,10 +174,62 @@ actor LocalWorkLibrary: WorkCatalog {
             warning: manifest.entry.metadataWarning
         )
         do {
-            try persistUpdatedEntry(updatedEntry, manifest: manifest)
+            let updatedManifest = LocalWorkManifest(entry: updatedEntry, tracks: updatedTracks)
+            try persistUpdatedEntry(updatedEntry, manifest: updatedManifest)
         } catch {
             Self.logger.error("保存字幕可用状态失败（\(id.uuidString, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
         }
+    }
+
+    private func syncAISubtitleNodes(in tracks: [TrackNode], folder: URL, prefix: String) throws -> [TrackNode] {
+        guard files.fileExists(atPath: folder.path) else { return tracks }
+        var result: [TrackNode] = []
+        for track in tracks {
+            if let children = track.children {
+                let childFolder = folder.appendingPathComponent(track.title, isDirectory: true)
+                let syncedChildren = try syncAISubtitleNodes(
+                    in: children,
+                    folder: childFolder,
+                    prefix: prefix + track.title + "/"
+                )
+                result.append(TrackNode(
+                    type: track.type,
+                    title: track.title,
+                    hash: track.hash,
+                    duration: track.duration,
+                    children: syncedChildren,
+                    mediaStreamUrl: track.mediaStreamUrl,
+                    mediaDownloadUrl: track.mediaDownloadUrl,
+                    size: track.size
+                ))
+            } else if let parsed = SubtitleFileNaming.parse(fileName: track.title), parsed.origin == .ai {
+                continue
+            } else {
+                result.append(track)
+            }
+        }
+
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+        let diskItems = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: .skipsHiddenFiles)
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        for url in diskItems {
+            let values = try url.resourceValues(forKeys: Set(keys))
+            guard values.isRegularFile == true, values.isSymbolicLink == false else { continue }
+            let name = url.lastPathComponent
+            guard let parsed = SubtitleFileNaming.parse(fileName: name), parsed.origin == .ai else { continue }
+            if result.contains(where: { $0.title == name }) { continue }
+            result.append(TrackNode(
+                type: "text",
+                title: name,
+                hash: prefix + name,
+                duration: nil,
+                children: nil,
+                mediaStreamUrl: nil,
+                mediaDownloadUrl: nil,
+                size: values.fileSize
+            ))
+        }
+        return result
     }
 
     private nonisolated static func containsSubtitleFile(in tracks: [TrackNode]) -> Bool {

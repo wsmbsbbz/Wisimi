@@ -270,11 +270,18 @@ struct TrackBrowserSupport {
     }
 
     func subtitleBadge(for node: TrackNode) -> String? {
+        if node.isSubtitle {
+            return SubtitleFileNaming.parse(fileName: node.title)?.aiBadgeText
+        }
         guard let localWorkID, node.isPlayable else { return nil }
+        let matched = currentItems.matchingSubtitles(for: node)
+        if let aiNode = matched.preferredAI {
+            return SubtitleFileNaming.parse(fileName: aiNode.title)?.aiBadgeText ?? "AI 字幕"
+        }
         if let record = aiSubtitles.record(localWorkID: localWorkID, track: node) {
             return record.badgeText
         }
-        if currentItems.matchingSubtitle(for: node) != nil {
+        if matched.bundled != nil {
             return "原配字幕"
         }
         return nil

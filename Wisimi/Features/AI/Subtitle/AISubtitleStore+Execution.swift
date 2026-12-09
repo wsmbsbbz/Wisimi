@@ -93,7 +93,12 @@ extension AISubtitleStore {
             }
 
             try Task.checkCancellation()
-            try await saveCompletedSubtitles(for: initial, lines: result.lines, degradedCount: result.degradedCount)
+            try await saveCompletedSubtitles(
+                for: initial,
+                lines: result.lines,
+                degradedCount: result.degradedCount,
+                resolvedURLs: resolvedURLs
+            )
         } catch is CancellationError {
             // Leave status untouched if already paused or removed.
         } catch {
@@ -304,7 +309,8 @@ extension AISubtitleStore {
     private func saveCompletedSubtitles(
         for job: AISubtitleJob,
         lines: [SubtitleLine],
-        degradedCount: Int
+        degradedCount: Int,
+        resolvedURLs: (audioURL: URL?, subtitleURL: URL?)
     ) async throws {
         let origin: AISubtitleVTTOrigin = job.mode == .translateExistingSubtitle ? .translate : .asr
         let isBilingual = lines.contains(where: \.isBilingual)
@@ -314,17 +320,25 @@ extension AISubtitleStore {
             languageCode: job.sourceLanguage.rawValue,
             degradedCount: degradedCount
         )
-        let record = AISubtitleTrackRecord(
-            trackKey: job.trackKey,
-            trackTitle: job.trackTitle,
-            fileName: "\(job.trackKey).vtt",
-            bilingual: isBilingual,
-            source: origin,
-            languageCode: job.sourceLanguage.rawValue,
-            degradedCueCount: degradedCount,
-            updatedAt: Date()
-        )
-        try await storage.save(lines: lines, header: header, record: record, localWorkID: job.localWorkID)
+        if let siblingURL = Self.targetSiblingSubtitleURL(
+            for: job,
+            isBilingual: isBilingual,
+            resolvedURLs: resolvedURLs
+        ) {
+            try await storage.save(lines: lines, header: header, to: siblingURL)
+        } else {
+            let record = AISubtitleTrackRecord(
+                trackKey: job.trackKey,
+                trackTitle: job.trackTitle,
+                fileName: "\(job.trackKey).vtt",
+                bilingual: isBilingual,
+                source: origin,
+                languageCode: job.sourceLanguage.rawValue,
+                degradedCueCount: degradedCount,
+                updatedAt: Date()
+            )
+            try await storage.save(lines: lines, header: header, record: record, localWorkID: job.localWorkID)
+        }
         await storage.clearIntermediate(for: job.localWorkID, trackKey: job.trackKey)
 
         if degradedCount > 0 {
@@ -342,6 +356,33 @@ extension AISubtitleStore {
             $0.degradedCueCount = degradedCount
             $0.hasIntermediateTranscript = false
             $0.errorMessage = nil
+        }
+    }
+
+    static func targetSiblingSubtitleURL(
+        for job: AISubtitleJob,
+        isBilingual: Bool,
+        resolvedURLs: (audioURL: URL?, subtitleURL: URL?)
+    ) -> URL? {
+        switch job.mode {
+        case .translateExistingSubtitle:
+            guard let sourceURL = resolvedURLs.subtitleURL ?? job.existingSubtitleURL,
+                  sourceURL.isFileURL else {
+                return nil
+            }
+            let fileName = SubtitleFileNaming.translatedAIFileName(fromSubtitleFileName: sourceURL.lastPathComponent)
+            return sourceURL.deletingLastPathComponent().appendingPathComponent(fileName)
+        case .transcribeAudio:
+            guard let audioURL = resolvedURLs.audioURL ?? job.audioURL,
+                  audioURL.isFileURL else {
+                return nil
+            }
+            let fileName = SubtitleFileNaming.aiSubtitleFileName(
+                forAudioFileName: audioURL.lastPathComponent,
+                bilingual: isBilingual,
+                sourceLanguage: job.sourceLanguage
+            )
+            return audioURL.deletingLastPathComponent().appendingPathComponent(fileName)
         }
     }
 
@@ -366,13 +407,21 @@ extension AISubtitleStore {
            let library,
            let work = try? await library.loadWork(job.localWorkID),
            let match = Self.findMatchingTrack(in: work.tracks, trackID: job.trackID, trackKey: job.trackKey) {
-            if resolvedAudio == nil, let url = match.track.playbackURL, !url.isFileURL || files.fileExists(atPath: url.path) {
-                resolvedAudio = url
-            }
-            if resolvedSubtitle == nil,
-               let url = match.siblings.matchingSubtitle(for: match.track)?.downloadSourceURL,
-               !url.isFileURL || files.fileExists(atPath: url.path) {
-                resolvedSubtitle = url
+            if match.track.isSubtitle {
+                if resolvedSubtitle == nil,
+                   let url = match.track.downloadSourceURL,
+                   !url.isFileURL || files.fileExists(atPath: url.path) {
+                    resolvedSubtitle = url
+                }
+            } else {
+                if resolvedAudio == nil, let url = match.track.playbackURL, !url.isFileURL || files.fileExists(atPath: url.path) {
+                    resolvedAudio = url
+                }
+                if resolvedSubtitle == nil,
+                   let url = match.siblings.matchingSubtitle(for: match.track)?.downloadSourceURL,
+                   !url.isFileURL || files.fileExists(atPath: url.path) {
+                    resolvedSubtitle = url
+                }
             }
         }
 
@@ -398,7 +447,7 @@ extension AISubtitleStore {
                 if let found = findMatchingTrack(in: children, trackID: trackID, trackKey: trackKey) {
                     return found
                 }
-            } else if node.isPlayable && (node.id == trackID || AISubtitleKey.trackKey(for: node) == trackKey) {
+            } else if (node.isPlayable || node.isSubtitle) && (node.id == trackID || AISubtitleKey.trackKey(for: node) == trackKey) {
                 return (node, nodes)
             }
         }

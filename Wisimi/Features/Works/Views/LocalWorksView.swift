@@ -472,7 +472,15 @@ struct LocalWorkDetailView: View {
         selectedTracks: [TrackNode]?,
         forcedMode: AISubtitleTaskMode?
     ) {
-        let candidates = playableCandidates(in: work.tracks)
+        let subtitleSelection = selectedTracks?.filter(\.isSubtitle) ?? []
+        let candidates: [AISubtitleCandidate]
+        if forcedMode == .translateExistingSubtitle, !subtitleSelection.isEmpty {
+            candidates = subtitleSelection.map {
+                AISubtitleCandidate(track: $0, existingSubtitleURL: $0.downloadSourceURL, aiRecord: nil)
+            }
+        } else {
+            candidates = playableCandidates(in: work.tracks)
+        }
         guard !candidates.isEmpty else { return }
         let preselected: Set<String>
         let isBatchMode: Bool

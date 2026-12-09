@@ -328,14 +328,21 @@ final class WorkAudioPlayer {
     }
 
     func reloadSubtitlesIfNeeded(localWorkID: UUID, trackID: String) {
-        guard workReference == .local(localWorkID), let track = currentTrack, track.id == trackID else { return }
+        guard workReference == .local(localWorkID), let track = currentTrack else { return }
+        let isSameTrack = track.id == trackID
+        let isMatchingSubtitleUpdate = SubtitleFileNaming.matches(
+            subtitleFileName: (trackID as NSString).lastPathComponent,
+            audioFileName: track.title
+        )
+        guard isSameTrack || isMatchingSubtitleUpdate else { return }
+        let currentTrackID = track.id
         let currentSiblings = siblings
         loadTask?.cancel()
         loadTask = Task {
             let lines = await subtitleController.load(track: track, siblings: currentSiblings, localWorkID: localWorkID)
             guard !Task.isCancelled,
                   self.workReference == .local(localWorkID),
-                  self.currentTrack?.id == trackID else { return }
+                  self.currentTrack?.id == currentTrackID else { return }
             self.availableSubtitleSources = self.subtitleController.availableSources
             self.activeSubtitleSource = self.subtitleController.activeSource
             self.applyLoadedSubtitles(lines)
