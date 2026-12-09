@@ -76,9 +76,9 @@ struct PlaybackQueueTests {
         #expect(player.currentTrackMatchingSubtitleURL?.lastPathComponent == "01.vtt")
 
         player.enqueueNext(nodes: [bFolder], siblings: [bFolder], work: workB)
-        #expect(player.queueItems.map(\.track.id) == ["a1", "b1", "a2"])
+        #expect(player.queueItems.map(\.track.id) == [a1.id, b1.id, a2.id])
         #expect(player.queueItems[1].workTitle == "作品B")
-        #expect(player.queueItems[1].siblings.contains(where: { $0.id == "b1-sub" }))
+        #expect(player.queueItems[1].siblings.contains(where: { $0.id == bSub.id }))
 
         player.jumpToQueueItem(id: player.queueItems[1].id)
         #expect(player.currentIndex == 1)
@@ -88,15 +88,15 @@ struct PlaybackQueueTests {
 
         // Move a2 (index 2) before b1 (index 1)
         player.moveQueueItems(fromOffsets: IndexSet(integer: 2), toOffset: 1)
-        #expect(player.queueItems.map(\.track.id) == ["a1", "a2", "b1"])
+        #expect(player.queueItems.map(\.track.id) == [a1.id, a2.id, b1.id])
         #expect(player.currentIndex == 2)
 
         player.removeQueueItem(id: player.queueItems[0].id)
-        #expect(player.queueItems.map(\.track.id) == ["a2", "b1"])
+        #expect(player.queueItems.map(\.track.id) == [a2.id, b1.id])
         #expect(player.currentIndex == 1)
 
         player.clearUpcomingQueue()
-        #expect(player.queueItems.map(\.track.id) == ["b1"])
+        #expect(player.queueItems.map(\.track.id) == [b1.id])
         #expect(player.currentIndex == 0)
 
         player.pauseCurrent()
