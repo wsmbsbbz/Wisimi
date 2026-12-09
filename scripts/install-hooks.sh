@@ -2,31 +2,30 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-HOOK_PATH="$REPO_ROOT/.git/hooks/pre-commit"
+HOOKS_DIR="$REPO_ROOT/.git/hooks"
 
-cat <<'HOOK' > "$HOOK_PATH"
+for cmd in swiftlint swiftformat python3; do
+  if ! command -v "$cmd" >/dev/null 2>&1; then
+    echo "Missing required tool: $cmd" >&2
+    echo "Install missing tools (e.g. brew install swiftlint swiftformat) and retry." >&2
+    exit 1
+  fi
+done
+
+chmod +x "$REPO_ROOT/scripts/hooks/pre-commit.sh" "$REPO_ROOT/scripts/hooks/pre-push.sh"
+
+install_wrapper() {
+  local name="$1"
+  local target="$HOOKS_DIR/$name"
+  cat <<HOOK > "$target"
 #!/usr/bin/env bash
 set -euo pipefail
-
-STAGED_SWIFT=$(git diff --cached --name-only --diff-filter=ACMR -- 'Wisimi/**/*.swift' 'WisimiTests/**/*.swift' 'Packages/WisimiCore/Sources/**/*.swift' 'Packages/WisimiCore/Tests/**/*.swift' 'Wisimi/*.swift' 'WisimiTests/*.swift' 2>/dev/null || true)
-if [ -z "$STAGED_SWIFT" ]; then
-  exit 0
-fi
-
-if ! command -v swiftformat >/dev/null 2>&1 || ! command -v swiftlint >/dev/null 2>&1; then
-  echo "Missing swiftformat or swiftlint. Run: brew install swiftlint swiftformat" >&2
-  exit 1
-fi
-
-FILES=()
-while IFS= read -r file; do
-  [ -n "$file" ] && FILES+=("$file")
-done <<< "$STAGED_SWIFT"
-
-swiftformat "${FILES[@]}" --lint
-swiftlint lint --quiet -- "${FILES[@]}"
-python3 scripts/check-diff-guardrails.py --staged
+REPO_ROOT="\$(git rev-parse --show-toplevel)"
+exec "\$REPO_ROOT/scripts/hooks/$name.sh" "\$@"
 HOOK
+  chmod +x "$target"
+  echo "Installed $name hook at $target"
+}
 
-chmod +x "$HOOK_PATH"
-echo "Installed pre-commit hook at $HOOK_PATH"
+install_wrapper "pre-commit"
+install_wrapper "pre-push"
