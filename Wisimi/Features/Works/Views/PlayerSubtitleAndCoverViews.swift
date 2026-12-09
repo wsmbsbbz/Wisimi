@@ -79,11 +79,13 @@ struct SubtitleListView: View {
     let hideSubtitles: () -> Void
     let openWorkDetail: () -> Void
     let openSubtitleSheet: (AISubtitleTaskMode) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var aiSubtitles = AISubtitleStore.shared
     @State private var scrollPhase: ScrollPhase = .idle
     @State private var lastScrollEndedAt = Date.distantPast
     @State private var subtitleAutoScrollResumeAt = Date.distantPast
     @State private var subtitleInteractionToken = 0
+    @State private var hasScrolledAway = false
     @State private var subtitleFrames: [UUID: CGRect] = [:]
     @State private var emptyActionFrame: CGRect = .null
 
@@ -104,9 +106,18 @@ struct SubtitleListView: View {
     var body: some View {
         ScrollViewReader { proxy in
             VStack(spacing: 0) {
-                SubtitleToolbarView(player: player) {
-                    openSubtitleSheet(.translateExistingSubtitle)
-                }
+                SubtitleToolbarView(
+                    availableSources: player.availableSubtitleSources,
+                    activeSource: player.activeSubtitleSource,
+                    canTranslateOriginal: !player.hasBilingualSubtitles && player.activeSubtitleSource == .original,
+                    isVisible: showsToolbar,
+                    onSelectSource: { source in
+                        player.selectSubtitleSource(source)
+                    },
+                    onTranslate: {
+                        openSubtitleSheet(.translateExistingSubtitle)
+                    }
+                )
 
                 ZStack {
                     Color.clear
@@ -132,6 +143,8 @@ struct SubtitleListView: View {
                             }
                             .padding(.vertical, 18)
                         }
+                        .id(player.activeSubtitleSource)
+                        .transition(.opacity)
                         .mask {
                             VStack(spacing: 0) {
                                 if showsToolbar {
@@ -139,6 +152,8 @@ struct SubtitleListView: View {
                                         .frame(height: 12)
                                 }
                                 Color.black
+                                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                                    .frame(height: 12)
                             }
                         }
                         .onScrollPhaseChange { oldPhase, newPhase in
@@ -164,7 +179,33 @@ struct SubtitleListView: View {
                             hideSubtitles()
                         }
                 )
+                .overlay(alignment: .bottom) {
+                    if hasScrolledAway, player.currentSubtitleIndex != nil, !player.subtitles.isEmpty {
+                        Button {
+                            hasScrolledAway = false
+                            subtitleAutoScrollResumeAt = .distantPast
+                            scrollToCurrentSubtitle(with: proxy)
+                        } label: {
+                            Label("回到当前句", systemImage: "scope")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(.regularMaterial, in: Capsule())
+                                .overlay {
+                                    Capsule()
+                                        .stroke(.quaternary, lineWidth: 1)
+                                }
+                                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.bottom, 14)
+                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+                        .sensoryFeedback(.selection, trigger: hasScrolledAway)
+                    }
+                }
             }
+            .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 1.0), value: hasScrolledAway)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: player.activeSubtitleSource)
             .background(.thinMaterial, in: .rect(cornerRadius: 20))
             .overlay {
                 RoundedRectangle(cornerRadius: 20)
@@ -175,11 +216,23 @@ struct SubtitleListView: View {
                 await Task.yield()
                 scrollToCurrentSubtitle(with: proxy, animated: false)
             }
+            .onChange(of: player.activeSubtitleSource) {
+                subtitleFrames.removeAll()
+                hasScrolledAway = false
+                subtitleAutoScrollResumeAt = .distantPast
+                Task { @MainActor in
+                    await Task.yield()
+                    scrollToCurrentSubtitle(with: proxy, animated: false)
+                }
+            }
             .onChange(of: player.currentSubtitleIndex) {
                 guard canAutoScrollToCurrentSubtitle else { return }
                 scrollToCurrentSubtitle(with: proxy)
             }
             .onChange(of: isInteractingWithScrollView) {
+                if isInteractingWithScrollView, player.currentSubtitleIndex != nil {
+                    hasScrolledAway = true
+                }
                 delaySubtitleAutoScroll()
             }
             .task(id: subtitleInteractionToken) {
@@ -270,6 +323,7 @@ struct SubtitleListView: View {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
         }
         guard !Task.isCancelled, canAutoScrollToCurrentSubtitle else { return }
+        hasScrolledAway = false
         scrollToCurrentSubtitle(with: proxy)
     }
 
@@ -286,8 +340,15 @@ struct SubtitleListView: View {
 }
 
 struct SubtitleToolbarView: View {
-    let player: WorkAudioPlayer
-    let translateCurrent: () -> Void
+    let availableSources: [SubtitleSourceKind]
+    let activeSource: SubtitleSourceKind
+    let canTranslateOriginal: Bool
+    let isVisible: Bool
+    let onSelectSource: (SubtitleSourceKind) -> Void
+    let onTranslate: () -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var sourceIndicatorNamespace
 
     static func shouldShow(for player: WorkAudioPlayer) -> Bool {
         guard player.workReference?.localID != nil, !player.subtitles.isEmpty else { return false }
@@ -296,17 +357,11 @@ struct SubtitleToolbarView: View {
     }
 
     var body: some View {
-        if Self.shouldShow(for: player) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    sourceControls
-                    Spacer(minLength: 4)
-                    modeOrTranslateControls
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    sourceControls
-                    modeOrTranslateControls
-                }
+        if isVisible {
+            HStack(spacing: 10) {
+                sourceControls
+                Spacer(minLength: 4)
+                modeOrTranslateControls
             }
             .padding(.horizontal, 14)
             .padding(.top, 10)
@@ -317,17 +372,37 @@ struct SubtitleToolbarView: View {
 
     @ViewBuilder
     private var sourceControls: some View {
-        if player.availableSubtitleSources.count > 1 {
-            Picker("字幕来源", selection: Binding(
-                get: { player.activeSubtitleSource },
-                set: { player.selectSubtitleSource($0) }
-            )) {
-                ForEach(player.availableSubtitleSources, id: \.self) { source in
-                    Text(source.displayName).tag(source)
+        if availableSources.count > 1 {
+            HStack(spacing: 2) {
+                ForEach(availableSources, id: \.self) { source in
+                    let isSelected = activeSource == source
+                    Button {
+                        withAnimation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 1.0)) {
+                            onSelectSource(source)
+                        }
+                    } label: {
+                        Text(source.displayName)
+                            .font(.caption.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? .primary : .secondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background {
+                                if isSelected {
+                                    Capsule()
+                                        .fill(.background)
+                                        .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
+                                        .matchedGeometryEffect(id: "subtitle-source-pill", in: sourceIndicatorNamespace)
+                                }
+                            }
+                            .contentShape(.capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 150)
+            .padding(3)
+            .background(.quaternary.opacity(0.6), in: Capsule())
+            .sensoryFeedback(.selection, trigger: activeSource)
         } else {
             Text("原配字幕")
                 .font(.caption.weight(.medium))
@@ -337,9 +412,10 @@ struct SubtitleToolbarView: View {
 
     @ViewBuilder
     private var modeOrTranslateControls: some View {
-        if !player.hasBilingualSubtitles && player.activeSubtitleSource == .original {
-            Button("译为中文", systemImage: "character.bubble", action: translateCurrent)
+        if canTranslateOriginal {
+            Button("译为中文", systemImage: "character.bubble", action: onTranslate)
                 .font(.caption.weight(.medium))
+                .lineLimit(1)
                 .buttonStyle(.bordered)
                 .frame(minHeight: 32)
         }

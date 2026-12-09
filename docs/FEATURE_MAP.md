@@ -7,6 +7,9 @@
 ```sh
 make snap SCREEN=<fixture>
 # 输出路径：.build/snap/<fixture>.png
+
+make snap-suite
+# 一次编译后连续导出 player、mini-player、narration、ai-subtitle 四张核心截图
 ```
 
 > 可选叠加环境变量需使用 `SIMCTL_CHILD_` 前缀传入，例如：`SIMCTL_CHILD_WISIMI_SLEEP_TIMER=1 make snap SCREEN=player`。对 `local-detail` 夹具需额外提供 `SIMCTL_CHILD_WISIMI_DEBUG_LOCAL_ID=<UUID>`。

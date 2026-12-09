@@ -579,6 +579,18 @@ private struct MiniPlayerBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.thinMaterial)
+        .overlay(alignment: .top) {
+            if player.playbackError == nil, player.duration > 0 {
+                GeometryReader { proxy in
+                    let fraction = min(max(player.position / player.duration, 0), 1)
+                    Rectangle()
+                        .fill(Color.accentColor.opacity(0.85))
+                        .frame(width: proxy.size.width * fraction, height: 2)
+                }
+                .frame(height: 2)
+                .allowsHitTesting(false)
+            }
+        }
     }
 }
 
