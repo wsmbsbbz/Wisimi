@@ -8,6 +8,7 @@ struct PlayerView: View {
     @State private var isShowingVideoFullscreen = false
     @State private var isAISettingsPresented = false
     @State private var isMissingSubtitleAlertPresented = false
+    @State private var isQueueSheetPresented = false
     @State private var subtitleSheetContext: AISubtitleSheetContext?
     @State private var enableNarrationOnSubtitleSubmit = false
     @State private var aiSubtitles = AISubtitleStore.shared
@@ -43,7 +44,8 @@ struct PlayerView: View {
                 openAISettings: { isAISettingsPresented = true },
                 openSubtitleSheet: player.canGenerateSubtitles ? {
                     openSubtitleSheet(forcedMode: .transcribeAudio, enableNarrationAfterSubmit: false)
-                } : nil
+                } : nil,
+                openQueueSheet: { isQueueSheetPresented = true }
             )
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
@@ -89,6 +91,9 @@ struct PlayerView: View {
             AISettingsSheet(narrationSettings: player.narrationSettings)
                 .presentationDetents([.large])
         }
+        .sheet(isPresented: $isQueueSheetPresented) {
+            PlayerQueueSheet(player: player)
+        }
         .alert("当前音轨暂无字幕", isPresented: $isMissingSubtitleAlertPresented) {
             if player.canGenerateSubtitles {
                 Button("生成 AI 字幕并开启旁白") {
@@ -124,7 +129,7 @@ struct PlayerView: View {
                 .accessibilityIdentifier("player-subtitles")
             }
             ToolbarItem(placement: .topBarTrailing) {
-                SleepTimerMenu(player: player)
+                PlaybackOptionsMenu(player: player)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button(action: openWorkDetail) {

@@ -76,6 +76,31 @@ public enum PlayerTimelineIndex {
         return max(0, min(seconds, upperBound))
     }
 
+    public static func skipTarget(
+        from position: TimeInterval,
+        delta: TimeInterval,
+        duration: TimeInterval
+    ) -> TimeInterval {
+        let base = position.isFinite ? position : 0
+        let step = delta.isFinite ? delta : 0
+        return clampedSeekTarget(base + step, duration: duration)
+    }
+
+    public static func trackEndAction(
+        isEndOfTrackSleepTimer: Bool,
+        repeatMode: PlaybackRepeatMode
+    ) -> TrackEndAction {
+        if isEndOfTrackSleepTimer {
+            return .stopAtEndOfTrack
+        }
+        switch repeatMode {
+        case .singleTrack:
+            return .repeatCurrentTrack
+        case .sequential:
+            return .advanceToNextTrack
+        }
+    }
+
     public static func clampedResumePosition(_ resumePosition: TimeInterval, trackDuration: TimeInterval?) -> TimeInterval {
         guard resumePosition.isFinite else { return 0 }
         let maxBound: TimeInterval

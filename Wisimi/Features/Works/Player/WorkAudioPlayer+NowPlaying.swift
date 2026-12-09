@@ -85,6 +85,18 @@ extension WorkAudioPlayer {
             Task { @MainActor in self?.seek(to: event.positionTime) }
             return .success
         }
+        commands.skipBackwardCommand.preferredIntervals = [15]
+        commands.skipBackwardCommand.addTarget { [weak self] event in
+            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
+            Task { @MainActor in self?.skipBackward(seconds: interval) }
+            return .success
+        }
+        commands.skipForwardCommand.preferredIntervals = [15]
+        commands.skipForwardCommand.addTarget { [weak self] event in
+            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
+            Task { @MainActor in self?.skipForward(seconds: interval) }
+            return .success
+        }
         #endif
     }
 

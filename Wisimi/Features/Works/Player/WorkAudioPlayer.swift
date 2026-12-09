@@ -11,7 +11,7 @@ import UIKit
 @Observable
 @MainActor
 final class WorkAudioPlayer {
-    private(set) var queue: [TrackNode] = []
+    private(set) var queueItems: [PlaybackQueueItem] = []
     private(set) var currentIndex = 0
     private(set) var workReference: WorkReference?
     private(set) var workTitle = ""
@@ -22,6 +22,7 @@ final class WorkAudioPlayer {
     private(set) var playbackState: PlaybackState = .paused
     private(set) var playbackError: String?
     private(set) var sleepTimer: SleepTimer = .off
+    private(set) var repeatMode: PlaybackRepeatMode
     private(set) var subtitles: [SubtitleLine] = []
     private(set) var currentSubtitleIndex: Int?
     private(set) var subtitleDisplayMode: SubtitleDisplayMode
@@ -91,6 +92,7 @@ final class WorkAudioPlayer {
         self.snapshotStore = snapshotStore
         self.synthesis = synthesis
         self.subtitleDisplayMode = controller.displayMode
+        self.repeatMode = snapshotStore.loadRepeatMode()
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         configureAudioSession()
         configureRemoteCommands()
@@ -127,8 +129,16 @@ final class WorkAudioPlayer {
 
     var videoPlayer: AVPlayer { player }
 
+    var queue: [TrackNode] {
+        queueItems.map(\.track)
+    }
+
+    var currentQueueItem: PlaybackQueueItem? {
+        queueItems.indices.contains(currentIndex) ? queueItems[currentIndex] : nil
+    }
+
     var currentTrack: TrackNode? {
-        queue.indices.contains(currentIndex) ? queue[currentIndex] : nil
+        currentQueueItem?.track
     }
 
     var currentSubtitle: SubtitleLine? {
@@ -152,27 +162,55 @@ final class WorkAudioPlayer {
     func play(queue: [TrackNode], start track: TrackNode, siblings: [TrackNode], work: WorkPresentation) {
         guard let index = queue.firstIndex(where: { $0.id == track.id }), queue[index].playbackURL != nil else { return }
         if sleepTimer == .endOfTrack { setSleepTimer(.off) }
-        self.queue = queue
-        self.siblings = siblings
+        queueItems = queue.map { item in
+            PlaybackQueueItem(
+                track: item,
+                siblings: siblings,
+                workReference: work.reference,
+                workTitle: work.title,
+                circleName: work.circle ?? "",
+                coverURL: work.coverURL
+            )
+        }
         currentIndex = index
-        workReference = work.reference
-        workTitle = work.title
-        circleName = work.circle ?? ""
-        coverURL = work.coverURL
+        applyCurrentQueueItemContext()
         resetOpenRouterSession()
         loadCurrent(siblings: siblings, autoPlay: true)
     }
 
     func removeLocalWorkFromPlayback(_ id: UUID, trackID: String? = nil) {
-        if workReference == .local(id) {
-            if let trackID, let currentID = currentTrack?.id, currentID != trackID,
-               let updatedQueue = Optional(queue.filter { $0.id != trackID }), !updatedQueue.isEmpty,
-               let newIndex = updatedQueue.firstIndex(where: { $0.id == currentID }) {
-                queue = updatedQueue
-                siblings.removeAll { $0.id == trackID }
-                currentIndex = newIndex
+        let targetRef = WorkReference.local(id)
+        if let current = currentQueueItem, current.workReference == targetRef {
+            if let trackID, current.track.id != trackID {
+                let currentID = current.id
+                let updated = queueItems.filter { !($0.workReference == targetRef && $0.track.id == trackID) }
+                if !updated.isEmpty, let newIndex = updated.firstIndex(where: { $0.id == currentID }) {
+                    queueItems = updated
+                    currentIndex = newIndex
+                    applyCurrentQueueItemContext()
+                } else {
+                    clearCurrentPlaybackState()
+                }
             } else {
-                clearCurrentPlaybackState()
+                let updated = queueItems.filter { item in
+                    item.workReference != targetRef || (trackID != nil && item.track.id != trackID)
+                }
+                if updated.isEmpty {
+                    clearCurrentPlaybackState()
+                } else {
+                    queueItems = updated
+                    currentIndex = min(currentIndex, updated.count - 1)
+                    applyCurrentQueueItemContext()
+                    loadCurrent(siblings: siblings, autoPlay: playbackState.wantsPlayback)
+                }
+            }
+        } else {
+            let currentID = currentQueueItem?.id
+            queueItems.removeAll { item in
+                item.workReference == targetRef && (trackID == nil || item.track.id == trackID)
+            }
+            if let currentID, let newIndex = queueItems.firstIndex(where: { $0.id == currentID }) {
+                currentIndex = newIndex
             }
         }
         snapshotStore.clearIfMatchesLocalWork(id, trackID: trackID)
@@ -187,24 +225,63 @@ final class WorkAudioPlayer {
     }
 
     func previous() {
-        guard !queue.isEmpty else { return }
+        guard !queueItems.isEmpty else { return }
         if sleepTimer == .endOfTrack { setSleepTimer(.off) }
         currentIndex = max(currentIndex - 1, 0)
+        applyCurrentQueueItemContext()
         loadCurrent(siblings: siblings, autoPlay: true)
     }
 
     func next() {
         if sleepTimer == .endOfTrack { setSleepTimer(.off) }
-        guard currentIndex + 1 < queue.count else {
+        guard currentIndex + 1 < queueItems.count else {
             pauseCurrent()
             return
         }
         currentIndex += 1
+        applyCurrentQueueItemContext()
         loadCurrent(siblings: siblings, autoPlay: true)
+    }
+
+    func skipBackward(seconds: TimeInterval = 15) {
+        let target = PlayerTimelineIndex.skipTarget(from: position, delta: -abs(seconds), duration: duration)
+        seek(to: target)
+    }
+
+    func skipForward(seconds: TimeInterval = 15) {
+        let target = PlayerTimelineIndex.skipTarget(from: position, delta: abs(seconds), duration: duration)
+        seek(to: target)
+    }
+
+    func setRepeatMode(_ mode: PlaybackRepeatMode) {
+        guard repeatMode != mode else { return }
+        repeatMode = mode
+        snapshotStore.saveRepeatMode(mode)
+    }
+
+    func cycleRepeatMode() {
+        setRepeatMode(repeatMode.next)
     }
 
     func retryPlayback() {
         loadCurrent(siblings: siblings, autoPlay: true, resumePosition: position)
+    }
+
+    func applyCurrentQueueItemContext() {
+        guard let item = currentQueueItem else { return }
+        workReference = item.workReference
+        workTitle = item.workTitle
+        circleName = item.circleName
+        coverURL = item.coverURL
+        siblings = item.siblings
+    }
+
+    func replaceQueue(_ items: [PlaybackQueueItem], currentIndex: Int, syncContext: Bool = false) {
+        queueItems = items
+        self.currentIndex = currentIndex
+        if syncContext {
+            applyCurrentQueueItemContext()
+        }
     }
 
     func setSleepTimer(_ timer: SleepTimer) {
@@ -307,12 +384,27 @@ final class WorkAudioPlayer {
         workTitle: String? = nil,
         circleName: String? = nil
     ) {
-        if let queue { self.queue = queue }
         if let siblings { self.siblings = siblings }
         if let currentIndex { self.currentIndex = currentIndex }
         if let workReference { self.workReference = workReference }
         if let workTitle { self.workTitle = workTitle }
         if let circleName { self.circleName = circleName }
+        if let queue {
+            let resolvedSiblings = siblings ?? self.siblings
+            let resolvedRef = workReference ?? self.workReference
+            let resolvedTitle = workTitle ?? self.workTitle
+            let resolvedCircle = circleName ?? self.circleName
+            queueItems = queue.map { track in
+                PlaybackQueueItem(
+                    track: track,
+                    siblings: resolvedSiblings,
+                    workReference: resolvedRef,
+                    workTitle: resolvedTitle,
+                    circleName: resolvedCircle,
+                    coverURL: coverURL
+                )
+            }
+        }
     }
 
     func applyRestoredPlayback(
@@ -321,7 +413,16 @@ final class WorkAudioPlayer {
         coverURL: URL?,
         resumePosition: TimeInterval
     ) {
-        queue = context.queue
+        queueItems = context.queue.map { track in
+            PlaybackQueueItem(
+                track: track,
+                siblings: context.siblings,
+                workReference: work.reference,
+                workTitle: work.title,
+                circleName: work.circle ?? "",
+                coverURL: coverURL
+            )
+        }
         siblings = context.siblings
         currentIndex = context.index
         workReference = work.reference
@@ -331,13 +432,13 @@ final class WorkAudioPlayer {
         loadCurrent(siblings: context.siblings, autoPlay: false, resumePosition: resumePosition)
     }
 
-    private func clearCurrentPlaybackState() {
+    func clearCurrentPlaybackState() {
         pauseCurrent()
         setSleepTimer(.off)
         loadTask?.cancel()
         durationLoadTask?.cancel()
         player.replaceCurrentItem(with: nil)
-        queue = []
+        queueItems = []
         siblings = []
         currentIndex = 0
         workReference = nil

@@ -196,10 +196,21 @@ extension WorkAudioPlayer {
     }
 
     func trackDidEnd() {
-        if sleepTimer == .endOfTrack {
+        switch PlayerTimelineIndex.trackEndAction(
+            isEndOfTrackSleepTimer: sleepTimer == .endOfTrack,
+            repeatMode: repeatMode
+        ) {
+        case .stopAtEndOfTrack:
             setSleepTimer(.off)
             pauseCurrent()
-        } else {
+        case .repeatCurrentTrack:
+            seek(to: 0)
+            if !playbackState.wantsPlayback {
+                playCurrent()
+            } else {
+                player.play()
+            }
+        case .advanceToNextTrack:
             next()
         }
     }

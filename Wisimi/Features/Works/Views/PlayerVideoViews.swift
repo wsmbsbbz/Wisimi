@@ -51,6 +51,7 @@ struct VideoFullscreenView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var isShowingControls = true
+    @State private var isQueueSheetPresented = false
 
     var body: some View {
         ZStack {
@@ -73,6 +74,10 @@ struct VideoFullscreenView: View {
                             .lineLimit(1)
                     }
                     Spacer()
+                    if isShowingControls {
+                        PlaybackOptionsMenu(player: player)
+                            .frame(width: 44, height: 44)
+                    }
                     Button("完成", systemImage: "xmark") { dismiss() }
                         .labelStyle(.iconOnly)
                         .frame(width: 44, height: 44)
@@ -88,7 +93,8 @@ struct VideoFullscreenView: View {
                             player: player,
                             onNarrationTap: onNarrationTap,
                             openAISettings: openAISettings,
-                            openSubtitleSheet: openSubtitleSheet
+                            openSubtitleSheet: openSubtitleSheet,
+                            openQueueSheet: { isQueueSheetPresented = true }
                         )
                     }
                 }
@@ -101,6 +107,9 @@ struct VideoFullscreenView: View {
         .preferredColorScheme(.dark)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { player.stopIfSleepTimerExpired() }
+        }
+        .sheet(isPresented: $isQueueSheetPresented) {
+            PlayerQueueSheet(player: player)
         }
     }
 }

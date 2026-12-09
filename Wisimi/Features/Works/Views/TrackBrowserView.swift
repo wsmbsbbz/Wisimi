@@ -155,6 +155,12 @@ struct TrackBrowserView: View {
                     onDeleteEntries: onDeleteEntries,
                     onRequestAISubtitle: onRequestAISubtitle,
                     onDeleteAISubtitle: deleteAISubtitle,
+                    onEnqueueNext: { node in
+                        player.enqueueNext(nodes: [node], siblings: support.currentItems, work: work)
+                    },
+                    onAppendToQueue: { node in
+                        player.appendToQueue(nodes: [node], siblings: support.currentItems, work: work)
+                    },
                     openFolder: openFolder,
                     previewItem: { previewItem in
                         if isSelecting {

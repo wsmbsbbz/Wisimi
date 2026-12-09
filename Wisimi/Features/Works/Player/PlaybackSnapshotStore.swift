@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import WisimiCore
 
 nonisolated struct PlaybackSnapshot: Codable, Sendable {
     static let storageKey = "WorkAudioPlayer.playbackSnapshot"
@@ -24,6 +25,7 @@ final class PlaybackSnapshotStore {
 
     private let defaults: UserDefaults
     private let key: String
+    private let repeatModeKey = "Wisimi.playbackRepeatMode"
 
     init(
         defaults: UserDefaults = .standard,
@@ -68,5 +70,17 @@ final class PlaybackSnapshotStore {
             return
         }
         clear()
+    }
+
+    func loadRepeatMode() -> PlaybackRepeatMode {
+        guard let raw = defaults.string(forKey: repeatModeKey),
+              let mode = PlaybackRepeatMode(rawValue: raw) else {
+            return .sequential
+        }
+        return mode
+    }
+
+    func saveRepeatMode(_ mode: PlaybackRepeatMode) {
+        defaults.set(mode.rawValue, forKey: repeatModeKey)
     }
 }
