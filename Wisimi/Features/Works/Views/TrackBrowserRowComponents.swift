@@ -15,6 +15,8 @@ struct TrackBrowserNode: View {
     let onDeleteEntries: (([DownloadEntry]) -> Void)?
     let onRequestAISubtitle: ((TrackNode, AISubtitleTaskMode?) -> Void)?
     let onDeleteAISubtitle: (UUID, TrackNode) -> Void
+    var onEnqueueNext: ((TrackNode) -> Void)?
+    var onAppendToQueue: ((TrackNode) -> Void)?
     let openFolder: (TrackNode) -> Void
     let previewItem: (TrackDisplayItem) -> Void
     let playMedia: (TrackNode) -> Void
@@ -32,7 +34,9 @@ struct TrackBrowserNode: View {
                 aiSubtitles: aiSubtitles,
                 onDeleteEntries: onDeleteEntries,
                 onRequestAISubtitle: onRequestAISubtitle,
-                onDeleteAISubtitle: onDeleteAISubtitle
+                onDeleteAISubtitle: onDeleteAISubtitle,
+                onEnqueueNext: onEnqueueNext,
+                onAppendToQueue: onAppendToQueue
             ))
     }
 
@@ -68,14 +72,35 @@ private struct TrackNodeMenuModifier: ViewModifier {
     let onDeleteEntries: (([DownloadEntry]) -> Void)?
     let onRequestAISubtitle: ((TrackNode, AISubtitleTaskMode?) -> Void)?
     let onDeleteAISubtitle: (UUID, TrackNode) -> Void
+    let onEnqueueNext: ((TrackNode) -> Void)?
+    let onAppendToQueue: ((TrackNode) -> Void)?
 
-    private var showsLocalMenu: Bool {
-        localEntry != nil || (localWorkID != nil && node.isPlayable && node.playbackURL != nil)
+    private var canEnqueue: Bool {
+        node.isFolder || (node.isPlayable && node.playbackURL != nil)
+    }
+
+    private var showsContextMenu: Bool {
+        localEntry != nil
+            || (localWorkID != nil && node.isPlayable && node.playbackURL != nil)
+            || (canEnqueue && (onEnqueueNext != nil || onAppendToQueue != nil))
     }
 
     func body(content: Content) -> some View {
-        if showsLocalMenu {
+        if showsContextMenu {
             content.contextMenu {
+                if canEnqueue {
+                    if let onEnqueueNext {
+                        Button("下一首播放", systemImage: "text.insert") {
+                            onEnqueueNext(node)
+                        }
+                    }
+                    if let onAppendToQueue {
+                        Button("加入播放列表", systemImage: "text.append") {
+                            onAppendToQueue(node)
+                        }
+                    }
+                }
+
                 if let localEntry, let transferAction = TrackTransferAction(entry: localEntry, downloads: downloads) {
                     Button(transferAction.menuTitle, systemImage: transferAction.symbol, action: transferAction.perform)
                         .disabled(!downloads.isReady)

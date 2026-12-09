@@ -110,4 +110,26 @@ struct PlayerTimelineIndexTests {
             }
         }
     }
+
+    @Test func repeatModeAndSkipTargetBoundaries() {
+        #expect(PlaybackRepeatMode.sequential.next == .singleTrack)
+        #expect(PlaybackRepeatMode.singleTrack.next == .sequential)
+        #expect(PlaybackRepeatMode.sequential.displayName == "顺序播放")
+        #expect(PlaybackRepeatMode.singleTrack.displayName == "单曲循环")
+        #expect(PlaybackRepeatMode.sequential.shortLabel == "顺序")
+        #expect(PlaybackRepeatMode.singleTrack.shortLabel == "单曲循环")
+        #expect(PlaybackRepeatMode.sequential.systemImageName == "repeat")
+        #expect(PlaybackRepeatMode.singleTrack.systemImageName == "repeat.1")
+
+        #expect(PlayerTimelineIndex.skipTarget(from: 5, delta: -15, duration: 100) == 0)
+        #expect(PlayerTimelineIndex.skipTarget(from: 92, delta: 15, duration: 100) == 100)
+        #expect(PlayerTimelineIndex.skipTarget(from: 20, delta: 15, duration: 100) == 35)
+        #expect(PlayerTimelineIndex.skipTarget(from: .nan, delta: 15, duration: 100) == 15)
+        #expect(PlayerTimelineIndex.skipTarget(from: 20, delta: .infinity, duration: 100) == 20)
+
+        #expect(PlayerTimelineIndex.trackEndAction(isEndOfTrackSleepTimer: true, repeatMode: .singleTrack) == .stopAtEndOfTrack)
+        #expect(PlayerTimelineIndex.trackEndAction(isEndOfTrackSleepTimer: true, repeatMode: .sequential) == .stopAtEndOfTrack)
+        #expect(PlayerTimelineIndex.trackEndAction(isEndOfTrackSleepTimer: false, repeatMode: .singleTrack) == .repeatCurrentTrack)
+        #expect(PlayerTimelineIndex.trackEndAction(isEndOfTrackSleepTimer: false, repeatMode: .sequential) == .advanceToNextTrack)
+    }
 }

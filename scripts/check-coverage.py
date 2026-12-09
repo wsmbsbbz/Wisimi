@@ -41,6 +41,7 @@ REQUIRED_CORE_PACKAGE_MODULES = (
     "HybridSubtitleAligner.swift",
     "JapanesePhoneticTokenizer.swift",
     "OpenRouterCatalogService.swift",
+    "PlaybackQueueModels.swift",
     "PlayerTimelineIndex.swift",
     "SileroVADEngine.swift",
     "SubtitleCueSegmenter.swift",
