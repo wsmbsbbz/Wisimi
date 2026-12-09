@@ -1,10 +1,14 @@
-.PHONY: test lint snap smoke-device pull-crash release
+.PHONY: test test-app build-release ci lint snap snap-suite smoke-device pull-crash release
 
+PYTHON ?= python3
 SCREEN ?= player
 SIM_DEVICE ?=
 SNAP_DELAY ?= 7
 SNAP_DIR := .build/snap
 DERIVED_SIM := .build/DerivedDataSim
+DERIVED_TEST := .build/DerivedDataTest
+DERIVED_RELEASE := .build/DerivedDataRelease
+TEST_RESULT := .build/TestResult.xcresult
 CRASH_DIR := .build/crashes
 DEVICE_UDID ?=
 IPS ?=
@@ -14,13 +18,46 @@ DRY_RUN ?= 0
 test:
 	swift test --package-path Packages/WisimiCore --enable-code-coverage
 	SPM_CODECOV="$$(swift test --package-path Packages/WisimiCore --show-codecov-path)" && \
-		/usr/bin/python3 scripts/check-coverage.py --spm-only --spm-codecov "$$SPM_CODECOV"
+		$(PYTHON) scripts/check-coverage.py --spm-only --spm-codecov "$$SPM_CODECOV"
+
+test-app:
+	@set -euo pipefail; \
+	rm -rf "$(TEST_RESULT)"; \
+	SIM_ID=$$(SIM_DEVICE="$(SIM_DEVICE)" $(PYTHON) -c 'import json,os,subprocess,sys; data=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","available","iPhone","-j"],text=True)); devs=[d for r in data.get("devices",{}).values() for d in r if d.get("isAvailable")]; override=os.environ.get("SIM_DEVICE","").strip(); prefs=[override] if override else ["iPhone 16 Pro","iPhone 17 Pro"]; matches=[d for name in prefs for d in devs if d.get("name")==name]; booted=[d for d in matches if d.get("state")=="Booted"]; pick=(booted or matches or devs)[0] if (booted or matches or devs) else None; sys.exit("No available iPhone simulator found") if not pick else print(pick["udid"])'); \
+	swift test --package-path Packages/WisimiCore --enable-code-coverage; \
+	SPM_CODECOV="$$(swift test --package-path Packages/WisimiCore --show-codecov-path)"; \
+	xcodebuild test \
+		-project Wisimi.xcodeproj \
+		-scheme Wisimi \
+		-destination "id=$$SIM_ID" \
+		-derivedDataPath "$(DERIVED_TEST)" \
+		-parallel-testing-enabled NO \
+		-enableCodeCoverage YES \
+		-resultBundlePath "$(TEST_RESULT)" \
+		CODE_SIGNING_ALLOWED=NO \
+		CODE_SIGNING_REQUIRED=NO \
+		CODE_SIGN_IDENTITY=""; \
+	$(PYTHON) scripts/check-coverage.py "$(TEST_RESULT)" --spm-codecov "$$SPM_CODECOV"
+
+build-release:
+	xcodebuild build \
+		-project Wisimi.xcodeproj \
+		-scheme Wisimi \
+		-configuration Release \
+		-sdk iphoneos \
+		-destination 'generic/platform=iOS' \
+		-derivedDataPath "$(DERIVED_RELEASE)" \
+		CODE_SIGNING_ALLOWED=NO \
+		CODE_SIGNING_REQUIRED=NO \
+		CODE_SIGN_IDENTITY=""
+
+ci: lint test-app build-release
 
 lint:
 	swiftlint lint --quiet
 	swiftformat Wisimi WisimiTests Packages/WisimiCore/Sources Packages/WisimiCore/Tests --lint
-	/usr/bin/python3 -m unittest discover -s scripts -p "test_*.py"
-	/usr/bin/python3 scripts/check-diff-guardrails.py --auto
+	$(PYTHON) -m unittest discover -s scripts -p "test_*.py"
+	$(PYTHON) scripts/check-diff-guardrails.py --auto
 
 snap:
 	@set -euo pipefail; \
@@ -40,6 +77,27 @@ snap:
 	sleep "$(SNAP_DELAY)"; \
 	xcrun simctl io "$$UDID" screenshot "$(SNAP_DIR)/$(SCREEN).png"; \
 	echo "Saved screenshot: $(SNAP_DIR)/$(SCREEN).png"
+
+snap-suite:
+	@set -euo pipefail; \
+	mkdir -p "$(SNAP_DIR)"; \
+	PICKED=$$(SIM_DEVICE="$(SIM_DEVICE)" $(PYTHON) -c 'import json,os,subprocess,sys; data=json.loads(subprocess.check_output(["xcrun","simctl","list","devices","available","-j"],text=True)); devs=[d for r in data.get("devices",{}).values() for d in r if d.get("isAvailable")]; override=os.environ.get("SIM_DEVICE","").strip(); prefs=[override] if override else ["iPhone 16 Pro","iPhone 17 Pro"]; matches=[d for name in prefs for d in devs if d.get("name")==name]; booted=[d for d in matches if d.get("state")=="Booted"]; pick=(booted or matches)[0] if (booted or matches) else None; sys.exit("No 6.3-inch Pro simulator found") if not pick else print(pick["udid"]+"|"+pick["name"])'); \
+	UDID="$${PICKED%%|*}"; \
+	NAME="$${PICKED#*|}"; \
+	echo "Target Simulator: $$NAME ($$UDID)"; \
+	xcrun simctl boot "$$UDID" >/dev/null 2>&1 || true; \
+	xcrun simctl bootstatus "$$UDID" -b; \
+	xcodebuild build -project Wisimi.xcodeproj -scheme Wisimi -configuration Debug -destination "id=$$UDID" -derivedDataPath "$(DERIVED_SIM)" CODE_SIGNING_ALLOWED=NO >/dev/null; \
+	APP_PATH="$(DERIVED_SIM)/Build/Products/Debug-iphonesimulator/Wisimi.app"; \
+	BUNDLE_ID=$$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$$APP_PATH/Info.plist"); \
+	xcrun simctl install "$$UDID" "$$APP_PATH"; \
+	for screen in player mini-player narration ai-subtitle; do \
+		xcrun simctl terminate "$$UDID" "$$BUNDLE_ID" >/dev/null 2>&1 || true; \
+		SIMCTL_CHILD_WISIMI_DEBUG_SCREEN="$$screen" xcrun simctl launch "$$UDID" "$$BUNDLE_ID" >/dev/null; \
+		sleep "$(SNAP_DELAY)"; \
+		xcrun simctl io "$$UDID" screenshot "$(SNAP_DIR)/$$screen.png"; \
+		echo "Saved screenshot: $(SNAP_DIR)/$$screen.png"; \
+	done
 
 smoke-device:
 	@set -euo pipefail; \
