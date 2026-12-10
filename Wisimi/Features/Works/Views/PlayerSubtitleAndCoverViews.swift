@@ -82,15 +82,18 @@ struct SubtitleListView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var aiSubtitles = AISubtitleStore.shared
     @State private var scrollPhase: ScrollPhase = .idle
+    @State private var isUserScrolling = false
     @State private var lastScrollEndedAt = Date.distantPast
     @State private var subtitleAutoScrollResumeAt = Date.distantPast
     @State private var subtitleInteractionToken = 0
     @State private var hasScrolledAway = false
+    @State private var returnToCurrentFeedbackToken = 0
     @State private var subtitleFrames: [UUID: CGRect] = [:]
+    @State private var scrollViewportFrame: CGRect = .null
     @State private var emptyActionFrame: CGRect = .null
 
     private var isInteractingWithScrollView: Bool {
-        scrollPhase != .idle
+        isUserScrolling
     }
 
     private var localTrackJob: AISubtitleJob? {
@@ -145,6 +148,10 @@ struct SubtitleListView: View {
                         }
                         .id(player.activeSubtitleSource)
                         .transition(.opacity)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("subtitle-list")) } action: { frame in
+                            scrollViewportFrame = frame.isNull ? .null : frame
+                            refreshScrolledAwayState()
+                        }
                         .mask {
                             VStack(spacing: 0) {
                                 if showsToolbar {
@@ -158,9 +165,18 @@ struct SubtitleListView: View {
                         }
                         .onScrollPhaseChange { oldPhase, newPhase in
                             scrollPhase = newPhase
+                            let wasUserScrolling = isUserScrolling
+                            isUserScrolling = SubtitleScrollPolicy.nextIsUserScrolling(
+                                wasUserScrolling: wasUserScrolling,
+                                newPhase: Self.mapScrollPhase(newPhase)
+                            )
                             if oldPhase != .idle && newPhase == .idle {
                                 lastScrollEndedAt = Date()
                             }
+                            if isUserScrolling || wasUserScrolling {
+                                delaySubtitleAutoScroll()
+                            }
+                            refreshScrolledAwayState()
                         }
                     }
                 }
@@ -184,6 +200,7 @@ struct SubtitleListView: View {
                         Button {
                             hasScrolledAway = false
                             subtitleAutoScrollResumeAt = .distantPast
+                            returnToCurrentFeedbackToken += 1
                             scrollToCurrentSubtitle(with: proxy)
                         } label: {
                             Label("回到当前句", systemImage: "scope")
@@ -198,9 +215,10 @@ struct SubtitleListView: View {
                                 .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("player-return-to-current")
                         .padding(.bottom, 14)
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
-                        .sensoryFeedback(.selection, trigger: hasScrolledAway)
+                        .sensoryFeedback(.selection, trigger: returnToCurrentFeedbackToken)
                     }
                 }
             }
@@ -219,6 +237,7 @@ struct SubtitleListView: View {
             .onChange(of: player.activeSubtitleSource) {
                 subtitleFrames.removeAll()
                 hasScrolledAway = false
+                isUserScrolling = false
                 subtitleAutoScrollResumeAt = .distantPast
                 Task { @MainActor in
                     await Task.yield()
@@ -226,14 +245,9 @@ struct SubtitleListView: View {
                 }
             }
             .onChange(of: player.currentSubtitleIndex) {
+                refreshScrolledAwayState()
                 guard canAutoScrollToCurrentSubtitle else { return }
                 scrollToCurrentSubtitle(with: proxy)
-            }
-            .onChange(of: isInteractingWithScrollView) {
-                if isInteractingWithScrollView, player.currentSubtitleIndex != nil {
-                    hasScrolledAway = true
-                }
-                delaySubtitleAutoScroll()
             }
             .task(id: subtitleInteractionToken) {
                 await scrollToCurrentSubtitleAfterIdle(with: proxy)
@@ -306,6 +320,38 @@ struct SubtitleListView: View {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("subtitle-list")) } action: { emptyActionFrame = $0 }
             .onDisappear { emptyActionFrame = .null }
         }
+    }
+
+    private static func mapScrollPhase(_ phase: ScrollPhase) -> SubtitleScrollPhaseKind {
+        switch phase {
+        case .idle: .idle
+        case .interacting: .interacting
+        case .decelerating: .decelerating
+        case .animating, .tracking: .animating
+        @unknown default: .animating
+        }
+    }
+
+    private func refreshScrolledAwayState() {
+        let currentIndex = player.currentSubtitleIndex
+        let currentFrame: CGRect? = if let currentIndex, player.subtitles.indices.contains(currentIndex) {
+            subtitleFrames[player.subtitles[currentIndex].id]
+        } else {
+            nil
+        }
+        let isVisible = SubtitleScrollPolicy.isCurrentSubtitleVisible(
+            rowMinY: currentFrame.map { Double($0.minY) },
+            rowHeight: currentFrame.map { Double($0.height) },
+            viewportMinY: Double(scrollViewportFrame.isNull ? 0 : scrollViewportFrame.minY),
+            viewportHeight: Double(scrollViewportFrame.isNull ? 0 : scrollViewportFrame.height)
+        )
+        hasScrolledAway = SubtitleScrollPolicy.shouldShowReturnToCurrentButton(
+            hasCurrentSubtitle: currentIndex != nil,
+            isSubtitleListEmpty: player.subtitles.isEmpty,
+            isUserScrolling: isUserScrolling,
+            isCurrentSubtitleVisible: isVisible,
+            currentlyShowing: hasScrolledAway
+        )
     }
 
     private var canAutoScrollToCurrentSubtitle: Bool {
