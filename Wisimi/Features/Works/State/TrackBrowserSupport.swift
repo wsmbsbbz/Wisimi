@@ -187,51 +187,56 @@ struct TrackBrowserSupport {
         return nil
     }
 
-    func rowStatus(for node: TrackNode) -> TrackDownloadStatus? {
+    func rowStatus(for node: TrackNode) -> TrackRowActivityStatus? {
         if let entry = downloadEntry(for: node), let downloadStatus = downloadRowStatus(for: entry) {
             return downloadStatus
         }
 
-        guard let localWorkID, node.isPlayable,
+        guard let localWorkID, node.isPlayable || node.isSubtitle,
               let job = aiSubtitles.activeJob(localWorkID: localWorkID, track: node) else {
             return nil
         }
-        switch job.status {
+        let display = job.displayState
+        switch display {
         case .queued:
-            return TrackDownloadStatus(title: "字幕排队中", symbol: "captions.bubble", tone: .neutral)
-        case .preparing, .transcribing, .translating:
-            return TrackDownloadStatus(
-                title: job.statusLine,
+            return TrackRowActivityStatus(
+                title: display.shortStatusText,
+                symbol: "captions.bubble",
+                tone: .neutral
+            )
+        case .running(_, let progress):
+            return TrackRowActivityStatus(
+                title: display.shortStatusText,
                 symbol: "captions.bubble",
                 tone: .active,
-                progress: job.progress
+                progress: progress,
+                progressAccessibilityLabel: "AI 字幕生成进度"
             )
         case .paused:
-            return TrackDownloadStatus(
-                title: "字幕已暂停",
+            return TrackRowActivityStatus(
+                title: display.shortStatusText,
                 symbol: "pause.circle",
-                tone: .neutral,
-                errorMessage: job.errorMessage
+                tone: .neutral
             )
         case .failed:
-            return TrackDownloadStatus(
-                title: "字幕失败",
+            return TrackRowActivityStatus(
+                title: display.shortStatusText,
                 symbol: "exclamationmark.circle",
                 tone: .failed,
-                errorMessage: job.errorMessage
+                errorMessage: display.detailMessage
             )
         case .completed:
             return nil
         }
     }
 
-    private func downloadRowStatus(for entry: DownloadEntry) -> TrackDownloadStatus? {
+    private func downloadRowStatus(for entry: DownloadEntry) -> TrackRowActivityStatus? {
         let isMissing = entry.state == .completed && downloads.localURL(for: entry) == nil
         let isLocalDetail = downloadManagedWorkID != nil
         switch entry.state {
         case .completed:
             if isMissing {
-                return TrackDownloadStatus(
+                return TrackRowActivityStatus(
                     title: "文件缺失",
                     symbol: "exclamationmark.circle",
                     tone: .failed,
@@ -239,27 +244,28 @@ struct TrackBrowserSupport {
                 )
             }
             if !isLocalDetail {
-                return TrackDownloadStatus(title: "已下载", symbol: "checkmark.circle.fill", tone: .completed)
+                return TrackRowActivityStatus(title: "已下载", symbol: "checkmark.circle.fill", tone: .completed)
             }
             return nil
         case .downloading:
             let title = entry.progress.map { "下载中 \(Int(($0 * 100).rounded()))%" } ?? entry.displayStatus
-            return TrackDownloadStatus(
+            return TrackRowActivityStatus(
                 title: title,
                 symbol: entry.state.symbol,
                 tone: .active,
                 progress: isLocalDetail ? entry.progress : nil,
+                progressAccessibilityLabel: "文件下载进度",
                 sizeText: isLocalDetail ? entry.sizeText : nil
             )
         case .paused:
-            return TrackDownloadStatus(
+            return TrackRowActivityStatus(
                 title: "已暂停",
                 symbol: entry.state.symbol,
                 tone: .neutral,
                 sizeText: isLocalDetail ? entry.sizeText : nil
             )
         case .failed:
-            return TrackDownloadStatus(
+            return TrackRowActivityStatus(
                 title: "失败",
                 symbol: entry.state.symbol,
                 tone: .failed,

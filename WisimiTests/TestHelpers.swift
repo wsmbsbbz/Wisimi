@@ -92,7 +92,11 @@ final class HTTPStub: URLProtocol, @unchecked Sendable {
                 client?.urlProtocolDidFinishLoading(self)
                 return
             }
-            let (status, body) = try Self.respond(request)
+            guard let respond = Self.respond else {
+                client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+                return
+            }
+            let (status, body) = try respond(request)
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Self.payload ?? Data(body.utf8))

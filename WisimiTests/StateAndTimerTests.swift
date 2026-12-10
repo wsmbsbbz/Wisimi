@@ -586,7 +586,7 @@ struct StateAndTimerTests {
             downloads: downloads,
             aiSubtitles: aiStore
         )
-        #expect(managedSupport.rowStatus(for: track)?.title == "字幕排队中")
+        #expect(managedSupport.rowStatus(for: track)?.title == "等待中")
 
         let imageNode = try JSONDecoder().decode(
             TrackNode.self,
@@ -740,5 +740,34 @@ struct StateAndTimerTests {
             )
         ]
         #expect(localOnlySupport.subtitleBadge(for: track) == "AI 双语")
+
+        aiStore.jobs = [
+            AISubtitleJob(
+                id: UUID(),
+                localWorkID: workID,
+                workTitle: "Work",
+                trackID: secondAudio.id,
+                trackKey: AISubtitleKey.trackKey(for: secondAudio),
+                trackTitle: secondAudio.title,
+                audioURLString: "file:///tmp/02.mp3",
+                existingSubtitleURLString: nil,
+                duration: 60,
+                mode: .transcribeAudio,
+                sourceLanguage: .japanese,
+                translateToChinese: true,
+                asrEngine: .openRouter,
+                translationEngine: .openRouter,
+                status: .transcribing,
+                progress: 0.42,
+                stageDetail: "第 2/5 片",
+                errorMessage: nil,
+                degradedCueCount: 0,
+                hasIntermediateTranscript: false,
+                createdAt: Date()
+            )
+        ]
+        let rowStatus = localOnlySupport.rowStatus(for: secondAudio)
+        #expect(rowStatus?.title == "听译中 42%")
+        #expect(rowStatus?.progressAccessibilityLabel == "AI 字幕生成进度")
     }
 }

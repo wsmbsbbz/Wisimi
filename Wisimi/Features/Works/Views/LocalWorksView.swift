@@ -22,6 +22,7 @@ struct LocalWorksView: View {
     @State private var syncTask: Task<Void, Never>?
     @State private var importStatus: String?
     @State private var importError: String?
+    @State private var isShowingAIQueueSheet = false
 
     var body: some View {
         let globalSummary = DownloadSummary(entries: downloads.entries)
@@ -44,7 +45,9 @@ struct LocalWorksView: View {
                 }
 
                 if aiSummary.hasVisibleActivity {
-                    AISubtitleStatusCard(summary: aiSummary, store: aiSubtitles)
+                    AISubtitleCompactBanner(summary: aiSummary, store: aiSubtitles) {
+                        isShowingAIQueueSheet = true
+                    }
                 }
 
                 if let aiNotice = aiSubtitles.noticeMessage {
@@ -124,6 +127,9 @@ struct LocalWorksView: View {
             Button("好", role: .cancel) {}
         } message: {
             Text(importError ?? "")
+        }
+        .sheet(isPresented: $isShowingAIQueueSheet) {
+            AISubtitleQueueSheet(store: aiSubtitles)
         }
     }
 
@@ -278,6 +284,7 @@ struct LocalWorkDetailView: View {
     @State private var isRemoving = false
     @State private var pendingEntriesDeletion: [DownloadEntry] = []
     @State private var subtitleSheetContext: AISubtitleSheetContext?
+    @State private var isShowingAIQueueSheet = false
 
     private var onlineWorkID: Int? {
         loaded?.onlineWorkID ?? downloads.savedWork(localWorkID: id)?.work.id
@@ -310,8 +317,11 @@ struct LocalWorkDetailView: View {
                             LocalDownloadStatusCard(summary: summary, downloads: downloads, localWorkID: id)
                         }
                         let aiSummary = aiSubtitles.summary(forLocalWork: id)
-                        if aiSummary.hasVisibleActivity {
-                            AISubtitleStatusCard(summary: aiSummary, localWorkID: id, store: aiSubtitles)
+                        let visibleIDs = Set((currentPath.last?.children ?? loaded.tracks).map(\.id))
+                        if aiSummary.shouldShowWorkDetailBanner(visibleTrackIDs: visibleIDs) {
+                            AISubtitleCompactBanner(summary: aiSummary, localWorkID: id, store: aiSubtitles) {
+                                isShowingAIQueueSheet = true
+                            }
                         }
                         let candidates = playableCandidates(in: loaded.tracks)
                         let incompleteCount = candidates.filter(\.needsCompletion).count
@@ -417,6 +427,9 @@ struct LocalWorkDetailView: View {
         .sheet(item: $subtitleSheetContext) { context in
             AISubtitleSheet(context: context, store: aiSubtitles)
                 .presentationDetents([.large])
+        }
+        .sheet(isPresented: $isShowingAIQueueSheet) {
+            AISubtitleQueueSheet(localWorkID: id, store: aiSubtitles)
         }
     }
 

@@ -223,51 +223,37 @@ private struct AISubtitleSettingsSection: View {
 
     var body: some View {
         Section {
+            Picker("默认方案", selection: $preferences.defaultServiceMode) {
+                ForEach(AISubtitleServiceMode.allCases) { mode in
+                    Text(mode.displayTitle).tag(mode)
+                }
+            }
+
             Picker("默认原声语言", selection: $preferences.defaultSourceLanguage) {
                 ForEach(AISubtitleLanguage.allCases) { lang in
                     Text(lang.displayName).tag(lang)
                 }
             }
 
-            Picker("默认生成引擎", selection: $preferences.defaultASREngine) {
-                ForEach(AISubtitleASREngineKind.allCases) { engine in
-                    Text(engine.displayName).tag(engine)
-                }
-            }
+            Toggle("默认生成中文双语", isOn: $preferences.defaultTranslateToChinese)
 
-            if preferences.defaultASREngine == .openRouter {
-                AIMultimodalAudioConfigurationRows(
-                    preset: $preferences.multimodalModelPreset,
-                    customModelID: $preferences.customMultimodalModelID,
-                    style: $preferences.translationStyle,
-                    temperature: $preferences.temperature,
-                    providerSort: $preferences.providerSort,
-                    catalog: catalog
-                )
-            }
-
-            Toggle("默认同步翻译中文", isOn: $preferences.defaultTranslateToChinese)
-
-            if preferences.defaultASREngine == .appleOffline {
-                Picker("离线识别后翻译", selection: $preferences.defaultTranslationEngine) {
-                    ForEach(AISubtitleTranslationEngineKind.allCases) { engine in
-                        Text(engine.displayName).tag(engine)
+            if preferences.defaultServiceMode == .cloudOpenRouter {
+                Picker("译文风格", selection: $preferences.translationStyle) {
+                    ForEach(AITranslationStylePreset.allCases) { item in
+                        Text(item.displayName).tag(item)
                     }
                 }
 
-                if preferences.defaultTranslationEngine == .openRouter {
-                    AITranslationConfigurationRows(
-                        preset: $preferences.translationModelPreset,
-                        customModelID: $preferences.customTranslationModelID,
-                        style: $preferences.translationStyle,
-                        temperature: $preferences.temperature,
-                        providerSort: $preferences.providerSort,
-                        catalog: catalog
-                    )
+                NavigationLink {
+                    AISubtitleAdvancedSettingsView(preferences: preferences, catalog: catalog)
+                } label: {
+                    LabeledContent("高级模型与参数", value: preferences.multimodalModelPreset.displayName)
                 }
             }
         } header: {
-            Text("AI 字幕默认设置")
+            Text("AI 字幕")
+        } footer: {
+            Text(preferences.defaultServiceMode.subtitleDescription)
         }
     }
 }
@@ -306,62 +292,34 @@ private enum AISettingsRoute: Hashable {
 }
 
 struct OpenRouterCredentialsView: View {
+    private static let keysConsoleURL = URL(string: "https://openrouter.ai/settings/keys")!
+
     var accountStore: OpenRouterAccountStore = .shared
+    var onConfigured: (() -> Void)? = nil
+
     @State private var tokenDraft = ""
+    @State private var pasteNotice: String?
+    @State private var isReplacingKeyExpanded = false
     @State private var isDeleteConfirmationPresented = false
     @FocusState private var isTokenFocused: Bool
 
     var body: some View {
         Form {
-            Section("配置状态") {
-                LabeledContent("OpenRouter") {
-                    Label(accountStore.isConfigured ? "已配置" : "未配置",
-                          systemImage: accountStore.isConfigured ? "checkmark.shield" : "exclamationmark.shield")
-                        .foregroundStyle(accountStore.isConfigured ? .green : .secondary)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("OpenRouter 配置状态")
-                .accessibilityValue(accountStore.isConfigured ? "已配置" : "未配置")
-
-                if let info = accountStore.keyInfo, accountStore.isConfigured {
-                    LabeledContent("Key 状态", value: info.summaryText)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Section {
-                SecureField(tokenPlaceholder, text: $tokenDraft)
-                    .textContentType(.password)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .focused($isTokenFocused)
-                    .accessibilityLabel("OpenRouter API Key")
-                    .accessibilityHint(accountStore.isConfigured ? "留空会刷新已保存的 Key 额度" : "输入具有消费限额的 OpenRouter API Key")
-
-                Button(freeVerifyButtonTitle) {
-                    verifyFreeKey()
-                }
-                .disabled(isVerifyDisabled)
-            } header: {
-                Text(accountStore.isConfigured ? "验证或替换" : "配置 API Key")
-            } footer: {
-                Text("仅保存至本机 Keychain，并通过 OpenRouter 官方接口免费验证 Key 额度与有效性。")
+            if accountStore.isConfigured {
+                configuredSections
+            } else {
+                onboardingSections
             }
 
             if accountStore.validationState != .idle {
-                Section("Key 验证结果") {
+                Section("验证结果") {
                     OpenRouterKeyValidationRow(state: accountStore.validationState)
-                }
-            }
-
-            if accountStore.isConfigured {
-                Section {
-                    Button("删除 API Key", role: .destructive) {
-                        isDeleteConfirmationPresented = true
+                    if case .valid = accountStore.validationState, let onConfigured {
+                        Button("完成并返回") {
+                            onConfigured()
+                        }
+                        .fontWeight(.semibold)
                     }
-                } footer: {
-                    Text("删除后 OpenRouter AI 听译、翻译与付费语音旁白将不可用。")
                 }
             }
         }
@@ -374,39 +332,200 @@ struct OpenRouterCredentialsView: View {
             Button("删除 API Key", role: .destructive) {
                 try? accountStore.deleteToken()
                 tokenDraft = ""
+                isReplacingKeyExpanded = false
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("删除后 OpenRouter AI 听译、翻译与付费语音旁白将不可用，将回退到系统离线能力与 Edge TTS。")
+            Text("删除后 OpenRouter AI 听译、翻译与付费语音旁白将不可用，将回退到本地离线能力与 Edge TTS。")
         }
     }
 
-    private var tokenPlaceholder: String {
-        accountStore.isConfigured ? "输入新 API Key 以替换（可留空）" : "输入 OpenRouter API Key"
-    }
+    @ViewBuilder
+    private var onboardingSections: some View {
+        Section {
+            CredentialStepRow(
+                step: 1,
+                title: "获取 API Key",
+                detail: "在 OpenRouter 控制台新建密钥（建议设置消费上限）。"
+            ) {
+                Link("打开 OpenRouter Keys 控制台", destination: Self.keysConsoleURL)
+                    .font(.subheadline.weight(.medium))
+            }
 
-    private var freeVerifyButtonTitle: String {
-        let tokenIsEmpty = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        if !tokenIsEmpty || !accountStore.isConfigured {
-            return "保存并验证（免费）"
+            CredentialStepRow(
+                step: 2,
+                title: "粘贴到本机 Keychain",
+                detail: "密钥仅保存在本机 Keychain，不上传至任何第三方服务器。"
+            ) {
+                CredentialTokenInputBlock(
+                    placeholder: "输入 sk-or-... 开头的 API Key",
+                    accessibilityLabel: "OpenRouter API Key",
+                    tokenDraft: $tokenDraft,
+                    pasteNotice: $pasteNotice,
+                    isFocused: $isTokenFocused
+                )
+            }
+
+            CredentialStepRow(
+                step: 3,
+                title: "免费验证并保存",
+                detail: "通过 OpenRouter 官方接口免费检查有效性与剩余额度，不产生费用。"
+            ) {
+                Button("免费验证并保存") {
+                    verifyNewKey()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isNewKeyVerifyDisabled)
+            }
+        } header: {
+            Text("3 步完成配置")
         }
-        return "刷新 Key 额度（免费）"
     }
 
-    private var isVerifyDisabled: Bool {
-        if case .verifying = accountStore.validationState { return true }
-        return tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !accountStore.isConfigured
-    }
+    @ViewBuilder
+    private var configuredSections: some View {
+        Section("账户状态") {
+            LabeledContent("OpenRouter") {
+                Label("已连接", systemImage: "checkmark.shield.fill")
+                    .foregroundStyle(.green)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("OpenRouter 配置状态")
+            .accessibilityValue("已配置")
 
-    private func verifyFreeKey() {
-        isTokenFocused = false
-        let candidate = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        Task {
-            await accountStore.verifyAndSave(candidateToken: candidate.isEmpty ? nil : candidate)
-            if case .valid = accountStore.validationState {
-                tokenDraft = ""
+            if let info = accountStore.keyInfo {
+                LabeledContent("Key 额度", value: info.summaryText)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+
+            Button("刷新额度（免费）", systemImage: "arrow.clockwise") {
+                refreshExistingKey()
+            }
+            .disabled(isVerifying)
+        }
+
+        Section {
+            DisclosureGroup("更换 API Key", isExpanded: $isReplacingKeyExpanded) {
+                CredentialTokenInputBlock(
+                    placeholder: "输入新的 API Key",
+                    accessibilityLabel: "新的 OpenRouter API Key",
+                    tokenDraft: $tokenDraft,
+                    pasteNotice: $pasteNotice,
+                    isFocused: $isTokenFocused
+                )
+
+                Button("保存并验证新 Key（免费）") {
+                    verifyNewKey()
+                }
+                .disabled(isNewKeyVerifyDisabled)
             }
         }
+
+        Section {
+            Button("删除 API Key", role: .destructive) {
+                isDeleteConfirmationPresented = true
+            }
+        } footer: {
+            Text("删除后 OpenRouter AI 听译、翻译与付费语音旁白将不可用。")
+        }
+    }
+
+    private var isVerifying: Bool {
+        if case .verifying = accountStore.validationState { return true }
+        return false
+    }
+
+    private var isNewKeyVerifyDisabled: Bool {
+        isVerifying || tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func verifyNewKey() {
+        isTokenFocused = false
+        pasteNotice = nil
+        let candidate = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty else { return }
+        Task {
+            await accountStore.verifyAndSave(candidateToken: candidate)
+            if case .valid = accountStore.validationState {
+                tokenDraft = ""
+                isReplacingKeyExpanded = false
+            }
+        }
+    }
+
+    private func refreshExistingKey() {
+        isTokenFocused = false
+        Task {
+            await accountStore.verifyAndSave(candidateToken: nil)
+        }
+    }
+}
+
+private struct CredentialTokenInputBlock: View {
+    let placeholder: String
+    let accessibilityLabel: String
+    @Binding var tokenDraft: String
+    @Binding var pasteNotice: String?
+    var isFocused: FocusState<Bool>.Binding
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SecureField(placeholder, text: $tokenDraft)
+                .textContentType(.password)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused(isFocused)
+                .accessibilityLabel(accessibilityLabel)
+
+            Button("从剪贴板粘贴", systemImage: "doc.on.clipboard") {
+                guard let raw = AppPasteboard.readString()?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !raw.isEmpty else {
+                    pasteNotice = "剪贴板中没有文本内容"
+                    return
+                }
+                tokenDraft = raw
+                pasteNotice = "已填入剪贴板内容"
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+
+            if let pasteNotice {
+                Text(pasteNotice)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+private struct CredentialStepRow<Accessory: View>: View {
+    let step: Int
+    let title: String
+    let detail: String
+    @ViewBuilder let accessory: () -> Accessory
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(step)")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 22, height: 22)
+                .background(Color.accentColor.opacity(0.14), in: .circle)
+                .padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                accessory()
+                    .padding(.top, 2)
+            }
+        }
+        .padding(.vertical, 4)
     }
 }
 

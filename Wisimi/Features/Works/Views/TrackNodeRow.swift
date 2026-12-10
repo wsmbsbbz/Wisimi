@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct TrackDownloadStatus: Equatable {
+struct TrackRowActivityStatus: Equatable {
     enum Tone: Equatable {
         case active
         case completed
@@ -12,6 +12,7 @@ struct TrackDownloadStatus: Equatable {
     let symbol: String
     let tone: Tone
     var progress: Double? = nil
+    var progressAccessibilityLabel: String = "文件下载进度"
     var errorMessage: String? = nil
     var sizeText: String? = nil
 
@@ -27,7 +28,7 @@ struct TrackDownloadStatus: Equatable {
 
 struct TrackNodeRow: View {
     let track: TrackNode
-    var status: TrackDownloadStatus? = nil
+    var status: TrackRowActivityStatus? = nil
     var subtitleBadge: String? = nil
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -55,11 +56,11 @@ struct TrackNodeRow: View {
             if status?.tone == .active {
                 if let progress = status?.progress {
                     ProgressView(value: progress)
-                        .accessibilityLabel("文件下载进度")
+                        .accessibilityLabel(status?.progressAccessibilityLabel ?? "任务进度")
                 } else {
                     ProgressView()
                         .controlSize(.small)
-                        .accessibilityLabel("文件大小未知")
+                        .accessibilityLabel(status?.progressAccessibilityLabel ?? "正在处理")
                 }
             }
 
@@ -98,12 +99,13 @@ struct TrackNodeRow: View {
         }
     }
 
-    private func statusLabel(_ status: TrackDownloadStatus) -> some View {
+    private func statusLabel(_ status: TrackRowActivityStatus) -> some View {
         Label(status.title, systemImage: status.symbol)
-            .font(.caption)
+            .font(.caption.weight(.medium))
             .foregroundStyle(status.foregroundColor)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: typeSize.isAccessibilitySize ? nil : 92, alignment: .trailing)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            .monospacedDigit()
+            .layoutPriority(1)
     }
 
     private var playableSubtitle: String? {

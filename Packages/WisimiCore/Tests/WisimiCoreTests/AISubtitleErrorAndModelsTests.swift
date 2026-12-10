@@ -204,17 +204,25 @@ struct AISubtitleErrorAndModelsTests {
         #expect(decodedJob.asrEngine == .appleOffline)
         #expect(decodedJob.audioURL?.lastPathComponent == "track.mp3")
         #expect(decodedJob.existingSubtitleURL == nil)
-        #expect(decodedJob.statusLine == "等待自动继续")
+        #expect(decodedJob.statusLine == "切回前台后继续")
+        #expect(decodedJob.displayState == .paused(isSystemSuspended: true))
 
         decodedJob.status = .preparing
-        #expect(decodedJob.statusLine == "准备音频")
-        decodedJob.stageDetail = "提取人声"
-        #expect(decodedJob.statusLine == "提取人声")
+        #expect(decodedJob.statusLine == "准备中")
+        decodedJob.stageDetail = "第 2/4 片 · 已出 31 条"
+        #expect(decodedJob.statusLine == "准备中")
         decodedJob.stageDetail = nil
         decodedJob.status = .transcribing
         #expect(decodedJob.statusLine == "识别中 42%")
         decodedJob.status = .completed
         #expect(decodedJob.statusLine == "已完成")
+
+        #expect(AISubtitleServiceMode(asrEngine: .openRouter) == .cloudOpenRouter)
+        #expect(AISubtitleServiceMode(translationEngine: .appleOffline) == .onDeviceOffline)
+        #expect(!AISubtitleServiceMode.cloudOpenRouter.displayTitle.isEmpty)
+        #expect(!AISubtitleServiceMode.cloudOpenRouter.subtitleDescription.isEmpty)
+        #expect(!AISubtitleServiceMode.onDeviceOffline.translationTitle.isEmpty)
+        #expect(!AISubtitleServiceMode.onDeviceOffline.translationDescription.isEmpty)
 
         let recordBilingual = AISubtitleTrackRecord(
             trackKey: AISubtitleKey.trackKey(raw: "work/01.mp3"),

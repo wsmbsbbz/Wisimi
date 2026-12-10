@@ -1,5 +1,47 @@
 import Foundation
 
+public struct AISubtitleQueueBannerState: Equatable, Sendable {
+    public enum Tone: Equatable, Sendable {
+        case active
+        case paused
+        case failed
+    }
+
+    public enum PrimaryAction: Equatable, Sendable {
+        case pauseAll
+        case resumeAll
+        case retryFailed
+    }
+
+    public let headline: String
+    public let tone: Tone
+    public let progress: Double?
+    public let primaryAction: PrimaryAction
+
+    public init(headline: String, tone: Tone, progress: Double?, primaryAction: PrimaryAction) {
+        self.headline = headline
+        self.tone = tone
+        self.progress = progress
+        self.primaryAction = primaryAction
+    }
+
+    public var actionButtonTitle: String {
+        switch primaryAction {
+        case .pauseAll: "暂停"
+        case .resumeAll: "继续"
+        case .retryFailed: "重试"
+        }
+    }
+
+    public var actionButtonSymbol: String {
+        switch primaryAction {
+        case .pauseAll: "pause"
+        case .resumeAll: "play"
+        case .retryFailed: "arrow.clockwise"
+        }
+    }
+}
+
 public struct AISubtitleSummary: Equatable, Sendable {
     public let totalCount: Int
     public let activeCount: Int
@@ -10,11 +52,13 @@ public struct AISubtitleSummary: Equatable, Sendable {
     public let completedCount: Int
     public let progress: Double?
     public let currentTitle: String?
+    public let activeTrackID: String?
     public let statusLine: String?
     public let degradedCueCount: Int
+    public let bannerState: AISubtitleQueueBannerState?
 
     public var hasVisibleActivity: Bool {
-        activeCount > 0 || pausedCount > 0 || failedCount > 0
+        bannerState != nil
     }
 
     public init(jobs: [AISubtitleJob]) {
@@ -36,8 +80,67 @@ public struct AISubtitleSummary: Equatable, Sendable {
         }
 
         let running = jobs.first { $0.status == .preparing || $0.status == .transcribing || $0.status == .translating }
-        currentTitle = running?.trackTitle ?? jobs.first(where: { $0.status == .queued })?.trackTitle
+        let nextPending = running ?? jobs.first(where: { $0.status == .queued })
+        currentTitle = nextPending?.trackTitle
+        activeTrackID = nextPending?.trackID
         statusLine = running?.statusLine
+
+        if activeCount > 0 {
+            let inFlightTotal = activeCount + queuedCount
+            let pct = progress.map { Int((min(max($0, 0), 1) * 100).rounded()) }
+            let pctSuffix = pct.map { " · \($0)%" } ?? ""
+            var headline = inFlightTotal > 1 ? "正在生成字幕 \(inFlightTotal) 项\(pctSuffix)" : "正在生成字幕\(pctSuffix)"
+            if failedCount > 0 {
+                headline += " · \(failedCount) 项失败"
+            }
+            bannerState = AISubtitleQueueBannerState(
+                headline: headline,
+                tone: .active,
+                progress: progress,
+                primaryAction: .pauseAll
+            )
+        } else if failedCount > 0 {
+            let firstError = jobs.first(where: { $0.status == .failed })?.displayState.detailMessage
+            let headline: String
+            if let firstError {
+                headline = failedCount > 1 ? "\(failedCount) 条生成失败 · \(firstError)" : "生成失败 · \(firstError)"
+            } else {
+                headline = "\(failedCount) 条字幕生成失败"
+            }
+            bannerState = AISubtitleQueueBannerState(
+                headline: headline,
+                tone: .failed,
+                progress: nil,
+                primaryAction: .retryFailed
+            )
+        } else if pausedCount > 0 {
+            let headline = systemSuspendedCount == pausedCount
+                ? "切回前台后继续（\(pausedCount) 条）"
+                : "字幕任务已暂停（\(pausedCount) 条）"
+            bannerState = AISubtitleQueueBannerState(
+                headline: headline,
+                tone: .paused,
+                progress: nil,
+                primaryAction: .resumeAll
+            )
+        } else {
+            bannerState = nil
+        }
+    }
+
+    public func shouldShowWorkDetailBanner(visibleTrackIDs: Set<String>? = nil) -> Bool {
+        guard let bannerState else { return false }
+        if bannerState.tone != .active {
+            return true
+        }
+        let inFlightTotal = activeCount + queuedCount
+        if inFlightTotal > 1 || failedCount > 0 || pausedCount > 0 {
+            return true
+        }
+        if let visibleTrackIDs, let activeTrackID, !visibleTrackIDs.contains(activeTrackID) {
+            return true
+        }
+        return false
     }
 }
 
@@ -168,7 +271,7 @@ public enum AISubtitleQueueReducer {
                 job.status = .paused
                 job.pauseReason = .systemSuspended
                 job.stageDetail = nil
-                job.errorMessage = "上次在后台中断，返回后将自动继续"
+                job.errorMessage = nil
             }
             return job
         }
