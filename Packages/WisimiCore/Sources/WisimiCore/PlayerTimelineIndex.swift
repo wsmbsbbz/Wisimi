@@ -125,3 +125,61 @@ public enum PlayerTimelineIndex {
         return (trackDuration.isFinite && trackDuration > 0) ? trackDuration : subtitles[index].end
     }
 }
+
+public enum SubtitleScrollPhaseKind: Equatable, Sendable {
+    case idle
+    case interacting
+    case decelerating
+    case animating
+}
+
+public enum SubtitleScrollPolicy {
+    public static func nextIsUserScrolling(
+        wasUserScrolling: Bool,
+        newPhase: SubtitleScrollPhaseKind
+    ) -> Bool {
+        switch newPhase {
+        case .interacting:
+            return true
+        case .decelerating:
+            return wasUserScrolling
+        case .idle, .animating:
+            return false
+        }
+    }
+
+    public static func isCurrentSubtitleVisible(
+        rowMinY: Double?,
+        rowHeight: Double?,
+        viewportMinY: Double,
+        viewportHeight: Double
+    ) -> Bool {
+        guard viewportHeight.isFinite, viewportHeight > 0, viewportMinY.isFinite else {
+            return true
+        }
+        guard let rowMinY, let rowHeight,
+              rowMinY.isFinite, rowHeight.isFinite, rowHeight > 0 else {
+            return false
+        }
+        let rowMaxY = rowMinY + rowHeight
+        let viewportMaxY = viewportMinY + viewportHeight
+        let overlap = max(0, min(rowMaxY, viewportMaxY) - max(rowMinY, viewportMinY))
+        return overlap >= min(rowHeight * 0.35, 16)
+    }
+
+    public static func shouldShowReturnToCurrentButton(
+        hasCurrentSubtitle: Bool,
+        isSubtitleListEmpty: Bool,
+        isUserScrolling: Bool,
+        isCurrentSubtitleVisible: Bool,
+        currentlyShowing: Bool
+    ) -> Bool {
+        guard hasCurrentSubtitle, !isSubtitleListEmpty else {
+            return false
+        }
+        if isUserScrolling {
+            return !isCurrentSubtitleVisible
+        }
+        return currentlyShowing && !isCurrentSubtitleVisible
+    }
+}
