@@ -1369,6 +1369,7 @@ struct AISubtitleTests {
         #expect(finalJob2.status == .paused)
         #expect(finalJob2.pauseReason == .userInitiated)
         #expect(bgStub.endRunSuccessHistory.contains(true))
+        #expect(bgStub.completedNotifications.count == 1)
 
         // Background transient network error suspends instead of failing, and waits for readiness on resume
         let failingCloudEngine = FailingMultimodalStub(error: AISubtitleError.transientNetworkInterrupted("socket reset"))
@@ -1407,7 +1408,7 @@ struct AISubtitleTests {
         await failingCloudEngine.switchToSuccess([SubtitleLine(start: 0, end: 2, originalText: "おかえり", translatedText: "欢迎回来")])
         readinessGates.removeFirst().resume(returning: true)
         try await waitUntil { cloudStore.jobs.first?.status == .completed }
-        #expect(bgStub.completedNotifications.count == 1)
+        #expect(bgStub.completedNotifications.count == 2)
 
         // Playback stopping while active triggers grace window hook
         store.handlePlaybackStateChanged(wantsPlayback: false)
