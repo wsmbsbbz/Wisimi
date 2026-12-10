@@ -279,7 +279,9 @@ struct AISubtitleTests {
         )
         #expect(recoveredStore.jobs.count == 1)
         #expect(recoveredStore.jobs[0].status == .paused)
-        #expect(recoveredStore.jobs[0].errorMessage?.contains("中断") == true)
+        #expect(recoveredStore.jobs[0].pauseReason == .systemSuspended)
+        #expect(recoveredStore.jobs[0].errorMessage == nil)
+        #expect(recoveredStore.jobs[0].statusLine == "切回前台后继续")
 
         recoveredStore.resume(jobID: interruptedJob.id)
         try await waitUntil {

@@ -586,7 +586,7 @@ struct StateAndTimerTests {
             downloads: downloads,
             aiSubtitles: aiStore
         )
-        #expect(managedSupport.rowStatus(for: track)?.title == "字幕排队中")
+        #expect(managedSupport.rowStatus(for: track)?.title == "等待中")
 
         let imageNode = try JSONDecoder().decode(
             TrackNode.self,
