@@ -248,13 +248,14 @@ struct SubtitleListView: View {
            track.playbackURL != nil {
             VStack(spacing: 12) {
                 if let job = localTrackJob {
-                    Label(job.statusLine, systemImage: "captions.bubble")
+                    let display = job.displayState
+                    Label(display.shortStatusText, systemImage: "captions.bubble")
                         .font(.subheadline.weight(.medium))
                     if job.status.isActive {
                         ProgressView(value: job.progress)
                             .frame(maxWidth: 220)
                     }
-                    if let error = job.errorMessage {
+                    if let error = display.detailMessage {
                         Text(error)
                             .font(.caption)
                             .foregroundStyle(.red)

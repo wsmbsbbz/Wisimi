@@ -104,6 +104,14 @@ final class AISubtitlePreferences {
             .flatMap(OpenRouterProviderSort.init(rawValue:)) ?? .automatic
     }
 
+    var defaultServiceMode: AISubtitleServiceMode {
+        get { AISubtitleServiceMode(asrEngine: defaultASREngine) }
+        set {
+            defaultASREngine = newValue.asrEngine
+            defaultTranslationEngine = newValue.translationEngine
+        }
+    }
+
     var effectiveMultimodalModelID: String {
         multimodalModelPreset.resolvedModelID(custom: customMultimodalModelID)
     }

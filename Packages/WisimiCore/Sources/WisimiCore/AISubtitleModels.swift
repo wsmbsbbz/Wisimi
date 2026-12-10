@@ -67,6 +67,116 @@ public enum AISubtitleLanguage: String, CaseIterable, Codable, Sendable, Identif
     }
 }
 
+public enum AISubtitleServiceMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case cloudOpenRouter
+    case onDeviceOffline
+
+    public var id: String { rawValue }
+
+    public init(asrEngine: AISubtitleASREngineKind) {
+        switch asrEngine {
+        case .openRouter: self = .cloudOpenRouter
+        case .appleOffline: self = .onDeviceOffline
+        }
+    }
+
+    public init(translationEngine: AISubtitleTranslationEngineKind) {
+        switch translationEngine {
+        case .openRouter: self = .cloudOpenRouter
+        case .appleOffline: self = .onDeviceOffline
+        }
+    }
+
+    public var displayTitle: String {
+        switch self {
+        case .cloudOpenRouter: "云端 AI（推荐）"
+        case .onDeviceOffline: "本地离线（免费）"
+        }
+    }
+
+    public var subtitleDescription: String {
+        switch self {
+        case .cloudOpenRouter: "听写与中文润色一次完成，拟声词与语气更自然"
+        case .onDeviceOffline: "使用系统离线语音识别与翻译，无需 API Key"
+        }
+    }
+
+    public var translationTitle: String {
+        switch self {
+        case .cloudOpenRouter: "云端 AI 润色（推荐）"
+        case .onDeviceOffline: "本地离线翻译（免费）"
+        }
+    }
+
+    public var translationDescription: String {
+        switch self {
+        case .cloudOpenRouter: "结合上下文与风格润色为自然中文双语"
+        case .onDeviceOffline: "使用系统离线语言包翻译，无需 API Key"
+        }
+    }
+
+    public var asrEngine: AISubtitleASREngineKind {
+        switch self {
+        case .cloudOpenRouter: .openRouter
+        case .onDeviceOffline: .appleOffline
+        }
+    }
+
+    public var translationEngine: AISubtitleTranslationEngineKind {
+        switch self {
+        case .cloudOpenRouter: .openRouter
+        case .onDeviceOffline: .appleOffline
+        }
+    }
+}
+
+public enum AISubtitleUserPhase: Equatable, Sendable {
+    case preparing
+    case transcribing(isSinglePassBilingual: Bool)
+    case translating
+}
+
+public enum AISubtitleJobDisplayState: Equatable, Sendable {
+    case queued
+    case running(phase: AISubtitleUserPhase, progress: Double)
+    case paused(isSystemSuspended: Bool)
+    case completed
+    case failed(reason: String)
+
+    public var shortStatusText: String {
+        switch self {
+        case .queued:
+            return "等待中"
+        case .running(let phase, let progress):
+            let pct = Int((min(max(progress, 0), 1) * 100).rounded())
+            switch phase {
+            case .preparing:
+                return "准备中"
+            case .transcribing(let isBilingual):
+                return isBilingual ? "听译中 \(pct)%" : "识别中 \(pct)%"
+            case .translating:
+                return "翻译中 \(pct)%"
+            }
+        case .paused(let isSystemSuspended):
+            return isSystemSuspended ? "切回前台后继续" : "已暂停"
+        case .completed:
+            return "已完成"
+        case .failed:
+            return "生成失败"
+        }
+    }
+
+    public var detailMessage: String? {
+        switch self {
+        case .failed(let reason):
+            let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        default:
+            return nil
+        }
+    }
+}
+
 public enum AISubtitleASREngineKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case appleOffline
     case openRouter
@@ -323,22 +433,31 @@ public struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
     public var audioURL: URL? { URL(string: audioURLString) }
     public var existingSubtitleURL: URL? { existingSubtitleURLString.flatMap(URL.init(string:)) }
 
-    public var statusLine: String {
+    public var displayState: AISubtitleJobDisplayState {
         switch status {
-        case .preparing, .transcribing, .translating:
-            if let stageDetail, !stageDetail.isEmpty {
-                return stageDetail
-            }
-            if status == .preparing {
-                return status.displayTitle
-            }
-            let pct = Int((min(max(progress, 0), 1) * 100).rounded())
-            return "\(status.displayTitle) \(pct)%"
+        case .queued:
+            return .queued
+        case .preparing:
+            return .running(phase: .preparing, progress: progress)
+        case .transcribing:
+            let isSinglePassBilingual = asrEngine == .openRouter && translateToChinese && !sourceLanguage.isChinese
+            return .running(
+                phase: .transcribing(isSinglePassBilingual: isSinglePassBilingual),
+                progress: progress
+            )
+        case .translating:
+            return .running(phase: .translating, progress: progress)
         case .paused:
-            return pauseReason == .systemSuspended ? "等待自动继续" : status.displayTitle
-        default:
-            return status.displayTitle
+            return .paused(isSystemSuspended: pauseReason == .systemSuspended)
+        case .completed:
+            return .completed
+        case .failed:
+            return .failed(reason: errorMessage ?? "")
         }
+    }
+
+    public var statusLine: String {
+        displayState.shortStatusText
     }
 }
 

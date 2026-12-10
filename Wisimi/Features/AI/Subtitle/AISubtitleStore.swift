@@ -7,7 +7,7 @@ import WisimiCore
 @Observable
 final class AISubtitleStore {
     static let shared = AISubtitleStore()
-    private nonisolated static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "AISubtitleStore")
+    nonisolated static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "AISubtitleStore")
 
     var jobs: [AISubtitleJob] = []
     var recordsByWork: [UUID: [String: AISubtitleTrackRecord]] = [:]

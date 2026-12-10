@@ -215,125 +215,119 @@ private struct OpenRouterModelCatalogBrowser: View {
     }
 }
 
-struct AIMultimodalAudioConfigurationRows: View {
-    @Binding var preset: AIMultimodalAudioModelPreset
-    @Binding var customModelID: String
-    @Binding var style: AITranslationStylePreset
-    @Binding var temperature: Double
-    @Binding var providerSort: OpenRouterProviderSort
+struct AISubtitleAdvancedSettingsView: View {
+    @Bindable var preferences: AISubtitlePreferences
     let catalog: [OpenRouterModelInfo]
-    var durationForEstimate: TimeInterval? = nil
 
-    @State private var isAdvancedExpanded = false
-
-    private var effectiveSlug: String {
-        preset.resolvedModelID(custom: customModelID)
+    private var multimodalAvailability: AIModelAvailability {
+        AIModelCatalog.resolveStatus(slug: preferences.effectiveMultimodalModelID, in: catalog)
     }
 
-    private var availability: AIModelAvailability {
-        AIModelCatalog.resolveStatus(slug: effectiveSlug, in: catalog)
+    private var translationAvailability: AIModelAvailability {
+        AIModelCatalog.resolveStatus(slug: preferences.effectiveTranslationModelID, in: catalog)
     }
 
     var body: some View {
-        Picker("音频模型", selection: $preset) {
-            ForEach(AIMultimodalAudioModelPreset.allCases) { item in
-                Text(item.displayName).tag(item)
-            }
-        }
-
-        OpenRouterModelStatusRows(
-            subtitle: preset.subtitle,
-            availability: availability,
-            hourlyPriceHint: { $0.hourlyMultimodalSubtitlePriceHint },
-            estimatedCostText: {
-                durationForEstimate.flatMap {
-                    AIModelCatalog.estimatedMultimodalCostText(slug: effectiveSlug, durationSeconds: $0, in: catalog)
+        Form {
+            Section("译文风格") {
+                Picker("风格预设", selection: $preferences.translationStyle) {
+                    ForEach(AITranslationStylePreset.allCases) { item in
+                        Text(item.displayName).tag(item)
+                    }
                 }
             }
-        )
 
-        Picker("译文风格", selection: $style) {
-            ForEach(AITranslationStylePreset.allCases) { item in
-                Text(item.displayName).tag(item)
-            }
-        }
+            Section("音频听译模型") {
+                Picker("预设模型", selection: $preferences.multimodalModelPreset) {
+                    ForEach(AIMultimodalAudioModelPreset.allCases) { item in
+                        Text(item.displayName).tag(item)
+                    }
+                }
 
-        DisclosureGroup("模型与高级参数", isExpanded: $isAdvancedExpanded) {
-            NavigationLink {
-                OpenRouterAudioModelPickerView(preset: $preset, customModelID: $customModelID)
-            } label: {
-                LabeledContent("从模型目录选择", value: preset == .custom ? effectiveSlug : "浏览全部")
-            }
+                OpenRouterModelStatusRows(
+                    subtitle: preferences.multimodalModelPreset.subtitle,
+                    availability: multimodalAvailability,
+                    hourlyPriceHint: { $0.hourlyMultimodalSubtitlePriceHint },
+                    estimatedCostText: { nil }
+                )
 
-            OpenRouterAdvancedParametersRows(
-                isCustom: preset == .custom,
-                customPlaceholder: "自定义音频 Model ID（如 google/gemini-3.8-flash）",
-                customModelID: $customModelID,
-                temperature: $temperature,
-                providerSort: $providerSort
-            )
-        }
-    }
-}
+                NavigationLink {
+                    OpenRouterAudioModelPickerView(
+                        preset: $preferences.multimodalModelPreset,
+                        customModelID: $preferences.customMultimodalModelID
+                    )
+                } label: {
+                    LabeledContent(
+                        "从音频模型目录选择",
+                        value: preferences.multimodalModelPreset == .custom ? preferences.effectiveMultimodalModelID : "浏览全部"
+                    )
+                }
 
-struct AITranslationConfigurationRows: View {
-    @Binding var preset: AITranslationModelPreset
-    @Binding var customModelID: String
-    @Binding var style: AITranslationStylePreset
-    @Binding var temperature: Double
-    @Binding var providerSort: OpenRouterProviderSort
-    let catalog: [OpenRouterModelInfo]
-    var durationForEstimate: TimeInterval? = nil
-
-    @State private var isAdvancedExpanded = false
-
-    private var effectiveSlug: String {
-        preset.resolvedModelID(custom: customModelID)
-    }
-
-    private var availability: AIModelAvailability {
-        AIModelCatalog.resolveStatus(slug: effectiveSlug, in: catalog)
-    }
-
-    var body: some View {
-        Picker("翻译模型", selection: $preset) {
-            ForEach(AITranslationModelPreset.allCases) { item in
-                Text(item.displayName).tag(item)
-            }
-        }
-
-        OpenRouterModelStatusRows(
-            subtitle: preset.subtitle,
-            availability: availability,
-            hourlyPriceHint: { $0.hourlyTranslationPriceHint },
-            estimatedCostText: {
-                durationForEstimate.flatMap {
-                    AIModelCatalog.estimatedCostText(slug: effectiveSlug, durationSeconds: $0, in: catalog)
+                if preferences.multimodalModelPreset == .custom {
+                    TextField("自定义音频 Model ID（如 google/gemini-3.8-flash）", text: $preferences.customMultimodalModelID)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.subheadline.monospaced())
                 }
             }
-        )
 
-        Picker("译文风格", selection: $style) {
-            ForEach(AITranslationStylePreset.allCases) { item in
-                Text(item.displayName).tag(item)
+            Section("文本字幕翻译模型") {
+                Picker("预设模型", selection: $preferences.translationModelPreset) {
+                    ForEach(AITranslationModelPreset.allCases) { item in
+                        Text(item.displayName).tag(item)
+                    }
+                }
+
+                OpenRouterModelStatusRows(
+                    subtitle: preferences.translationModelPreset.subtitle,
+                    availability: translationAvailability,
+                    hourlyPriceHint: { $0.hourlyTranslationPriceHint },
+                    estimatedCostText: { nil }
+                )
+
+                NavigationLink {
+                    OpenRouterModelPickerView(
+                        preset: $preferences.translationModelPreset,
+                        customModelID: $preferences.customTranslationModelID
+                    )
+                } label: {
+                    LabeledContent(
+                        "从文本模型目录选择",
+                        value: preferences.translationModelPreset == .custom ? preferences.effectiveTranslationModelID : "浏览全部"
+                    )
+                }
+
+                if preferences.translationModelPreset == .custom {
+                    TextField("自定义 Model ID（如 deepseek/deepseek-chat）", text: $preferences.customTranslationModelID)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.subheadline.monospaced())
+                }
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    LabeledContent("采样温度 (Temperature)", value: String(format: "%.2f", preferences.temperature))
+                        .monospacedDigit()
+                    Slider(value: $preferences.temperature, in: 0.1...0.7, step: 0.05) {
+                        Text("采样温度")
+                    }
+                    .labelsHidden()
+                }
+
+                Picker("路由偏好", selection: $preferences.providerSort) {
+                    ForEach(OpenRouterProviderSort.allCases) { item in
+                        Text(item.displayName).tag(item)
+                    }
+                }
+            } header: {
+                Text("推理与路由参数")
+            } footer: {
+                Text("这些参数仅影响 OpenRouter 云端模型，普通用户保持默认即可。")
             }
         }
-
-        DisclosureGroup("模型与高级参数", isExpanded: $isAdvancedExpanded) {
-            NavigationLink {
-                OpenRouterModelPickerView(preset: $preset, customModelID: $customModelID)
-            } label: {
-                LabeledContent("从模型目录选择", value: preset == .custom ? effectiveSlug : "浏览全部")
-            }
-
-            OpenRouterAdvancedParametersRows(
-                isCustom: preset == .custom,
-                customPlaceholder: "自定义 Model ID（如 deepseek/deepseek-chat）",
-                customModelID: $customModelID,
-                temperature: $temperature,
-                providerSort: $providerSort
-            )
-        }
+        .navigationTitle("高级模型与参数")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -371,38 +365,6 @@ private struct OpenRouterModelStatusRows: View {
                     .foregroundStyle(.orange)
             case .unknown:
                 EmptyView()
-            }
-        }
-    }
-}
-
-private struct OpenRouterAdvancedParametersRows: View {
-    let isCustom: Bool
-    let customPlaceholder: String
-    @Binding var customModelID: String
-    @Binding var temperature: Double
-    @Binding var providerSort: OpenRouterProviderSort
-
-    var body: some View {
-        if isCustom {
-            TextField(customPlaceholder, text: $customModelID)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .font(.subheadline.monospaced())
-        }
-
-        VStack(alignment: .leading, spacing: 6) {
-            LabeledContent("采样温度 (Temperature)", value: String(format: "%.2f", temperature))
-                .monospacedDigit()
-            Slider(value: $temperature, in: 0.1...0.7, step: 0.05) {
-                Text("采样温度")
-            }
-            .labelsHidden()
-        }
-
-        Picker("路由偏好", selection: $providerSort) {
-            ForEach(OpenRouterProviderSort.allCases) { item in
-                Text(item.displayName).tag(item)
             }
         }
     }

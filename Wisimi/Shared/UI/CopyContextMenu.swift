@@ -9,6 +9,14 @@ enum AppPasteboard {
         UIPasteboard.general.string = text
         #endif
     }
+
+    static func readString() -> String? {
+        #if os(iOS)
+        UIPasteboard.general.string
+        #else
+        nil
+        #endif
+    }
 }
 
 extension View {

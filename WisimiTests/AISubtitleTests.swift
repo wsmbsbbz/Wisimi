@@ -576,12 +576,15 @@ struct AISubtitleTests {
         let prefs = AISubtitlePreferences(defaults: defaults)
         #expect(prefs.defaultSourceLanguage == .japanese)
         #expect(prefs.defaultTranslateToChinese)
+        #expect(prefs.defaultServiceMode == .onDeviceOffline)
         #expect(prefs.defaultTranslationEngine == .appleOffline)
         #expect(prefs.translationModelPreset == .deepseekChat)
         #expect(prefs.effectiveTranslationModelID == "deepseek/deepseek-chat")
         #expect(prefs.temperature == 0.2)
 
-        prefs.defaultTranslationEngine = .openRouter
+        prefs.defaultServiceMode = .cloudOpenRouter
+        #expect(prefs.defaultASREngine == .openRouter)
+        #expect(prefs.defaultTranslationEngine == .openRouter)
         prefs.applySelectedModelSlug("anthropic/claude-3.5-sonnet")
         #expect(prefs.translationModelPreset == .claudeSonnet)
 
@@ -1202,9 +1205,11 @@ struct AISubtitleTests {
             hasIntermediateTranscript: false,
             createdAt: Date()
         )
-        #expect(job.statusLine == "第 2/4 片 · 已出 31 条")
+        #expect(job.statusLine == "翻译中 45%")
         job.stageDetail = nil
         #expect(job.statusLine == "翻译中 45%")
+        job.status = .transcribing
+        #expect(job.statusLine == "听译中 45%")
     }
 
     @Test func openRouterTranslationCheckpointResumesRemainingBatch() async throws {
@@ -1349,7 +1354,7 @@ struct AISubtitleTests {
         let suspendedJob1 = try #require(store.jobs.first(where: { $0.id == job1ID }))
         #expect(suspendedJob1.status == .paused)
         #expect(suspendedJob1.pauseReason == .systemSuspended)
-        #expect(suspendedJob1.statusLine == "等待自动继续")
+        #expect(suspendedJob1.statusLine == "切回前台后继续")
         #expect(store.summary(forLocalWork: imported.id).systemSuspendedCount == 1)
 
         // Returning to foreground auto-resumes track1 (systemSuspended) while keeping track2 (userInitiated) paused

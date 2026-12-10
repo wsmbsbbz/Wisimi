@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import WisimiCore
 
 extension AISubtitleStore {
@@ -119,11 +120,14 @@ extension AISubtitleStore {
         let willTranslate = job.translateToChinese && !job.sourceLanguage.isChinese
         let checkpoint = await storage.loadChunkCheckpoint(for: job.localWorkID, trackKey: job.trackKey)
         updateJob(id) {
-            $0.status = willTranslate ? .translating : .transcribing
+            $0.status = .transcribing
             $0.progress = max($0.progress, 0.02)
-            $0.stageDetail = checkpoint.map {
-                "第 \($0.completedChunkCount + 1)/\($0.totalChunkCount) 片续传中…"
-            } ?? "声学切片与听译中…"
+            $0.stageDetail = nil
+        }
+        if let checkpoint {
+            Self.logger.debug("OpenRouter 听译续传（\(job.trackTitle, privacy: .public)）：chunk \(checkpoint.completedChunkCount + 1)/\(checkpoint.totalChunkCount)")
+        } else {
+            Self.logger.debug("OpenRouter 听译开始（\(job.trackTitle, privacy: .public)）")
         }
         syncBackgroundProgress()
         let workContext = AISubtitleWorkContext(workTitle: job.workTitle, trackTitle: job.trackTitle)
@@ -138,12 +142,8 @@ extension AISubtitleStore {
             checkpoint: checkpoint,
             onCheckpoint: { [weak self, storage] updated in
                 try? await storage.saveChunkCheckpoint(updated, for: localWorkID, trackKey: trackKey)
+                Self.logger.debug("OpenRouter 听译分片进度：\(updated.completedChunkCount)/\(updated.totalChunkCount)，累计 \(updated.accumulatedLines.count) 条")
                 await MainActor.run { [weak self] in
-                    self?.updateJob(id) { current in
-                        if current.status == .transcribing || current.status == .translating {
-                            current.stageDetail = "第 \(updated.completedChunkCount)/\(updated.totalChunkCount) 片 · 已出 \(updated.accumulatedLines.count) 条"
-                        }
-                    }
                     self?.syncBackgroundProgress()
                 }
             },
@@ -198,9 +198,10 @@ extension AISubtitleStore {
         updateJob(id) {
             $0.status = .transcribing
             $0.progress = max($0.progress, 0.02)
-            $0.stageDetail = asrCheckpoint.map {
-                "第 \($0.completedChunkCount + 1)/\($0.totalChunkCount) 段续传中…"
-            } ?? "离线语音识别中…"
+            $0.stageDetail = nil
+        }
+        if let asrCheckpoint {
+            Self.logger.debug("离线语音识别续传（\(job.trackTitle, privacy: .public)）：segment \(asrCheckpoint.completedChunkCount + 1)/\(asrCheckpoint.totalChunkCount)")
         }
         syncBackgroundProgress()
         let weight = job.translateToChinese && !job.sourceLanguage.isChinese ? 0.6 : 0.95
@@ -211,12 +212,8 @@ extension AISubtitleStore {
             checkpoint: asrCheckpoint,
             onCheckpoint: { [weak self, storage] updated in
                 try? await storage.saveChunkCheckpoint(updated, for: localWorkID, trackKey: trackKey)
+                Self.logger.debug("离线识别分段进度：\(updated.completedChunkCount)/\(updated.totalChunkCount)，累计 \(updated.accumulatedLines.count) 条")
                 await MainActor.run { [weak self] in
-                    self?.updateJob(id) { current in
-                        if current.status == .transcribing {
-                            current.stageDetail = "第 \(updated.completedChunkCount)/\(updated.totalChunkCount) 段 · 已出 \(updated.accumulatedLines.count) 条"
-                        }
-                    }
                     self?.syncBackgroundProgress()
                 }
             },
@@ -267,9 +264,10 @@ extension AISubtitleStore {
         updateJob(id) {
             $0.status = .translating
             $0.progress = max($0.progress, startProgress)
-            $0.stageDetail = translationCheckpoint.map {
-                "第 \($0.completedCount)/\($0.totalCount) 句翻译续传中…"
-            }
+            $0.stageDetail = nil
+        }
+        if let translationCheckpoint {
+            Self.logger.debug("字幕翻译续传（\(job.trackTitle, privacy: .public)）：\(translationCheckpoint.completedCount)/\(translationCheckpoint.totalCount)")
         }
         syncBackgroundProgress()
         let engine: any SubtitleTranslating = job.translationEngine == .openRouter
@@ -282,12 +280,8 @@ extension AISubtitleStore {
             checkpoint: translationCheckpoint,
             onCheckpoint: { [weak self, storage] updated in
                 try? await storage.saveTranslationCheckpoint(updated, for: localWorkID, trackKey: trackKey)
+                Self.logger.debug("字幕翻译进度：\(updated.completedCount)/\(updated.totalCount)")
                 await MainActor.run { [weak self] in
-                    self?.updateJob(id) { current in
-                        if current.status == .translating {
-                            current.stageDetail = "已译 \(updated.completedCount)/\(updated.totalCount) 句"
-                        }
-                    }
                     self?.syncBackgroundProgress()
                 }
             },

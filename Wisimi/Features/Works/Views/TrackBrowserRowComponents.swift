@@ -3,7 +3,7 @@ import WisimiCore
 
 struct TrackBrowserNode: View {
     let item: TrackDisplayItem
-    let status: TrackDownloadStatus?
+    let status: TrackRowActivityStatus?
     let subtitleBadge: String?
     let localEntry: DownloadEntry?
     let localWorkID: UUID?

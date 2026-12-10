@@ -12,7 +12,8 @@ struct AISubtitleQueueStateTests {
         asrEngine: AISubtitleASREngineKind = .appleOffline,
         hasIntermediate: Bool = false,
         progress: Double = 0,
-        degradedCueCount: Int = 0
+        degradedCueCount: Int = 0,
+        errorMessage: String? = nil
     ) -> AISubtitleJob {
         AISubtitleJob(
             id: id,
@@ -34,7 +35,7 @@ struct AISubtitleQueueStateTests {
             status: status,
             pauseReason: pauseReason,
             progress: progress,
-            errorMessage: nil,
+            errorMessage: errorMessage,
             degradedCueCount: degradedCueCount,
             hasIntermediateTranscript: hasIntermediate,
             createdAt: Date()
@@ -65,6 +66,25 @@ struct AISubtitleQueueStateTests {
         #expect(summary.completedCount == 1)
         #expect(summary.degradedCueCount == 3)
         #expect(summary.hasVisibleActivity)
+        #expect(summary.bannerState?.tone == .active)
+        #expect(summary.bannerState?.primaryAction == .pauseAll)
+        #expect(summary.bannerState?.actionButtonTitle == "暂停")
+        #expect(summary.bannerState?.actionButtonSymbol == "pause")
+        #expect(summary.shouldShowWorkDetailBanner(visibleTrackIDs: [jobs[0].trackID]))
+
+        let singleRunning = AISubtitleSummary(jobs: [
+            makeJob(id: activeID, localWorkID: workA, status: .transcribing, progress: 0.4)
+        ])
+        #expect(!singleRunning.shouldShowWorkDetailBanner(visibleTrackIDs: [jobs[0].trackID]))
+        #expect(singleRunning.shouldShowWorkDetailBanner(visibleTrackIDs: ["other-track"]))
+
+        let failedOnly = AISubtitleSummary(jobs: [
+            makeJob(id: failedID, localWorkID: workB, status: .failed, errorMessage: "额度不足")
+        ])
+        #expect(failedOnly.bannerState?.tone == .failed)
+        #expect(failedOnly.bannerState?.primaryAction == .retryFailed)
+        #expect(failedOnly.bannerState?.headline == "生成失败 · 额度不足")
+        #expect(failedOnly.shouldShowWorkDetailBanner(visibleTrackIDs: []))
 
         let stoppedActive = AISubtitleQueueReducer.pauseMatching(
             in: &jobs,

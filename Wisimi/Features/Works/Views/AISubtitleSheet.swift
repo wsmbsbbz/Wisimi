@@ -98,19 +98,12 @@ struct AISubtitleSheet: View {
     @State private var selectedTrackIDs: Set<String>
     @State private var sourceLanguage: AISubtitleLanguage
     @State private var translateToChinese: Bool
-    @State private var asrEngine: AISubtitleASREngineKind
-    @State private var multimodalModelPreset: AIMultimodalAudioModelPreset
-    @State private var customMultimodalModelID: String
-    @State private var translationEngine: AISubtitleTranslationEngineKind
-    @State private var modelPreset: AITranslationModelPreset
-    @State private var customModelID: String
-    @State private var translationStyle: AITranslationStylePreset
-    @State private var temperature: Double
-    @State private var providerSort: OpenRouterProviderSort
+    @State private var serviceMode: AISubtitleServiceMode
     @State private var modelCatalog: [OpenRouterModelInfo] = []
     @State private var isConfirmingLongPaidTask = false
-    @State private var forceAudioRetranscribe = false
     @State private var isSubmitting = false
+    @State private var isShowingCredentials = false
+    @State private var isShowingAdvancedSettings = false
 
     init(
         context: AISubtitleSheetContext,
@@ -128,17 +121,36 @@ struct AISubtitleSheet: View {
         self.preferences = resolvedPreferences
         self.onSubmitted = onSubmitted
         _selectedTrackIDs = State(initialValue: context.preselectedTrackIDs)
-        _sourceLanguage = State(initialValue: resolvedPreferences.defaultSourceLanguage)
-        _translateToChinese = State(initialValue: context.forcedMode == .translateExistingSubtitle ? true : resolvedPreferences.defaultTranslateToChinese)
-        _asrEngine = State(initialValue: resolvedPreferences.defaultASREngine)
-        _multimodalModelPreset = State(initialValue: resolvedPreferences.multimodalModelPreset)
-        _customMultimodalModelID = State(initialValue: resolvedPreferences.customMultimodalModelID)
-        _translationEngine = State(initialValue: resolvedPreferences.defaultTranslationEngine)
-        _modelPreset = State(initialValue: resolvedPreferences.translationModelPreset)
-        _customModelID = State(initialValue: resolvedPreferences.customTranslationModelID)
-        _translationStyle = State(initialValue: resolvedPreferences.translationStyle)
-        _temperature = State(initialValue: resolvedPreferences.temperature)
-        _providerSort = State(initialValue: resolvedPreferences.providerSort)
+        let isTranslation = context.forcedMode == .translateExistingSubtitle
+        _sourceLanguage = State(
+            initialValue: Self.initialSourceLanguage(
+                isTranslationOnly: isTranslation,
+                candidates: context.candidates,
+                preselectedIDs: context.preselectedTrackIDs,
+                defaultLanguage: resolvedPreferences.defaultSourceLanguage
+            )
+        )
+        _translateToChinese = State(initialValue: isTranslation ? true : resolvedPreferences.defaultTranslateToChinese)
+        _serviceMode = State(initialValue: resolvedPreferences.defaultServiceMode)
+    }
+
+    private static func initialSourceLanguage(
+        isTranslationOnly: Bool,
+        candidates: [AISubtitleCandidate],
+        preselectedIDs: Set<String>,
+        defaultLanguage: AISubtitleLanguage
+    ) -> AISubtitleLanguage {
+        guard isTranslationOnly else { return defaultLanguage }
+        if let first = candidates.first(where: { preselectedIDs.contains($0.id) }),
+           let code = SubtitleFileNaming.parse(fileName: first.track.title)?.languageCode?.lowercased() {
+            switch code {
+            case "ja", "jp": return .japanese
+            case "en": return .english
+            case "ko": return .korean
+            default: break
+            }
+        }
+        return .auto
     }
 
     private var selectedCandidates: [AISubtitleCandidate] {
@@ -157,58 +169,81 @@ struct AISubtitleSheet: View {
         selectedCandidates.contains { effectiveMode(for: $0) == .transcribeAudio }
     }
 
-    private var hasOfflineTranscodeCandidates: Bool {
-        selectedCandidates.contains { effectiveMode(for: $0) == .transcribeAudio } && asrEngine == .appleOffline
-    }
-
     private var hasExistingSubtitleCandidates: Bool {
         selectedCandidates.contains { effectiveMode(for: $0) == .translateExistingSubtitle }
     }
 
-    private var hasOriginalSubtitleCandidates: Bool {
-        selectedCandidates.contains { $0.existingSubtitleURL != nil }
+    private var isTranslationOnlyMode: Bool {
+        context.forcedMode == .translateExistingSubtitle
+            || (!selectedCandidates.isEmpty && !hasTranscodeCandidates && hasExistingSubtitleCandidates)
     }
 
-    private var needsSeparateTranslationSection: Bool {
-        if hasExistingSubtitleCandidates { return true }
-        return hasOfflineTranscodeCandidates && translateToChinese && !sourceLanguage.isChinese
-    }
-
-    private var usesCloudMultimodal: Bool {
-        hasTranscodeCandidates && asrEngine == .openRouter
-    }
-
-    private var usesCloudTranslation: Bool {
-        needsSeparateTranslationSection && translationEngine == .openRouter
-    }
-
-    private var usesAnyOpenRouter: Bool {
-        usesCloudMultimodal || usesCloudTranslation
+    private var usesCloudService: Bool {
+        serviceMode == .cloudOpenRouter
     }
 
     private var needsOpenRouterToken: Bool {
-        usesAnyOpenRouter && !accountStore.isConfigured
-    }
-
-    private var effectiveMultimodalModelID: String {
-        multimodalModelPreset.resolvedModelID(custom: customMultimodalModelID)
+        usesCloudService && !accountStore.isConfigured
     }
 
     private var shouldConfirmLongPaidTask: Bool {
-        (usesCloudMultimodal && totalDuration > 900) || (usesCloudTranslation && totalDuration > 1800)
+        guard usesCloudService else { return false }
+        return isTranslationOnlyMode ? totalDuration > 1800 : totalDuration > 900
     }
 
-    private var effectiveModelID: String {
-        modelPreset.resolvedModelID(custom: customModelID)
+    private var estimatedCostDescription: String? {
+        guard totalDuration > 0 else { return nil }
+        if isTranslationOnlyMode {
+            return AIModelCatalog.estimatedCostText(
+                slug: preferences.effectiveTranslationModelID,
+                durationSeconds: totalDuration,
+                in: modelCatalog
+            )
+        }
+        return AIModelCatalog.estimatedMultimodalCostText(
+            slug: preferences.effectiveMultimodalModelID,
+            durationSeconds: totalDuration,
+            in: modelCatalog
+        )
     }
 
     var body: some View {
         NavigationStack {
             Form {
+                if needsOpenRouterToken {
+                    Section {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("云端 AI 需要配置 OpenRouter API Key", systemImage: "exclamationmark.triangle.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.orange)
+
+                            Text("配置后可获得更准确的听译与中文润色效果，也可先切换为本地离线免费生成。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            HStack(spacing: 10) {
+                                Button("去配置 Key") {
+                                    isShowingCredentials = true
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+
+                                Button("改用本地离线") {
+                                    serviceMode = .onDeviceOffline
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
                 if context.isBatchMode {
                     trackSelectionSection
                 } else if let single = selectedCandidates.first {
-                    Section("目标音轨") {
+                    Section(isTranslationOnlyMode ? "目标字幕" : "目标音轨") {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(single.track.title)
                                 .font(.subheadline.weight(.medium))
@@ -227,126 +262,113 @@ struct AISubtitleSheet: View {
                 }
 
                 Section {
-                    Picker("原声语言", selection: $sourceLanguage) {
-                        ForEach(AISubtitleLanguage.allCases) { lang in
-                            Text(lang.displayName).tag(lang)
+                    ForEach(AISubtitleServiceMode.allCases) { mode in
+                        ServiceModeOptionRow(
+                            mode: mode,
+                            isTranslationOnly: isTranslationOnlyMode,
+                            isSelected: serviceMode == mode,
+                            estimatedCost: mode == .cloudOpenRouter ? estimatedCostDescription : nil
+                        ) {
+                            serviceMode = mode
                         }
-                    }
-
-                    if hasTranscodeCandidates {
-                        Picker("生成引擎", selection: $asrEngine) {
-                            ForEach(AISubtitleASREngineKind.allCases) { engine in
-                                Text(engine.displayName).tag(engine)
-                            }
-                        }
-
-                        if asrEngine == .openRouter {
-                            AIMultimodalAudioConfigurationRows(
-                                preset: $multimodalModelPreset,
-                                customModelID: $customMultimodalModelID,
-                                style: $translationStyle,
-                                temperature: $temperature,
-                                providerSort: $providerSort,
-                                catalog: modelCatalog,
-                                durationForEstimate: totalDuration > 0 ? totalDuration : nil
-                            )
-                        }
-                    }
-
-                    if context.forcedMode == nil && hasOriginalSubtitleCandidates {
-                        Toggle("忽略现有字幕，重新音频听译", isOn: $forceAudioRetranscribe)
-                    }
-
-                    if !sourceLanguage.isChinese || hasExistingSubtitleCandidates {
-                        Toggle("同步翻译为中文双语", isOn: $translateToChinese)
-                            .disabled(!hasTranscodeCandidates && !selectedCandidates.isEmpty && selectedCandidates.allSatisfy { effectiveMode(for: $0) == .translateExistingSubtitle })
                     }
                 } header: {
-                    Text("识别与语言")
+                    Text(isTranslationOnlyMode ? "选择翻译方式" : "选择生成方式")
                 } footer: {
-                    if usesCloudMultimodal && totalDuration > 900 {
-                        Text("所选音频超过 15 分钟，将按 OpenRouter 账户额度计费。")
+                    if usesCloudService {
+                        Text("当前预设：\(preferences.translationStyle.displayName) · 可在右上角「AI 设置」调整模型与高级参数。")
+                    } else if isTranslationOnlyMode {
+                        Text("需已在系统「设置 > 翻译」中下载对应语言包。")
                     }
                 }
 
-                if needsSeparateTranslationSection {
-                    Section {
-                        Picker("翻译引擎", selection: $translationEngine) {
-                            ForEach(AISubtitleTranslationEngineKind.allCases) { engine in
-                                Text(engine.displayName).tag(engine)
+                if isTranslationOnlyMode {
+                    Section("字幕语言") {
+                        Picker("源字幕语言", selection: $sourceLanguage) {
+                            ForEach(AISubtitleLanguage.allCases.filter { !$0.isChinese }) { lang in
+                                Text(lang.displayName).tag(lang)
+                            }
+                        }
+                    }
+                } else {
+                    Section("识别选项") {
+                        Picker("原声语言", selection: $sourceLanguage) {
+                            ForEach(AISubtitleLanguage.allCases) { lang in
+                                Text(lang.displayName).tag(lang)
                             }
                         }
 
-                        if translationEngine == .openRouter {
-                            AITranslationConfigurationRows(
-                                preset: $modelPreset,
-                                customModelID: $customModelID,
-                                style: $translationStyle,
-                                temperature: $temperature,
-                                providerSort: $providerSort,
-                                catalog: modelCatalog,
-                                durationForEstimate: totalDuration > 0 ? totalDuration : nil
-                            )
-                        }
-                    } header: {
-                        Text("翻译设置")
-                    } footer: {
-                        if translationEngine == .appleOffline {
-                            Text("需已在系统「翻译」中下载对应语言包。")
-                        } else if totalDuration > 1800 {
-                            Text("所选音频超过 30 分钟，将消耗个人 OpenRouter 账户额度。")
+                        if !sourceLanguage.isChinese {
+                            Toggle("同步生成中文双语", isOn: $translateToChinese)
                         }
                     }
                 }
 
-                if usesAnyOpenRouter {
-                    Section {
-                        NavigationLink {
-                            OpenRouterCredentialsView(accountStore: accountStore)
+                Section {
+                    if needsOpenRouterToken {
+                        Button {
+                            isShowingCredentials = true
                         } label: {
-                            HStack {
-                                Label("OpenRouter 凭据",
-                                      systemImage: accountStore.isConfigured ? "checkmark.shield" : "exclamationmark.shield")
-                                Spacer()
-                                Text(accountStore.isConfigured ? (accountStore.keyInfo?.summaryText ?? "已配置") : "未配置")
-                                    .font(.caption)
-                                    .foregroundStyle(accountStore.isConfigured ? .green : .secondary)
-                                    .lineLimit(1)
-                            }
+                            Text("去配置 OpenRouter Key")
+                                .frame(maxWidth: .infinity)
+                                .fontWeight(.semibold)
                         }
+                        .buttonStyle(.borderedProminent)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        .listRowBackground(Color.clear)
+                    } else {
+                        Button {
+                            if shouldConfirmLongPaidTask {
+                                isConfirmingLongPaidTask = true
+                            } else {
+                                submitAndDismiss()
+                            }
+                        } label: {
+                            Text(isTranslationOnlyMode ? "开始翻译" : "开始生成字幕")
+                                .frame(maxWidth: .infinity)
+                                .fontWeight(.semibold)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(selectedCandidates.isEmpty || isSubmitting)
+                        .sensoryFeedback(.impact(weight: .light), trigger: isSubmitting)
+                        .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                        .listRowBackground(Color.clear)
                     }
                 }
             }
-            .navigationTitle("AI 字幕")
+            .navigationTitle(isTranslationOnlyMode ? "翻译字幕" : "AI 字幕")
             .navigationBarTitleDisplayMode(.inline)
             .task {
                 modelCatalog = await OpenRouterCatalogService.shared.loadModels()
                 await accountStore.refreshKeyInfoIfConfigured()
             }
+            .navigationDestination(isPresented: $isShowingCredentials) {
+                OpenRouterCredentialsView(accountStore: accountStore) {
+                    isShowingCredentials = false
+                }
+            }
+            .navigationDestination(isPresented: $isShowingAdvancedSettings) {
+                AISubtitleAdvancedSettingsView(preferences: preferences, catalog: modelCatalog)
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("开始生成") {
-                        if shouldConfirmLongPaidTask {
-                            isConfirmingLongPaidTask = true
-                        } else {
-                            submitAndDismiss()
-                        }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("模型与参数", systemImage: "gearshape") {
+                        isShowingAdvancedSettings = true
                     }
-                    .disabled(selectedCandidates.isEmpty || needsOpenRouterToken || isSubmitting)
-                    .sensoryFeedback(.impact(weight: .light), trigger: isSubmitting)
                 }
             }
             .alert("确认批量使用 OpenRouter？", isPresented: $isConfirmingLongPaidTask) {
                 Button("取消", role: .cancel) {}
                 Button("继续生成") { submitAndDismiss() }
             } message: {
-                let multimodalDesc = usesCloudMultimodal ? "云端听译（\(effectiveMultimodalModelID)）" : ""
-                let transDesc = usesCloudTranslation ? "翻译（\(effectiveModelID)）" : ""
-                let usedDesc = [multimodalDesc, transDesc].filter { !$0.isEmpty }.joined(separator: " + ")
-                Text("本次共选中 \(selectedCandidates.count) 条音轨（约 \(totalDuration.formattedDuration)），将通过你的 OpenRouter 账户调用 \(usedDesc)。")
+                let modelID = isTranslationOnlyMode
+                    ? preferences.effectiveTranslationModelID
+                    : preferences.effectiveMultimodalModelID
+                let modeLabel = isTranslationOnlyMode ? "翻译" : "云端听译"
+                Text("本次共选中 \(selectedCandidates.count) 项（约 \(totalDuration.formattedDuration)），将通过你的 OpenRouter 账户调用 \(modeLabel)（\(modelID)）。")
             }
         }
     }
@@ -415,7 +437,6 @@ struct AISubtitleSheet: View {
 
     private func effectiveMode(for candidate: AISubtitleCandidate) -> AISubtitleTaskMode {
         if let forced = context.forcedMode { return forced }
-        if forceAudioRetranscribe { return .transcribeAudio }
         return candidate.recommendedMode
     }
 
@@ -432,113 +453,267 @@ struct AISubtitleSheet: View {
                 mode: effectiveMode(for: candidate)
             )
         }
-        let multimodalOptions = AIMultimodalSubtitleOptions(
-            modelID: effectiveMultimodalModelID,
-            style: translationStyle,
-            temperature: temperature,
-            providerSort: providerSort
-        )
-        let translationOptions = AITranslationOptions(
-            modelID: effectiveModelID,
-            style: translationStyle,
-            temperature: temperature,
-            providerSort: providerSort
-        )
         store.enqueue(
             items: items,
             sourceLanguage: sourceLanguage,
-            translateToChinese: translateToChinese,
-            asrEngine: asrEngine,
-            multimodalOptions: multimodalOptions,
-            translationEngine: translationEngine,
-            translationOptions: translationOptions
+            translateToChinese: isTranslationOnlyMode ? true : translateToChinese,
+            asrEngine: serviceMode.asrEngine,
+            multimodalOptions: preferences.multimodalOptions,
+            translationEngine: serviceMode.translationEngine,
+            translationOptions: preferences.translationOptions
         )
         onSubmitted?()
         dismiss()
     }
 }
 
-struct AISubtitleStatusCard: View {
+private struct ServiceModeOptionRow: View {
+    let mode: AISubtitleServiceMode
+    let isTranslationOnly: Bool
+    let isSelected: Bool
+    let estimatedCost: String?
+    let onSelect: () -> Void
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3)
+                    .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                    .padding(.top, 1)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(isTranslationOnly ? mode.translationTitle : mode.displayTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+
+                        if let estimatedCost {
+                            Text(estimatedCost)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+
+                    Text(isTranslationOnly ? mode.translationDescription : mode.subtitleDescription)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(.rect)
+            .padding(.vertical, 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+struct AISubtitleCompactBanner: View {
     let summary: AISubtitleSummary
     var localWorkID: UUID? = nil
     var store: AISubtitleStore = .shared
+    let onOpenQueue: () -> Void
 
     var body: some View {
-        InfoCard {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Label(localWorkID == nil ? "AI 字幕后台任务" : "AI 字幕进度", systemImage: "captions.bubble")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer(minLength: 8)
-                    if summary.activeCount + summary.queuedCount > 0 {
-                        Text("剩余 \(summary.activeCount + summary.queuedCount) 项")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
+        if let banner = summary.bannerState {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Button(action: onOpenQueue) {
+                        HStack(spacing: 8) {
+                            Image(systemName: iconName(for: banner.tone))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(iconColor(for: banner.tone))
+
+                            Text(banner.headline)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .monospacedDigit()
+
+                            Spacer(minLength: 4)
+
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
                     }
-                }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("查看字幕任务队列，\(banner.headline)")
 
-                let firstError = store.jobs(forLocalWork: localWorkID).first(where: { $0.status == .failed })?.errorMessage
-                if let currentTitle = summary.currentTitle {
-                    Text(summary.statusLine.map { "\(currentTitle) · \($0)" } ?? currentTitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                } else if summary.failedCount > 0 {
-                    let message = firstError.map {
-                        summary.failedCount > 1 ? "\(summary.failedCount) 条失败 · \($0)" : $0
-                    } ?? "有 \(summary.failedCount) 条音轨生成失败。"
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if summary.pausedCount > 0 {
-                    Text(summary.systemSuspendedCount == summary.pausedCount
-                         ? "\(summary.pausedCount) 条等待自动继续"
-                         : "\(summary.pausedCount) 条已暂停")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Button {
+                        performPrimaryAction(banner.primaryAction)
+                    } label: {
+                        Label(banner.actionButtonTitle, systemImage: banner.actionButtonSymbol)
+                            .labelStyle(.titleOnly)
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .frame(minHeight: 34)
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 4)
 
-                if summary.currentTitle != nil, let firstError {
-                    Text(firstError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if let progress = summary.progress, summary.activeCount > 0 {
+                if let progress = banner.progress {
                     ProgressView(value: progress)
-                        .accessibilityLabel("AI 字幕生成进度 \(Int((progress * 100).rounded()))%")
+                        .progressViewStyle(.linear)
+                        .scaleEffect(x: 1, y: 0.65, anchor: .bottom)
+                        .accessibilityLabel("AI 字幕总进度 \(Int((progress * 100).rounded()))%")
                 }
+            }
+            .background(.regularMaterial, in: .rect(cornerRadius: 14))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14)
+                    .strokeBorder(.quaternary, lineWidth: 0.5)
+            }
+        }
+    }
 
-                ChipFlowLayout(spacing: 8) {
-                    if summary.activeCount > 0 {
-                        Button("暂停全部", systemImage: "pause") {
-                            store.pauseAll(localWorkID: localWorkID)
+    private func iconName(for tone: AISubtitleQueueBannerState.Tone) -> String {
+        switch tone {
+        case .active: "captions.bubble"
+        case .paused: "pause.circle"
+        case .failed: "exclamationmark.triangle.fill"
+        }
+    }
+
+    private func iconColor(for tone: AISubtitleQueueBannerState.Tone) -> Color {
+        switch tone {
+        case .active: .accentColor
+        case .paused: .secondary
+        case .failed: .red
+        }
+    }
+
+    private func performPrimaryAction(_ action: AISubtitleQueueBannerState.PrimaryAction) {
+        switch action {
+        case .pauseAll:
+            store.pauseAll(localWorkID: localWorkID)
+        case .resumeAll:
+            store.resumeAll(localWorkID: localWorkID)
+        case .retryFailed:
+            store.retryFailed(localWorkID: localWorkID)
+        }
+    }
+}
+
+struct AISubtitleQueueSheet: View {
+    var localWorkID: UUID? = nil
+    var store: AISubtitleStore = .shared
+
+    @Environment(\.dismiss) private var dismiss
+
+    private var scopedJobs: [AISubtitleJob] {
+        store.jobs(forLocalWork: localWorkID)
+    }
+
+    private var summary: AISubtitleSummary {
+        AISubtitleSummary(jobs: scopedJobs)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if scopedJobs.isEmpty {
+                    ContentUnavailableView("暂无 AI 字幕任务", systemImage: "captions.bubble")
+                } else {
+                    Section {
+                        ForEach(scopedJobs) { job in
+                            AISubtitleQueueJobRow(job: job, store: store)
                         }
-                        .buttonStyle(.bordered)
-                        .frame(minHeight: 44)
-                    }
-                    if summary.pausedCount > 0 {
-                        Button("继续全部", systemImage: "play") {
-                            store.resumeAll(localWorkID: localWorkID)
-                        }
-                        .buttonStyle(.bordered)
-                        .frame(minHeight: 44)
-                    }
-                    if summary.failedCount > 0 {
-                        Button("重试失败", systemImage: "arrow.clockwise") {
-                            store.retryFailed(
-                                localWorkID: localWorkID,
-                                updatedMultimodalOptions: AISubtitlePreferences.shared.multimodalOptions
-                            )
-                        }
-                        .buttonStyle(.bordered)
-                        .frame(minHeight: 44)
                     }
                 }
             }
+            .navigationTitle("AI 字幕队列")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if summary.activeCount > 0 {
+                        Button("全部暂停") { store.pauseAll(localWorkID: localWorkID) }
+                    } else if summary.failedCount > 0 {
+                        Button("重试失败") {
+                            store.retryFailed(localWorkID: localWorkID)
+                        }
+                    } else if summary.pausedCount > 0 {
+                        Button("全部继续") { store.resumeAll(localWorkID: localWorkID) }
+                    }
+                    if summary.completedCount > 0 {
+                        Button("清除已完成") { store.clearFinished(localWorkID: localWorkID) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct AISubtitleQueueJobRow: View {
+    let job: AISubtitleJob
+    let store: AISubtitleStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(job.trackTitle)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(2)
+
+                Spacer(minLength: 8)
+
+                Text(job.displayState.shortStatusText)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(statusColor)
+                    .monospacedDigit()
+            }
+
+            if job.status.isActive && job.status != .queued {
+                ProgressView(value: job.progress)
+            }
+
+            if let detail = job.displayState.detailMessage {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 12) {
+                if job.status.isActive {
+                    Button("暂停") { store.pause(jobID: job.id) }
+                        .font(.caption)
+                } else if job.status == .paused || job.status == .failed {
+                    Button(job.status == .failed ? "重试" : "继续") {
+                        store.resume(jobID: job.id)
+                    }
+                    .font(.caption)
+                }
+
+                if !job.status.isFinished {
+                    Button("取消", role: .destructive) {
+                        store.cancel(jobID: job.id)
+                    }
+                    .font(.caption)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var statusColor: Color {
+        switch job.displayState {
+        case .running: .accentColor
+        case .failed: .red
+        case .completed: .green
+        case .queued, .paused: .secondary
         }
     }
 }
