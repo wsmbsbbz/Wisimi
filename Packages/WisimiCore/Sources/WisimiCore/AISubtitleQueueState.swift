@@ -145,6 +145,7 @@ public struct AISubtitleSummary: Equatable, Sendable {
 }
 
 public enum AISubtitleQueueReducer {
+    @discardableResult
     public static func pauseJob(
         id: UUID,
         in jobs: inout [AISubtitleJob],
@@ -155,6 +156,17 @@ public enum AISubtitleQueueReducer {
         jobs[index].status = .paused
         jobs[index].pauseReason = reason
         jobs[index].errorMessage = nil
+        return true
+    }
+
+    @discardableResult
+    public static func suspendJobForSystem(id: UUID, in jobs: inout [AISubtitleJob]) -> Bool {
+        guard let index = jobs.firstIndex(where: { $0.id == id }),
+              jobs[index].status.isActive else { return false }
+        jobs[index].status = .paused
+        jobs[index].pauseReason = .systemSuspended
+        jobs[index].errorMessage = nil
+        jobs[index].stageDetail = nil
         return true
     }
 
@@ -287,5 +299,66 @@ public enum AISubtitleQueueReducer {
         } else if job.asrEngine == .openRouter, let defaultOpenRouterOptions {
             job.multimodalOptions = defaultOpenRouterOptions
         }
+    }
+}
+
+public enum AISubtitleFailureDisposition: Equatable, Sendable {
+    case suspendForSystem
+    case fail(message: String)
+}
+
+public enum AISubtitleFailureClassifier {
+    private static let transientURLErrorCodes: Set<Int> = [
+        NSURLErrorTimedOut,
+        NSURLErrorCannotFindHost,
+        NSURLErrorCannotConnectToHost,
+        NSURLErrorNetworkConnectionLost,
+        NSURLErrorDNSLookupFailed,
+        NSURLErrorNotConnectedToInternet,
+        NSURLErrorInternationalRoamingOff,
+        NSURLErrorCallIsActive,
+        NSURLErrorDataNotAllowed
+    ]
+
+    private static let transientPOSIXErrorCodes: Set<Int32> = [
+        EPIPE,
+        ENETDOWN,
+        ENETUNREACH,
+        ECONNABORTED,
+        ECONNRESET,
+        ENOTCONN,
+        ETIMEDOUT
+    ]
+
+    public static func isTransientTransportError(
+        urlErrorCodeRaw: Int?,
+        posixErrorCodeRaw: Int32?
+    ) -> Bool {
+        if let urlErrorCodeRaw, transientURLErrorCodes.contains(urlErrorCodeRaw) {
+            return true
+        }
+        if let posixErrorCodeRaw, transientPOSIXErrorCodes.contains(posixErrorCodeRaw) {
+            return true
+        }
+        return false
+    }
+
+    public static func classify(
+        isCancellation: Bool,
+        isTransientNetworkError: Bool,
+        isTerminalBusinessError: Bool,
+        isAppBackgrounded: Bool,
+        userFacingMessage: String
+    ) -> AISubtitleFailureDisposition {
+        if isCancellation {
+            return .suspendForSystem
+        }
+        if isTerminalBusinessError {
+            return .fail(message: userFacingMessage)
+        }
+        if isAppBackgrounded && isTransientNetworkError {
+            return .suspendForSystem
+        }
+        return .fail(message: userFacingMessage)
     }
 }

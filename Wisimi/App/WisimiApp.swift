@@ -2,7 +2,7 @@ import SwiftUI
 
 @main
 struct WisimiApp: App {
-    @UIApplicationDelegateAdaptor(DownloadAppDelegate.self) private var appDelegate
+    @UIApplicationDelegateAdaptor(WisimiAppDelegate.self) private var appDelegate
 
     var body: some Scene {
         WindowGroup {
@@ -11,10 +11,15 @@ struct WisimiApp: App {
     }
 }
 
-final class DownloadAppDelegate: NSObject, UIApplicationDelegate {
+final class WisimiAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
-        guard identifier == DownloadStore.sessionIdentifier else { completionHandler(); return }
-        DownloadStore.shared.backgroundCompletion = completionHandler
+        if identifier == DownloadStore.sessionIdentifier {
+            DownloadStore.shared.backgroundCompletion = completionHandler
+        } else if identifier == BackgroundOpenRouterTransport.sessionIdentifier {
+            BackgroundOpenRouterTransport.shared.attachBackgroundCompletion(completionHandler)
+        } else {
+            completionHandler()
+        }
     }
 }

@@ -249,4 +249,76 @@ struct AISubtitleQueueStateTests {
             }
         }
     }
+
+    @Test
+    func failureClassifierAndSystemSuspensionPreserveCheckpointProgress() {
+        #expect(AISubtitleFailureClassifier.isTransientTransportError(urlErrorCodeRaw: NSURLErrorNetworkConnectionLost, posixErrorCodeRaw: nil))
+        #expect(AISubtitleFailureClassifier.isTransientTransportError(urlErrorCodeRaw: nil, posixErrorCodeRaw: ECONNRESET))
+        #expect(AISubtitleFailureClassifier.isTransientTransportError(urlErrorCodeRaw: nil, posixErrorCodeRaw: ECONNABORTED))
+        #expect(!AISubtitleFailureClassifier.isTransientTransportError(urlErrorCodeRaw: NSURLErrorBadURL, posixErrorCodeRaw: EINVAL))
+
+        #expect(AISubtitleFailureClassifier.classify(
+            isCancellation: true,
+            isTransientNetworkError: false,
+            isTerminalBusinessError: false,
+            isAppBackgrounded: false,
+            userFacingMessage: "err"
+        ) == .suspendForSystem)
+        #expect(AISubtitleFailureClassifier.classify(
+            isCancellation: false,
+            isTransientNetworkError: true,
+            isTerminalBusinessError: false,
+            isAppBackgrounded: true,
+            userFacingMessage: "net"
+        ) == .suspendForSystem)
+        #expect(AISubtitleFailureClassifier.classify(
+            isCancellation: false,
+            isTransientNetworkError: true,
+            isTerminalBusinessError: true,
+            isAppBackgrounded: true,
+            userFacingMessage: "401"
+        ) == .fail(message: "401"))
+        #expect(AISubtitleFailureClassifier.classify(
+            isCancellation: false,
+            isTransientNetworkError: true,
+            isTerminalBusinessError: false,
+            isAppBackgrounded: false,
+            userFacingMessage: "net"
+        ) == .fail(message: "net"))
+
+        let workID = UUID()
+        var jobs = [
+            AISubtitleJob(
+                id: UUID(),
+                localWorkID: workID,
+                workTitle: "Work",
+                trackID: "t1",
+                trackKey: "k1",
+                trackTitle: "01.mp3",
+                audioURLString: "file:///01.mp3",
+                existingSubtitleURLString: nil,
+                duration: 60,
+                mode: .transcribeAudio,
+                sourceLanguage: .japanese,
+                translateToChinese: true,
+                asrEngine: .openRouter,
+                translationEngine: .openRouter,
+                status: .transcribing,
+                progress: 0.45,
+                stageDetail: "chunk",
+                errorMessage: nil,
+                degradedCueCount: 0,
+                hasIntermediateTranscript: true,
+                createdAt: Date()
+            )
+        ]
+        #expect(AISubtitleQueueReducer.suspendJobForSystem(id: jobs[0].id, in: &jobs))
+        #expect(jobs[0].status == .paused)
+        #expect(jobs[0].pauseReason == .systemSuspended)
+        #expect(jobs[0].errorMessage == nil)
+        #expect(jobs[0].stageDetail == nil)
+        #expect(jobs[0].progress == 0.45)
+        #expect(jobs[0].hasIntermediateTranscript)
+        #expect(!AISubtitleQueueReducer.suspendJobForSystem(id: jobs[0].id, in: &jobs))
+    }
 }

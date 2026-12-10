@@ -239,17 +239,24 @@ nonisolated struct AppleTranslationEngine: SubtitleTranslating {
 
 nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendable {
     private static let endpoint = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
-    private let session: URLSession
+    private let transport: any OpenRouterRequestTransport
     private let tokenProvider: @Sendable () async throws -> String?
     private let defaultOptions: AITranslationOptions
     private let batchSize = 25
 
     init(
-        session: URLSession = AISubtitleNetworkSession.openRouterSession,
+        session: URLSession? = nil,
+        transport: (any OpenRouterRequestTransport)? = nil,
         model: String = AITranslationOptions.default.modelID,
         tokenProvider: (@Sendable () async throws -> String?)? = nil
     ) {
-        self.session = session
+        if let transport {
+            self.transport = transport
+        } else if let session {
+            self.transport = DirectOpenRouterTransport(session: session)
+        } else {
+            self.transport = BackgroundOpenRouterTransport.shared
+        }
         self.defaultOptions = AITranslationOptions(modelID: model)
         self.tokenProvider = tokenProvider ?? { try await MainActor.run { try OpenRouterAccountStore.shared.token() } }
     }
@@ -317,7 +324,23 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendab
             options: options,
             credential: credential
         )
-        let (data, response) = try await AISubtitleNetworkSession.performWithTransientRetry(using: session, request: request)
+        let taskKey = BackgroundOpenRouterTransport.scopedTaskKey(
+            prefix: "tr-\(batch.first.map { Int(($0.start * 100).rounded()) } ?? 0)",
+            identifier: "\(options.modelID)|\(batch.map(\.originalText).joined(separator: "\n"))"
+        )
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await transport.send(request, taskKey: taskKey)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            if AISubtitleNetworkSession.isTransientTransportError(error) {
+                throw AISubtitleError.transientNetworkInterrupted(error.localizedDescription)
+            }
+            throw error
+        }
+        await transport.clearCachedResponse(for: taskKey)
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else {
             throw AISubtitleError.translationFailed("无效响应")

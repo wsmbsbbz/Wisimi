@@ -25,6 +25,13 @@ extension AISubtitleStore {
             isAudioPlaybackActive: { [weak self] in
                 self?.isAudioPlaybackActiveProvider?() ?? false
             },
+            shouldSuspendOnExpire: { [weak self] in
+                guard let self, let currentID = self.activeJobID, let current = self.job(withID: currentID) else {
+                    return true
+                }
+                // Cloud OpenRouter jobs use background-managed URLSession tasks and can survive app suspension.
+                return !Self.usesBackgroundManagedTransport(current)
+            },
             onExpire: { [weak self] in
                 self?.suspendActiveForSystem()
             }
@@ -103,13 +110,59 @@ extension AISubtitleStore {
         } catch is CancellationError {
             // Leave status untouched if already paused or removed.
         } catch {
-            updateJob(id) {
-                $0.status = .failed
-                $0.stageDetail = nil
-                $0.errorMessage = error.userFacingMessage
+            let disposition = AISubtitleFailureClassifier.classify(
+                isCancellation: false,
+                isTransientNetworkError: AISubtitleNetworkSession.isTransientTransportError(error),
+                isTerminalBusinessError: Self.isTerminalBusinessError(error),
+                isAppBackgrounded: isAppBackgroundedProvider(),
+                userFacingMessage: error.userFacingMessage
+            )
+            switch disposition {
+            case .suspendForSystem:
+                AISubtitleQueueReducer.suspendJobForSystem(id: id, in: &jobs)
+            case .fail(let message):
+                updateJob(id) {
+                    $0.status = .failed
+                    $0.stageDetail = nil
+                    $0.errorMessage = message
+                }
             }
         }
         persistQueue()
+    }
+
+    private static func usesBackgroundManagedTransport(_ job: AISubtitleJob) -> Bool {
+        switch job.mode {
+        case .transcribeAudio:
+            return job.asrEngine == .openRouter || (job.status == .translating && job.translationEngine == .openRouter)
+        case .translateExistingSubtitle:
+            return job.translationEngine == .openRouter
+        }
+    }
+
+    private static func isTerminalBusinessError(_ error: Error) -> Bool {
+        guard let aiError = error as? AISubtitleError else { return false }
+        switch aiError {
+        case .missingAudioFile,
+             .speechUnavailableOnDevice,
+             .unsupportedLanguage,
+             .audioExtractionFailed,
+             .noSpeechDetected,
+             .missingExistingSubtitle,
+             .existingSubtitleUnreadable,
+             .translationLanguagePackMissing,
+             .openRouterTokenMissing,
+             .openRouterInvalidCredential,
+             .openRouterInsufficientCredit:
+            return true
+        case .speechAssetDownloadFailed,
+             .transcriptionFailed,
+             .openRouterRateLimited,
+             .translationFailed,
+             .multimodalChunkFailed,
+             .transientNetworkInterrupted:
+            return false
+        }
     }
 
     private func executeOpenRouterTranscription(job: AISubtitleJob, audioURL: URL?) async throws -> [SubtitleLine] {
