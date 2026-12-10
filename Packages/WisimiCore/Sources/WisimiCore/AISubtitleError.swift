@@ -19,6 +19,7 @@ public enum AISubtitleError: LocalizedError, Equatable, Sendable {
     case openRouterRateLimited
     case translationFailed(String)
     case multimodalChunkFailed(chunkIndex: Int, totalChunks: Int, reason: String)
+    case transientNetworkInterrupted(String)
 
     public var errorDescription: String? {
         switch self {
@@ -54,6 +55,8 @@ public enum AISubtitleError: LocalizedError, Equatable, Sendable {
             "字幕翻译失败：\(detail)"
         case .multimodalChunkFailed(let chunkIndex, let totalChunks, let reason):
             "第 \(chunkIndex)/\(totalChunks) 段生成失败：\(reason)（已保存此前进度，可切换模型后点击继续）"
+        case .transientNetworkInterrupted(let detail):
+            "网络连接被系统中断：\(detail)（已保存此前进度，切回前台后将自动续跑）"
         }
     }
 }

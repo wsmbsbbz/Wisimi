@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import UIKit
 import WisimiCore
 
 nonisolated struct AISubtitleWorkContext: Codable, Equatable, Sendable {
@@ -51,20 +52,29 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
 
     static let endpoint = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
 
-    private let session: URLSession
+    private let transport: any OpenRouterRequestTransport
     private let tokenProvider: @Sendable () async throws -> String?
     private let scanWindows: ChunkScanner
     private let encodeChunk: ChunkEncoder
     private let extractWordTokens: WordTokenExtractor
+    private let shouldExtractWordTokens: @Sendable () async -> Bool
 
     init(
-        session: URLSession = AISubtitleNetworkSession.openRouterSession,
+        session: URLSession? = nil,
+        transport: (any OpenRouterRequestTransport)? = nil,
         tokenProvider: (@Sendable () async throws -> String?)? = nil,
         scanWindows: ChunkScanner? = nil,
         encodeChunk: ChunkEncoder? = nil,
-        extractWordTokens: WordTokenExtractor? = nil
+        extractWordTokens: WordTokenExtractor? = nil,
+        shouldExtractWordTokens: (@Sendable () async -> Bool)? = nil
     ) {
-        self.session = session
+        if let transport {
+            self.transport = transport
+        } else if let session {
+            self.transport = DirectOpenRouterTransport(session: session)
+        } else {
+            self.transport = BackgroundOpenRouterTransport.shared
+        }
         self.tokenProvider = tokenProvider ?? { try await MainActor.run { try OpenRouterAccountStore.shared.token() } }
         self.scanWindows = scanWindows ?? { url in
             try await AcousticChunker.scanAudioWindows(from: url)
@@ -74,6 +84,9 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         }
         self.extractWordTokens = extractWordTokens ?? { url, language in
             try await AppleSpeechTranscriber().extractWordTokens(audioURL: url, language: language)
+        }
+        self.shouldExtractWordTokens = shouldExtractWordTokens ?? {
+            await MainActor.run { UIApplication.shared.applicationState == .active }
         }
     }
 
@@ -107,8 +120,15 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         }
 
         let wordTokenExtractor = self.extractWordTokens
+        let extractWordTokensAllowed = await shouldExtractWordTokens()
         async let wordTokensTask: [WordLevelSpeechToken] = {
-            (try? await wordTokenExtractor(audioURL, language)) ?? []
+            guard extractWordTokensAllowed else { return [] }
+            do {
+                return try await wordTokenExtractor(audioURL, language)
+            } catch {
+                Self.logger.debug("Optional word-token alignment skipped: \(error.localizedDescription, privacy: .public)")
+                return []
+            }
         }()
 
         let startIndex: Int
@@ -139,8 +159,13 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
                 credential: credential
             )
 
+            let taskKey = BackgroundOpenRouterTransport.scopedTaskKey(
+                prefix: "mm-c\(index)",
+                identifier: "\(audioURL.path)|\(effectiveOptions.modelID)|\(translateToChinese)|\(windows.count)"
+            )
             let rawLines = try await performRequest(
                 request,
+                taskKey: taskKey,
                 chunkIndex: index + 1,
                 totalChunks: windows.count,
                 chunkDuration: chunk.duration,
@@ -208,6 +233,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
 
     private func performRequest(
         _ request: URLRequest,
+        taskKey: String,
         chunkIndex: Int,
         totalChunks: Int,
         chunkDuration: TimeInterval,
@@ -218,11 +244,14 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await AISubtitleNetworkSession.performWithTransientRetry(using: session, request: request)
+            (data, response) = try await transport.send(request, taskKey: taskKey)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) networkError=\(error.localizedDescription)")
+            if AISubtitleNetworkSession.isTransientTransportError(error) {
+                throw AISubtitleError.transientNetworkInterrupted(error.localizedDescription)
+            }
             throw AISubtitleError.multimodalChunkFailed(
                 chunkIndex: chunkIndex,
                 totalChunks: totalChunks,
@@ -268,6 +297,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
             )
         }
 
+        await transport.clearCachedResponse(for: taskKey)
         do {
             let cues = try Self.parseResponse(data: data, chunkDuration: chunkDuration, expectTranslation: translateToChinese)
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) cues=\(cues.count)")

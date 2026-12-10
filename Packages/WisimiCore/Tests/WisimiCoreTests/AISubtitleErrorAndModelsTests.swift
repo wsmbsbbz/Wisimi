@@ -247,6 +247,7 @@ struct AISubtitleErrorAndModelsTests {
         #expect(recordBilingual.trackKey.count == 64)
         #expect(recordBilingual.badgeText == "AI 双语")
         #expect(recordSingle.badgeText == "AI 字幕")
+        #expect(AISubtitleError.transientNetworkInterrupted("socket reset").localizedDescription.contains("系统中断"))
         let manifest = AISubtitleWorkManifest(records: [recordBilingual.trackKey: recordBilingual])
         #expect(manifest.records.count == 1)
     }

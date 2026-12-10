@@ -1329,7 +1329,8 @@ struct AISubtitleTests {
             openRouterTranslator: translator,
             backgroundExecutor: bgStub,
             queueURL: queueURL,
-            library: library
+            library: library,
+            networkReadinessProvider: { true }
         )
 
         store.enqueue(
@@ -1370,9 +1371,89 @@ struct AISubtitleTests {
         #expect(bgStub.endRunSuccessHistory.contains(true))
         #expect(bgStub.completedNotifications.count == 1)
 
+        // Background transient network error suspends instead of failing, and waits for readiness on resume
+        let failingCloudEngine = FailingMultimodalStub(error: AISubtitleError.transientNetworkInterrupted("socket reset"))
+        var readinessGates: [CheckedContinuation<Bool, Never>] = []
+        let cloudStore = AISubtitleStore(
+            storage: AISubtitleStorage(directory: libraryDir),
+            transcriber: StubTranscriber(lines: []),
+            multimodalEngine: failingCloudEngine,
+            appleTranslator: translator,
+            openRouterTranslator: translator,
+            backgroundExecutor: bgStub,
+            queueURL: root.appendingPathComponent("cloud-bg-queue.json"),
+            library: library,
+            isAppBackgroundedProvider: { true },
+            networkReadinessProvider: {
+                await withCheckedContinuation { cont in
+                    readinessGates.append(cont)
+                }
+            }
+        )
+        cloudStore.enqueue(
+            items: [AISubtitleRequestItem(localWorkID: imported.id, workTitle: imported.title, track: track1, existingSubtitleURL: nil, mode: .transcribeAudio)],
+            sourceLanguage: .japanese,
+            translateToChinese: true,
+            asrEngine: .openRouter,
+            translationEngine: .openRouter
+        )
+        try await waitUntil { cloudStore.jobs.first?.status == .paused && cloudStore.jobs.first?.pauseReason == .systemSuspended }
+        #expect(cloudStore.jobs.first?.errorMessage == nil)
+        #expect(bgStub.lastShouldSuspendOnExpire == false)
+
+        // Foreground return waits for network readiness gate before resuming
+        cloudStore.handleAppDidBecomeActive()
+        try await waitUntil { !readinessGates.isEmpty }
+        #expect(cloudStore.jobs.first?.status == .paused)
+        await failingCloudEngine.switchToSuccess([SubtitleLine(start: 0, end: 2, originalText: "おかえり", translatedText: "欢迎回来")])
+        readinessGates.removeFirst().resume(returning: true)
+        try await waitUntil { cloudStore.jobs.first?.status == .completed }
+        #expect(bgStub.completedNotifications.count == 2)
+
         // Playback stopping while active triggers grace window hook
         store.handlePlaybackStateChanged(wantsPlayback: false)
         #expect(bgStub.graceWindowRequestCount == 1)
+    }
+
+    @Test
+    func backgroundOpenRouterTransportCachingCleanupAndRelaunch() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("wisimi-bg-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let key1 = BackgroundOpenRouterTransport.scopedTaskKey(prefix: "mm-c0", identifier: "trackA|model1")
+        let key2 = BackgroundOpenRouterTransport.scopedTaskKey(prefix: "mm-c0", identifier: "trackB|model1")
+        #expect(key1 != key2)
+        #expect(key1 == BackgroundOpenRouterTransport.scopedTaskKey(prefix: "mm-c0", identifier: "trackA|model1"))
+
+        let transport = BackgroundOpenRouterTransport(cacheDirectory: root)
+        let orphanReq = root.appendingPathComponent("\(key1).orphan.req.json")
+        try Data("{}".utf8).write(to: orphanReq)
+
+        let url = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
+        let http200 = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+
+        transport.appendReceivedData(Data(#"{"choices":[{"message":{"content":"[]"}}]}"#.utf8), forTaskID: 42)
+        transport.handleCompletedTask(taskID: 42, taskDescription: key1, response: http200, error: nil)
+
+        #expect(!FileManager.default.fileExists(atPath: orphanReq.path))
+
+        let request = URLRequest(url: url)
+        let (cachedData, cachedResponse) = try await transport.send(request, taskKey: key1)
+        #expect((cachedResponse as? HTTPURLResponse)?.statusCode == 200)
+        #expect(String(bytes: cachedData, encoding: .utf8)?.contains("choices") == true)
+
+        await transport.clearCachedResponse(for: key1)
+        let respFiles = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        #expect(respFiles.isEmpty)
+
+        var completionInvoked = false
+        transport.attachBackgroundCompletion {
+            completionInvoked = true
+        }
+        let stubSession = URLSession(configuration: .ephemeral)
+        transport.urlSessionDidFinishEvents(forBackgroundURLSession: stubSession)
+        try await waitUntil { completionInvoked }
     }
 
     private static func chatCompletionJSON(content: String, finishReason: String) throws -> String {
@@ -1641,6 +1722,7 @@ private final class StubBackgroundExecutor: AISubtitleBackgroundExecuting {
     private(set) var graceWindowRequestCount = 0
     private(set) var endRunSuccessHistory: [Bool] = []
     private(set) var completedNotifications: [(workTitle: String, trackTitle: String, count: Int)] = []
+    private(set) var lastShouldSuspendOnExpire = true
     private var expireHandler: (@MainActor () -> Void)?
 
     func preparePermissionIfNeeded() {
@@ -1651,9 +1733,11 @@ private final class StubBackgroundExecutor: AISubtitleBackgroundExecuting {
         title: String,
         subtitle: String,
         isAudioPlaybackActive: @escaping @MainActor () -> Bool,
+        shouldSuspendOnExpire: @escaping @MainActor () -> Bool,
         onExpire: @escaping @MainActor () -> Void
     ) {
         beginRunCount += 1
+        lastShouldSuspendOnExpire = shouldSuspendOnExpire()
         expireHandler = onExpire
     }
 
@@ -1737,5 +1821,36 @@ private actor TranslationCheckpointRecorder {
 
     func append(_ item: AITranslationCheckpoint) {
         items.append(item)
+    }
+}
+
+private actor FailingMultimodalStub: MultimodalSubtitleProviding {
+    private var nextError: Error?
+    private var successLines: [SubtitleLine] = []
+
+    init(error: Error) {
+        self.nextError = error
+    }
+
+    func switchToSuccess(_ lines: [SubtitleLine]) {
+        nextError = nil
+        successLines = lines
+    }
+
+    func generateSubtitles(
+        audioURL: URL,
+        language: AISubtitleLanguage,
+        translateToChinese: Bool,
+        options: AIMultimodalSubtitleOptions,
+        context: AISubtitleWorkContext,
+        checkpoint: AISubtitleChunkCheckpoint?,
+        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async -> Void,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> [SubtitleLine] {
+        if let nextError {
+            throw nextError
+        }
+        onProgress(1.0)
+        return successLines
     }
 }

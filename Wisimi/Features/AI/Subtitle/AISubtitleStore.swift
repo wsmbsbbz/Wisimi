@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import OSLog
+import UIKit
 import WisimiCore
 
 @MainActor
@@ -25,7 +26,10 @@ final class AISubtitleStore {
     @ObservationIgnored let queueURL: URL
     @ObservationIgnored let library: LocalWorkLibrary?
     @ObservationIgnored let preferences: AISubtitlePreferences?
+    @ObservationIgnored let isAppBackgroundedProvider: @MainActor () -> Bool
+    @ObservationIgnored let networkReadinessProvider: @Sendable () async -> Bool
     @ObservationIgnored var processingTask: Task<Void, Never>?
+    @ObservationIgnored var resumeReadinessTask: Task<Void, Never>?
     @ObservationIgnored var activeRunID: UUID?
     @ObservationIgnored var activeJobID: UUID?
     @ObservationIgnored var didSuspendCurrentRun = false
@@ -40,6 +44,8 @@ final class AISubtitleStore {
         queueURL: URL? = nil,
         library: LocalWorkLibrary? = nil,
         preferences: AISubtitlePreferences? = nil,
+        isAppBackgroundedProvider: (@MainActor () -> Bool)? = nil,
+        networkReadinessProvider: (@Sendable () async -> Bool)? = nil,
         onSubtitleUpdated: ((UUID, String) -> Void)? = nil
     ) {
         self.storage = storage
@@ -52,6 +58,12 @@ final class AISubtitleStore {
         self.queueURL = queueURL ?? defaultQueueURL
         self.library = library ?? (queueURL == nil ? .shared : nil)
         self.preferences = preferences ?? (queueURL == nil ? .shared : nil)
+        self.isAppBackgroundedProvider = isAppBackgroundedProvider ?? {
+            UIApplication.shared.applicationState != .active
+        }
+        self.networkReadinessProvider = networkReadinessProvider ?? {
+            await AISubtitleNetworkSession.waitForNetworkReadiness(timeout: .seconds(3))
+        }
         self.onSubtitleUpdated = onSubtitleUpdated
         loadPersistedQueue()
     }
@@ -183,6 +195,8 @@ final class AISubtitleStore {
     }
 
     func suspendActiveForSystem() {
+        resumeReadinessTask?.cancel()
+        resumeReadinessTask = nil
         if processingTask != nil {
             didSuspendCurrentRun = true
         }
@@ -199,7 +213,16 @@ final class AISubtitleStore {
     }
 
     func handleAppDidBecomeActive() {
-        resumeSystemSuspended()
+        let hasSuspended = jobs.contains { $0.status == .paused && $0.pauseReason == .systemSuspended }
+        guard hasSuspended else { return }
+        resumeReadinessTask?.cancel()
+        let readiness = networkReadinessProvider
+        resumeReadinessTask = Task { @MainActor [weak self] in
+            _ = await readiness()
+            guard !Task.isCancelled, let self else { return }
+            self.resumeReadinessTask = nil
+            self.resumeSystemSuspended()
+        }
     }
 
     func handlePlaybackStateChanged(wantsPlayback: Bool) {
