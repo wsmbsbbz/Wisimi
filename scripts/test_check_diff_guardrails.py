@@ -161,6 +161,52 @@ class CheckDiffGuardrailsTests(unittest.TestCase):
             ],
         )
 
+    def test_blocks_silent_try_in_player_narration_and_networking(self) -> None:
+        diff = "\n".join(
+            [
+                make_diff("Wisimi/Features/Works/Player/PlayerHelper.swift", ["let x = try? load()"]),
+                make_diff("Wisimi/Features/AI/Narration/TTSHelper.swift", ["let y = try? synth()"]),
+                make_diff("Wisimi/Features/Works/Networking/NetHelper.swift", ["let z = try? fetch()"]),
+            ]
+        )
+        violations = guardrails.evaluate_unified_diff(diff)
+        self.assertEqual(
+            [(v.path, v.rule) for v in violations],
+            [
+                ("Wisimi/Features/Works/Player/PlayerHelper.swift", "no-new-silent-try"),
+                ("Wisimi/Features/AI/Narration/TTSHelper.swift", "no-new-silent-try"),
+                ("Wisimi/Features/Works/Networking/NetHelper.swift", "no-new-silent-try"),
+            ],
+        )
+
+    def test_ignores_block_comments_and_multiline_strings_but_flags_code_after(self) -> None:
+        diff = make_diff(
+            "Wisimi/Features/Works/Player/CommentAndString.swift",
+            [
+                "let ok = 1 /* try? ignored() */",
+                "/*",
+                " try? ignoredInBlockComment()",
+                " /* nested @unchecked Sendable */",
+                "*/ let real = try? caughtAfterBlock()",
+                'let prompt = """',
+                "Example: try? insideMultilineString() and ObservableObject",
+                "// swiftlint:disable force_try inside string",
+                '"""',
+                "let realAfterString = try? caughtAfterMultiline()",
+                "/* swiftlint:disable force_cast */",
+            ],
+            start_line=1,
+        )
+        violations = guardrails.evaluate_unified_diff(diff)
+        self.assertEqual(
+            [(v.line, v.rule) for v in violations],
+            [
+                (5, "no-new-silent-try"),
+                (10, "no-new-silent-try"),
+                (11, "no-new-swiftlint-disable"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

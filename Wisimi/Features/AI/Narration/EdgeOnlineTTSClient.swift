@@ -130,8 +130,8 @@ final class EdgeOnlineTTSClient {
             if headerLength > 0, payloadStart <= frame.count {
                 let headerStart = frame.index(frame.startIndex, offsetBy: 2)
                 let headerEnd = frame.index(frame.startIndex, offsetBy: payloadStart)
-                let header = String(decoding: frame[headerStart..<headerEnd], as: UTF8.self)
-                if header.contains("Path:audio") {
+                if let header = String(bytes: frame[headerStart..<headerEnd], encoding: .utf8),
+                   header.contains("Path:audio") {
                     return Data(frame[headerEnd...])
                 }
             }
@@ -139,8 +139,8 @@ final class EdgeOnlineTTSClient {
 
         let separator = Data("\r\n\r\n".utf8)
         guard let separatorRange = frame.range(of: separator) else { return nil }
-        let header = String(decoding: frame[..<separatorRange.lowerBound], as: UTF8.self)
-        guard header.contains("Path:audio") else { return nil }
+        guard let header = String(bytes: frame[..<separatorRange.lowerBound], encoding: .utf8),
+              header.contains("Path:audio") else { return nil }
         return Data(frame[separatorRange.upperBound...])
     }
 
@@ -208,5 +208,3 @@ enum EdgeOnlineTTSError: LocalizedError {
         }
     }
 }
-
-

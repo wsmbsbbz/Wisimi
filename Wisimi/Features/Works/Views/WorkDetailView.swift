@@ -8,7 +8,7 @@ struct WorkDetailView: View {
     let onSearch: (String, String) -> Void
     let onLoginRequired: () -> Void
     let onOpenWork: (WorkReference) -> Void
-    var onOpenLocalLibrary: (() -> Void)? = nil
+    var onOpenLocalLibrary: (() -> Void)?
 
     @State private var downloads = DownloadStore.shared
     @State private var pageState: WorkDetailPageState
@@ -182,7 +182,7 @@ struct WorkDetailView: View {
 
 struct DetailHero: View {
     let work: WorkPresentation
-    var onSearch: ((String, String) -> Void)? = nil
+    var onSearch: ((String, String) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

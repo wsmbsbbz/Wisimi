@@ -8,7 +8,7 @@ struct CoverImage: View {
 
     let url: URL?
     let cornerRadius: CGFloat
-    var size: CGSize? = nil
+    var size: CGSize?
     var contentMode: ContentMode = .fill
     var placeholderWhenMissing = false
     @State private var localImage: UIImage?

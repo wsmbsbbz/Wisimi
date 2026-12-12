@@ -193,9 +193,12 @@ struct LocalWorksView: View {
         importStatus = status
         importTask = Task {
             defer { importTask = nil; importStatus = nil }
-            do { try await operation() }
-            catch is CancellationError {}
-            catch { importError = error.userFacingMessage }
+            do {
+                try await operation()
+            } catch is CancellationError {
+            } catch {
+                importError = error.userFacingMessage
+            }
         }
     }
 }
@@ -203,7 +206,7 @@ struct LocalWorksView: View {
 private struct LocalDownloadStatusCard: View {
     let summary: DownloadSummary
     let downloads: DownloadStore
-    var localWorkID: UUID? = nil
+    var localWorkID: UUID?
 
     private var isWorkScoped: Bool { localWorkID != nil }
 
@@ -268,7 +271,7 @@ struct LocalWorkDetailView: View {
     let id: UUID
     let source: WorkSource
     let player: WorkAudioPlayer
-    var onOpenOnlineWork: ((Int) -> Void)? = nil
+    var onOpenOnlineWork: ((Int) -> Void)?
     let onDeleted: () -> Void
 
     @Environment(\.dismiss) private var dismiss

@@ -96,7 +96,9 @@ actor AISubtitleStorage {
         guard data.count <= 10_000_000 else {
             throw AISubtitleError.existingSubtitleUnreadable
         }
-        let text = String(decoding: data, as: UTF8.self)
+        guard let text = String(bytes: data, encoding: .utf8) else {
+            throw AISubtitleError.existingSubtitleUnreadable
+        }
         return SubtitleParser.parse(text)
     }
 

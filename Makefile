@@ -54,7 +54,7 @@ build-release:
 ci: lint test-app build-release
 
 lint:
-	swiftlint lint --quiet
+	swiftlint lint --strict --quiet
 	swiftformat Wisimi WisimiTests Packages/WisimiCore/Sources Packages/WisimiCore/Tests --lint
 	$(PYTHON) -m unittest discover -s scripts -p "test_*.py"
 	$(PYTHON) scripts/check-diff-guardrails.py --auto

@@ -92,7 +92,7 @@ struct AISubtitleSheet: View {
     var store: AISubtitleStore = .shared
     var accountStore: OpenRouterAccountStore = .shared
     var preferences: AISubtitlePreferences = .shared
-    var onSubmitted: (() -> Void)? = nil
+    var onSubmitted: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
     @State private var selectedTrackIDs: Set<String>

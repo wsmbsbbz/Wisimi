@@ -67,8 +67,8 @@ private enum DebugSheetFixture {
 /// 两页播放列表；添加成功，移除固定失败，用于验收乐观更新回滚和弹层内错误。
 /// 删除“睡前”成功；删除其他列表返回无法解码的数据，用于验收错误文案。
 nonisolated private final class DebugSheetProtocol: URLProtocol, @unchecked Sendable {
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     private var isDeletingSleepPlaylist: Bool {
         guard let stream = request.httpBodyStream else { return false }
@@ -76,7 +76,7 @@ nonisolated private final class DebugSheetProtocol: URLProtocol, @unchecked Send
         defer { stream.close() }
         var buffer = [UInt8](repeating: 0, count: 256)
         let count = stream.read(&buffer, maxLength: buffer.count)
-        return count > 0 && String(decoding: buffer[..<count], as: UTF8.self).contains("sleep")
+        return count > 0 && (String(bytes: buffer[..<count], encoding: .utf8)?.contains("sleep") ?? false)
     }
 
     override func startLoading() {

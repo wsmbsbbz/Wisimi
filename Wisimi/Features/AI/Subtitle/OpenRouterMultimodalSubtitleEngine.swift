@@ -7,7 +7,7 @@ nonisolated struct AISubtitleWorkContext: Codable, Equatable, Sendable {
     let workTitle: String
     let trackTitle: String
 
-    // TODO: Inject work tags, circle/CV metadata, cover/character artwork, Read me, and bundled script TXT/PDF in a future iteration.
+    // Deferred (WSM-10): Inject work tags, circle/CV metadata, cover/character artwork, Read me, and bundled script TXT/PDF.
 }
 
 nonisolated protocol MultimodalSubtitleProviding: Sendable {
@@ -322,7 +322,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
     }
 
     private static func responsePreview(_ data: Data) -> String {
-        let text = String(decoding: data, as: UTF8.self)
+        let text = String(bytes: data, encoding: .utf8) ?? "<non-utf8 \(data.count) bytes>"
         if text.count <= 1200 {
             return text
         }

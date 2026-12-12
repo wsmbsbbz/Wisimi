@@ -20,7 +20,7 @@ struct InfoCard<Content: View>: View {
 struct DismissibleNoticeCard: View {
     let message: String
     var isError: Bool = false
-    var autoDismissSeconds: TimeInterval? = nil
+    var autoDismissSeconds: TimeInterval?
     let onDismiss: () -> Void
 
     var body: some View {

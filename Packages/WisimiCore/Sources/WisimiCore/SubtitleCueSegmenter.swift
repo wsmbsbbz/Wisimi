@@ -263,7 +263,8 @@ public enum SubtitleCueSegmenter {
         var compact: [String] = []
         for piece in clauses {
             if let last = compact.last,
-               (last.count + piece.count <= maxChars && (last.count < 6 || piece.count < 6)) {
+               last.count + piece.count <= maxChars,
+               last.count < 6 || piece.count < 6 {
                 compact[compact.count - 1] = joinClauses(last, piece)
             } else {
                 compact.append(piece)

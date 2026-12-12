@@ -498,5 +498,3 @@ enum ASMRClientError: LocalizedError {
         }
     }
 }
-
-

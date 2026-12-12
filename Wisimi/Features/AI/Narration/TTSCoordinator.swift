@@ -51,12 +51,16 @@ final class TTSCoordinator {
         let id = generation
         let key = key(for: request, hasCredential: credential?.isEmpty == false)
         if let result = results[key] {
-            if case .success(let audio) = result, !TTSCache.containsValidAudio(at: audio.url) { results[key] = nil }
-            else { return try result.get() }
+            if case .success(let audio) = result, !TTSCache.containsValidAudio(at: audio.url) {
+                results[key] = nil
+            } else {
+                return try result.get()
+            }
         }
         let job: Task<Audio, Error>
-        if let existing = jobs[key] { job = existing }
-        else {
+        if let existing = jobs[key] {
+            job = existing
+        } else {
             job = Task { [self] in
                 do {
                     let audio = try await resolveAudio(for: request, credential: credential, generation: id)
@@ -117,8 +121,11 @@ final class TTSCoordinator {
         }
         let fallback = edgeRequest(for: request)
         let url: URL
-        if let existing = cached(fallback) { url = existing }
-        else { url = try await generate(fallback, using: edge, credential: nil, generation: id) }
+        if let existing = cached(fallback) {
+            url = existing
+        } else {
+            url = try await generate(fallback, using: edge, credential: nil, generation: id)
+        }
         try checkActive(id)
         return Audio(url: url, notice: notices.insert(message).inserted ? message : nil, isFallback: true)
     }

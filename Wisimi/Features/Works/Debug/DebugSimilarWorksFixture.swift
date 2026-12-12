@@ -12,8 +12,8 @@ enum DebugSimilarWorksFixture {
 }
 
 nonisolated private final class SimilarWorksFixtureProtocol: URLProtocol, @unchecked Sendable {
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
         let screen = ProcessInfo.processInfo.environment["WISIMI_DEBUG_SCREEN"] ?? "similar"
@@ -23,8 +23,9 @@ nonisolated private final class SimilarWorksFixtureProtocol: URLProtocol, @unche
         }
         let path = url.path
         var body: [String: Any] = [:]
-        if let data = request.httpBody { body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:] }
-        else if let stream = request.httpBodyStream {
+        if let data = request.httpBody {
+            body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        } else if let stream = request.httpBodyStream {
             stream.open(); defer { stream.close() }
             var data = Data(), buffer = [UInt8](repeating: 0, count: 1024)
             while stream.hasBytesAvailable {

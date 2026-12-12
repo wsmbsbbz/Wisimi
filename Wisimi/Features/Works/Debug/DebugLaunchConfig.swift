@@ -82,7 +82,7 @@ struct DebugLaunchConfig {
             var newPath: [WorksRoute]?
             do {
                 try await DownloadStore.shared.prepareDebugDownloads()
-                if (screen == "download-local-detail" || screen == "ai-subtitle-sheet"),
+                if screen == "download-local-detail" || screen == "ai-subtitle-sheet",
                    let saved = DownloadStore.shared.savedWork(id: 99999999) {
                     newPath = [.detail(.local(saved.localWorkID))]
                 }
@@ -100,8 +100,11 @@ struct DebugLaunchConfig {
             return .handled()
         }
         if screen == "video" {
-            do { try await player.prepareDebugVideoPlayback() }
-            catch { assertionFailure("Video preview failed: \(error)") }
+            do {
+                try await player.prepareDebugVideoPlayback()
+            } catch {
+                assertionFailure("Video preview failed: \(error)")
+            }
             return .handled()
         }
         return .notHandled

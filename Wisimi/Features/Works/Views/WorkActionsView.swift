@@ -83,7 +83,7 @@ struct PlaylistActionButton: View {
 private struct WorkActionSheetButton<SheetContent: View>: View {
     let title: String
     let systemImage: String
-    var detail: String? = nil
+    var detail: String?
     let isLoggedIn: Bool
     var isLoading = false
     @Binding var isPresented: Bool

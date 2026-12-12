@@ -41,8 +41,11 @@ final class PlaylistCatalog {
             playlist = try await client.createPlaylist(name: name, privacy: privacy, description: description, token: token)
         }
         try checkActive(generation)
-        if let index = playlists.firstIndex(where: { $0.id == playlist.id }) { playlists[index] = playlist }
-        else { playlists.append(playlist) }
+        if let index = playlists.firstIndex(where: { $0.id == playlist.id }) {
+            playlists[index] = playlist
+        } else {
+            playlists.append(playlist)
+        }
         return playlist
     }
 

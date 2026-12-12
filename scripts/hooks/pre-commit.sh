@@ -23,7 +23,7 @@ if [ -n "$STAGED_SWIFT" ]; then
   done <<< "$STAGED_SWIFT"
 
   swiftformat "${FILES[@]}" --lint
-  swiftlint lint --quiet -- "${FILES[@]}"
+  swiftlint lint --strict --quiet -- "${FILES[@]}"
   python3 scripts/check-diff-guardrails.py --staged
 fi
 
