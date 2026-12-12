@@ -6,7 +6,7 @@ extension DownloadStore {
     func closeForCheck() {
         for task in coverTasks.values { task.cancel() }
         coverTasks.removeAll()
-        coverSession.invalidateAndCancel()
+        coverSession?.invalidateAndCancel()
         session.invalidateAndCancel()
     }
 

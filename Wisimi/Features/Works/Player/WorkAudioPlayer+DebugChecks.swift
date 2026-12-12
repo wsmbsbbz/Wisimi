@@ -6,8 +6,11 @@ import WisimiCore
 extension WorkAudioPlayer {
     func prepareDebugAISubtitlePreview() throws {
         try prepareDebugPlayback()
+        guard let debugWorkID = UUID(uuidString: "00000000-0000-0000-0000-0000000000A1") else {
+            throw CocoaError(.coderInvalidValue)
+        }
         setDebugMetadata(
-            workReference: .local(UUID(uuidString: "00000000-0000-0000-0000-0000000000A1")!),
+            workReference: .local(debugWorkID),
             workTitle: "雨夜森林的耳语与篝火",
             circleName: "静夜工坊"
         )
@@ -94,8 +97,10 @@ extension WorkAudioPlayer {
 
     func prepareDebugPlayback() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("wisimi-playback-check.caf")
-        let format = AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1)!
-        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 240000)!
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 240000) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
         buffer.frameLength = buffer.frameCapacity
         try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
         let json = """

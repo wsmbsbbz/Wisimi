@@ -20,7 +20,7 @@ final class EdgeOnlineTTSClient {
         }
 
         let connectionID = Self.connectionID()
-        let socket = URLSession.shared.webSocketTask(with: Self.request(connectionID: connectionID))
+        let socket = try URLSession.shared.webSocketTask(with: Self.request(connectionID: connectionID))
         socket.resume()
         defer { socket.cancel(with: .goingAway, reason: nil) }
 
@@ -64,14 +64,20 @@ final class EdgeOnlineTTSClient {
         }
     }
 
-    private static func request(connectionID: String) -> URLRequest {
+    private static func request(connectionID: String) throws -> URLRequest {
         let secMSGeC = EdgeSpeechSignature.token()
-        let url = URL(string:
-            "\(endpoint)?TrustedClientToken=\(trustedClientToken)" +
-            "&ConnectionId=\(connectionID)" +
-            "&Sec-MS-GEC=\(secMSGeC)" +
-            "&Sec-MS-GEC-Version=\(secMSGeCVersion)"
-        )!
+        guard var components = URLComponents(string: endpoint) else {
+            throw EdgeOnlineTTSError.invalidRequest
+        }
+        components.queryItems = [
+            URLQueryItem(name: "TrustedClientToken", value: trustedClientToken),
+            URLQueryItem(name: "ConnectionId", value: connectionID),
+            URLQueryItem(name: "Sec-MS-GEC", value: secMSGeC),
+            URLQueryItem(name: "Sec-MS-GEC-Version", value: secMSGeCVersion)
+        ]
+        guard let url = components.url else {
+            throw EdgeOnlineTTSError.invalidRequest
+        }
 
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
@@ -190,11 +196,13 @@ final class EdgeTTSProvider: TTSProviderSynthesizing {
 }
 
 enum EdgeOnlineTTSError: LocalizedError {
+    case invalidRequest
     case emptyAudio
     case timeout
 
     var errorDescription: String? {
         switch self {
+        case .invalidRequest: "Edge TTS 请求地址无效"
         case .emptyAudio: "Edge TTS 未返回音频"
         case .timeout: "Edge TTS 请求超时"
         }

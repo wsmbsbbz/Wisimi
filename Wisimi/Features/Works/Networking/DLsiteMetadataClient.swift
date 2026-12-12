@@ -53,8 +53,10 @@ nonisolated struct DLsiteMetadataClient: DLsiteMetadataFetching, Sendable {
               normalized.caseInsensitiveCompare(rjCode) == .orderedSame else {
             throw DLsiteMetadataError.invalidRJCode
         }
-        async let productResponse = fetchData(from: Self.productURL(for: normalized))
-        async let ajaxResponse = try? fetchData(from: Self.ajaxURL(for: normalized))
+        let productURL = try Self.productURL(for: normalized)
+        let ajaxURL = try Self.ajaxURL(for: normalized)
+        async let productResponse = fetchData(from: productURL)
+        async let ajaxResponse = try? fetchData(from: ajaxURL)
 
         let product = try Self.parseProductJSON(try await productResponse.data)
         try Task.checkCancellation()
@@ -62,7 +64,8 @@ nonisolated struct DLsiteMetadataClient: DLsiteMetadataFetching, Sendable {
         var circle = product.makerName?.trimmingCharacters(in: .whitespacesAndNewlines)
         if let originalWorkno = product.translationInfo?.originalWorkno.flatMap(RJCodeExtractor.extract(from:)),
            originalWorkno.caseInsensitiveCompare(normalized) != .orderedSame {
-            let originalResponse = try? await fetchData(from: Self.productURL(for: originalWorkno))
+            let originalURL = try Self.productURL(for: originalWorkno)
+            let originalResponse = try? await fetchData(from: originalURL)
             try Task.checkCancellation()
             if let originalData = originalResponse?.data,
                let originalProduct = try? Self.parseProductJSON(originalData),
@@ -130,12 +133,28 @@ nonisolated struct DLsiteMetadataClient: DLsiteMetadataFetching, Sendable {
         return (data, http)
     }
 
-    static func productURL(for rjCode: String) -> URL {
-        URL(string: "https://www.dlsite.com/maniax/api/=/product.json?workno=\(rjCode)")!
+    static func productURL(for rjCode: String) throws -> URL {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "www.dlsite.com"
+        components.path = "/maniax/api/=/product.json"
+        components.queryItems = [URLQueryItem(name: "workno", value: rjCode)]
+        guard let url = components.url else {
+            throw DLsiteMetadataError.invalidRJCode
+        }
+        return url
     }
 
-    static func ajaxURL(for rjCode: String) -> URL {
-        URL(string: "https://www.dlsite.com/maniax/product/info/ajax?product_id=\(rjCode)")!
+    static func ajaxURL(for rjCode: String) throws -> URL {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "www.dlsite.com"
+        components.path = "/maniax/product/info/ajax"
+        components.queryItems = [URLQueryItem(name: "product_id", value: rjCode)]
+        guard let url = components.url else {
+            throw DLsiteMetadataError.invalidRJCode
+        }
+        return url
     }
 
     static func parseProductJSON(_ data: Data) throws -> ProductDTO {

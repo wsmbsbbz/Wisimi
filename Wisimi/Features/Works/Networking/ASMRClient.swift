@@ -1,7 +1,7 @@
 import Foundation
 
 struct ASMRClient {
-    private let baseURL = URL(string: "https://api.asmr-200.com/api")!
+    private static let baseURLString = "https://api.asmr-200.com/api"
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
     private let session: URLSession
@@ -10,29 +10,30 @@ struct ASMRClient {
 
     func login(name: String, password: String) async throws -> AuthResponse {
         try await postJSON(
-            baseURL.appending(path: "auth/me"),
+            endpointURL(path: "auth/me"),
             body: LoginRequest(name: name, password: password)
         )
     }
 
     func fetchWorks(page: Int = 1, filter: WorksFilter = .default) async throws -> WorksResponse {
-        var components = URLComponents(url: baseURL.appending(path: "works"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [
-            URLQueryItem(name: "order", value: filter.order.rawValue),
-            URLQueryItem(name: "sort", value: filter.sort.rawValue),
-            URLQueryItem(name: "subtitle", value: filter.hasSubtitle ? "1" : "0"),
-            URLQueryItem(name: "page", value: String(page))
-        ]
-        return try await fetch(components.url!)
+        let url = try endpointURL(
+            path: "works",
+            queryItems: [
+                URLQueryItem(name: "order", value: filter.order.rawValue),
+                URLQueryItem(name: "sort", value: filter.sort.rawValue),
+                URLQueryItem(name: "subtitle", value: filter.hasSubtitle ? "1" : "0"),
+                URLQueryItem(name: "page", value: String(page))
+            ]
+        )
+        return try await fetch(url)
     }
 
     func searchWorks(keyword: String, page: Int = 1, filter: WorksFilter = .default) async throws -> WorksResponse {
-        let base = baseURL
+        guard var components = URLComponents(string: Self.baseURLString) else {
+            throw ASMRClientError.invalidURL
+        }
         let encodedKeyword = keyword.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(.init(charactersIn: "/?#"))) ?? keyword
-        var components = URLComponents()
-        components.scheme = base.scheme
-        components.host = base.host
-        components.percentEncodedPath = base.path + "/search/" + encodedKeyword
+        components.percentEncodedPath += "/search/" + encodedKeyword
         components.queryItems = [
             URLQueryItem(name: "page", value: String(page)),
             URLQueryItem(name: "order", value: filter.order.rawValue),
@@ -40,19 +41,22 @@ struct ASMRClient {
             URLQueryItem(name: "subtitle", value: filter.hasSubtitle ? "1" : "0"),
             URLQueryItem(name: "includeTranslationWorks", value: "true")
         ]
-        return try await fetch(components.url!)
+        guard let url = components.url else {
+            throw ASMRClientError.invalidURL
+        }
+        return try await fetch(url)
     }
 
     func fetchPopular(page: Int = 1, filter: WorksFilter = .default) async throws -> WorksResponse {
         try await postJSON(
-            baseURL.appending(path: "recommender/popular"),
+            endpointURL(path: "recommender/popular"),
             body: PopularRequest(page: page, subtitle: filter.hasSubtitle ? 1 : 0)
         )
     }
 
     func fetchSimilarWorks(workID: Int, page: Int = 1) async throws -> WorksResponse {
         var request = try request(
-            url: baseURL.appending(path: "recommender/item-neighbors"),
+            url: endpointURL(path: "recommender/item-neighbors"),
             method: "POST",
             body: SimilarWorksRequest(itemId: String(workID), page: page)
         )
@@ -79,7 +83,7 @@ struct ASMRClient {
 
     func createPlaylist(name: String, privacy: Int, description: String, locale: String = "zh-CN", token: String) async throws -> PlaylistSummary {
         try await postJSON(
-            baseURL.appending(path: "playlist/create-playlist"),
+            endpointURL(path: "playlist/create-playlist"),
             body: PlaylistCreateRequest(name: name, privacy: privacy, locale: locale, description: description, works: []),
             token: token
         )
@@ -87,7 +91,7 @@ struct ASMRClient {
 
     func updatePlaylistMetadata(id: String, name: String, privacy: Int, description: String, token: String) async throws -> PlaylistSummary {
         try await postJSON(
-            baseURL.appending(path: "playlist/edit-playlist-metadata"),
+            endpointURL(path: "playlist/edit-playlist-metadata"),
             body: PlaylistMetadataEditRequest(id: id, data: PlaylistMetadata(name: name, privacy: privacy, description: description)),
             token: token
         )
@@ -95,7 +99,7 @@ struct ASMRClient {
 
     func deletePlaylist(id: String, token: String) async throws -> String {
         let response: PlaylistDeleteResponse = try await postJSON(
-            baseURL.appending(path: "playlist/delete-playlist"),
+            endpointURL(path: "playlist/delete-playlist"),
             body: PlaylistDeleteRequest(id: id),
             token: token
         )
@@ -104,7 +108,7 @@ struct ASMRClient {
 
     func addWorkToPlaylist(playlistID: String, workID: Int, token: String) async throws {
         let _: PlaylistMutationResponse = try await postJSON(
-            baseURL.appending(path: "playlist/add-works-to-playlist"),
+            endpointURL(path: "playlist/add-works-to-playlist"),
             body: PlaylistWorksRequest(id: playlistID, works: [workID]),
             token: token
         )
@@ -112,7 +116,7 @@ struct ASMRClient {
 
     func removeWorkFromPlaylist(playlistID: String, workID: Int, token: String) async throws {
         let _: PlaylistMutationResponse = try await postJSON(
-            baseURL.appending(path: "playlist/remove-works-from-playlist"),
+            endpointURL(path: "playlist/remove-works-from-playlist"),
             body: PlaylistWorksRequest(id: playlistID, works: [workID]),
             token: token
         )
@@ -120,7 +124,7 @@ struct ASMRClient {
 
     func markWork(id: Int, status: ReviewStatus = .marked, token: String) async throws {
         try await sendJSON(
-            baseURL.appending(path: "review"),
+            endpointURL(path: "review"),
             method: "PUT",
             body: MarkWorkRequest(workID: id, progress: status.rawValue),
             token: token
@@ -128,69 +132,89 @@ struct ASMRClient {
     }
 
     func unmarkWork(id: Int, token: String) async throws {
-        var components = URLComponents(url: baseURL.appending(path: "review"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "work_id", value: String(id))]
-        try await send(components.url!, method: "DELETE", token: token)
+        let url = try endpointURL(
+            path: "review",
+            queryItems: [URLQueryItem(name: "work_id", value: String(id))]
+        )
+        try await send(url, method: "DELETE", token: token)
     }
 
-    func reviewURL(page: Int, filter: ReviewFilter) -> URL {
-        var components = URLComponents(url: baseURL.appending(path: "review"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [
-            URLQueryItem(name: "page", value: String(page)),
-            URLQueryItem(name: "filter", value: filter.status.rawValue),
-            URLQueryItem(name: "order", value: filter.order.rawValue),
-            URLQueryItem(name: "sort", value: filter.sort.rawValue)
-        ]
-        return components.url!
+    func reviewURL(page: Int, filter: ReviewFilter) throws -> URL {
+        try endpointURL(
+            path: "review",
+            queryItems: [
+                URLQueryItem(name: "page", value: String(page)),
+                URLQueryItem(name: "filter", value: filter.status.rawValue),
+                URLQueryItem(name: "order", value: filter.order.rawValue),
+                URLQueryItem(name: "sort", value: filter.sort.rawValue)
+            ]
+        )
     }
 
-    func playlistsURL(page: Int, pageSize: Int) -> URL {
-        var components = URLComponents(url: baseURL.appending(path: "playlist/get-playlists"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [
-            URLQueryItem(name: "page", value: String(page)),
-            URLQueryItem(name: "pageSize", value: String(pageSize)),
-            URLQueryItem(name: "filterBy", value: "all")
-        ]
-        return components.url!
+    func playlistsURL(page: Int, pageSize: Int) throws -> URL {
+        try endpointURL(
+            path: "playlist/get-playlists",
+            queryItems: [
+                URLQueryItem(name: "page", value: String(page)),
+                URLQueryItem(name: "pageSize", value: String(pageSize)),
+                URLQueryItem(name: "filterBy", value: "all")
+            ]
+        )
     }
 
-    func playlistWorksURL(id: String, page: Int, pageSize: Int) -> URL {
-        var components = URLComponents(url: baseURL.appending(path: "playlist/get-playlist-works"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [
-            URLQueryItem(name: "id", value: id),
-            URLQueryItem(name: "page", value: String(page)),
-            URLQueryItem(name: "pageSize", value: String(pageSize))
-        ]
-        return components.url!
+    func playlistWorksURL(id: String, page: Int, pageSize: Int) throws -> URL {
+        try endpointURL(
+            path: "playlist/get-playlist-works",
+            queryItems: [
+                URLQueryItem(name: "id", value: id),
+                URLQueryItem(name: "page", value: String(page)),
+                URLQueryItem(name: "pageSize", value: String(pageSize))
+            ]
+        )
     }
 
-    func playlistStatusURL(workID: Int, page: Int, pageSize: Int) -> URL {
-        var components = URLComponents(url: baseURL.appending(path: "playlist/get-work-exist-status-in-my-playlists"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [
-            URLQueryItem(name: "workID", value: String(workID)),
-            URLQueryItem(name: "page", value: String(page)),
-            URLQueryItem(name: "pageSize", value: String(pageSize)),
-            URLQueryItem(name: "version", value: "2")
-        ]
-        return components.url!
+    func playlistStatusURL(workID: Int, page: Int, pageSize: Int) throws -> URL {
+        try endpointURL(
+            path: "playlist/get-work-exist-status-in-my-playlists",
+            queryItems: [
+                URLQueryItem(name: "workID", value: String(workID)),
+                URLQueryItem(name: "page", value: String(page)),
+                URLQueryItem(name: "pageSize", value: String(pageSize)),
+                URLQueryItem(name: "version", value: "2")
+            ]
+        )
     }
 
     func fetchRecommended(page: Int = 1, uuid: String, token: String, filter: WorksFilter = .default) async throws -> WorksResponse {
         try await postJSON(
-            baseURL.appending(path: "recommender/recommend-for-user"),
+            endpointURL(path: "recommender/recommend-for-user"),
             body: RecommendedRequest(userId: uuid, page: page, subtitle: filter.hasSubtitle ? 1 : 0),
             token: token
         )
     }
 
     func fetchWork(id: Int, token: String? = nil) async throws -> WorkDetail {
-        try await fetch(baseURL.appending(path: "work/\(id)"), token: token)
+        try await fetch(endpointURL(path: "work/\(id)"), token: token)
     }
 
     func fetchTracks(workID: Int) async throws -> [TrackNode] {
-        var components = URLComponents(url: baseURL.appending(path: "tracks/\(workID)"), resolvingAgainstBaseURL: false)!
-        components.queryItems = [URLQueryItem(name: "v", value: "2")]
-        return try await fetch(components.url!)
+        let url = try endpointURL(
+            path: "tracks/\(workID)",
+            queryItems: [URLQueryItem(name: "v", value: "2")]
+        )
+        return try await fetch(url)
+    }
+
+    private func endpointURL(path: String, queryItems: [URLQueryItem]? = nil) throws -> URL {
+        guard var components = URLComponents(string: Self.baseURLString) else {
+            throw ASMRClientError.invalidURL
+        }
+        components.path += "/\(path)"
+        components.queryItems = queryItems
+        guard let url = components.url else {
+            throw ASMRClientError.invalidURL
+        }
+        return url
     }
 
     func fetchWorkWithTracks(id: Int, token: String? = nil) async throws -> (WorkDetail, [TrackNode]) {
@@ -458,6 +482,7 @@ private struct RecommendedRequest: Encodable {
 }
 
 enum ASMRClientError: LocalizedError {
+    case invalidURL
     case badResponse
     case loginRequired
     case missingRecommenderUuid
@@ -465,6 +490,7 @@ enum ASMRClientError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .invalidURL: "请求地址无效"
         case .badResponse: "接口返回异常"
         case .loginRequired: "请先登录"
         case .missingRecommenderUuid: "当前账号缺少推荐标识"

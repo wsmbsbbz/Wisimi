@@ -76,7 +76,7 @@ custom_rules:
   forbid_silent_try_in_local_library:
     name: "禁止在 LocalWorkLibrary 中使用 try? 静默吞错"
     included:
-      - "Wisimi/Features/Works/Download/LocalWorkLibrary\\.swift"
+      - "Wisimi/Features/Works/Download/LocalWorkLibrary.*\\.swift"
     regex: '\btry\?'
     message: "LocalWorkLibrary 禁止使用 try? 静默吞错（参见 REVIEW.md #2）。请使用 do/catch 记录日志或向上抛出错误。"
     severity: error

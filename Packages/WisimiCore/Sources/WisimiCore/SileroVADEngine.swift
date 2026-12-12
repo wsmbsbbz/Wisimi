@@ -83,7 +83,7 @@ public enum SileroVADEngine {
                 let count = totalLength / 4
                 totalDecodedSamples += count
 
-                dataPointer.withMemoryRebound(to: Float.self, capacity: count) { ptr in
+                try dataPointer.withMemoryRebound(to: Float.self, capacity: count) { ptr in
                     var offset = 0
                     while offset < count {
                         let copyCount = min(windowSampleCount - frameFill, count - offset)
@@ -94,9 +94,7 @@ public enum SileroVADEngine {
                         offset += copyCount
 
                         if frameFill == windowSampleCount {
-                            let prob = frameBuffer.withUnsafeBufferPointer { buf in
-                                session.processFrame(buf.baseAddress!, count: windowSampleCount)
-                            }
+                            let prob = try processFrameBuffer(frameBuffer, with: session)
                             probabilities.append(prob)
                             frameFill = 0
                         }
@@ -116,9 +114,7 @@ public enum SileroVADEngine {
                 for i in frameFill..<windowSampleCount {
                     frameBuffer[i] = 0
                 }
-                let prob = frameBuffer.withUnsafeBufferPointer { buf in
-                    session.processFrame(buf.baseAddress!, count: windowSampleCount)
-                }
+                let prob = try processFrameBuffer(frameBuffer, with: session)
                 probabilities.append(prob)
             }
 
@@ -188,14 +184,21 @@ public enum SileroVADEngine {
                     for i in validCount..<windowSampleCount {
                         tailBuffer[i] = 0
                     }
-                    let prob = tailBuffer.withUnsafeBufferPointer { buf in
-                        session.processFrame(buf.baseAddress!, count: windowSampleCount)
-                    }
+                    let prob = try processFrameBuffer(tailBuffer, with: session)
                     probs.append(prob)
                 }
             }
         }
         return probs
+    }
+
+    private static func processFrameBuffer(_ buffer: [Float], with session: SileroVADSession) throws -> Float {
+        try buffer.withUnsafeBufferPointer { buf in
+            guard let baseAddress = buf.baseAddress, buf.count >= windowSampleCount else {
+                throw AISubtitleError.audioExtractionFailed
+            }
+            return session.processFrame(baseAddress, count: windowSampleCount)
+        }
     }
 
     public static func segmentProbabilities(

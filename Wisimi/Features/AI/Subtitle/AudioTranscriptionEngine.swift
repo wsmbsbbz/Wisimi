@@ -36,7 +36,7 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding, WordLeve
         try Task.checkCancellation()
 
         let preferredFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [probeTranscriber])
-        let targetFormat = Self.resolvedPCMFormat(from: preferredFormat)
+        let targetFormat = try Self.resolvedPCMFormat(from: preferredFormat)
         let (inputSequence, _) = try await Self.makePCMInputSequence(for: audioURL, format: targetFormat, window: nil)
 
         let transcriber = SpeechTranscriber(
@@ -163,7 +163,7 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding, WordLeve
         try Task.checkCancellation()
 
         let preferredFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [probeTranscriber])
-        let targetFormat = Self.resolvedPCMFormat(from: preferredFormat)
+        let targetFormat = try Self.resolvedPCMFormat(from: preferredFormat)
         let windows = try await scanWindows(audioURL).windows
         guard !windows.isEmpty else {
             throw AISubtitleError.audioExtractionFailed
@@ -315,7 +315,7 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding, WordLeve
         }
     }
 
-    private static func resolvedPCMFormat(from preferred: AVAudioFormat?) -> AVAudioFormat {
+    private static func resolvedPCMFormat(from preferred: AVAudioFormat?) throws -> AVAudioFormat {
         if let preferred {
             switch preferred.commonFormat {
             case .pcmFormatInt16, .pcmFormatInt32, .pcmFormatFloat32:
@@ -324,7 +324,15 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding, WordLeve
                 break
             }
         }
-        return AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
+        guard let fallback = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: 16_000,
+            channels: 1,
+            interleaved: true
+        ) else {
+            throw AISubtitleError.audioExtractionFailed
+        }
+        return fallback
     }
 
     static func pcmOutputSettings(for format: AVAudioFormat) -> [String: Any] {
