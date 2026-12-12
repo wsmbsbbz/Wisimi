@@ -191,7 +191,7 @@ struct PlaybackQueueTests {
         #expect(player.currentTrack?.id == a1.id)
 
         // Completing final track of Work A in a cross-work queue clears Work A's saved breakpoint automatically
-        player.enqueueNext(nodes: [b1], siblings: [b1], work: workB, onlineWorkID: 502)
+        player.appendToQueue(nodes: [b1], siblings: [b1], work: workB, onlineWorkID: 502)
         player.jumpToQueueItem(id: player.queueItems[1].id) // jump to a2 (final track of Work A)
         player.updatePlaybackProgress(position: 118, duration: 120)
         player.trackDidEnd()
