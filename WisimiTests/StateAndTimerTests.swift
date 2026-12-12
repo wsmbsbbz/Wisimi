@@ -35,7 +35,7 @@ struct StateAndTimerTests {
             ["id": id, "title": "雨声", "name": "电台", "has_subtitle": true, "tags": [], "vas": []] as [String: Any]
         }
         let json: [String: Any] = ["works": works, "pagination": ["currentPage": page, "pageSize": 20, "totalCount": total]]
-        return String(decoding: try! JSONSerialization.data(withJSONObject: json), as: UTF8.self)
+        return String(bytes: try! JSONSerialization.data(withJSONObject: json), encoding: .utf8) ?? ""
     }
 
     @Test func playbackStateTransitions() {

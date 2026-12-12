@@ -130,8 +130,8 @@ struct TTSTests {
         try fixture.write(to: source, options: .atomic)
         try OpenRouterTTSClient.finishPCMDownloadAsWAV(from: source, to: destination)
         let wav = try Data(contentsOf: destination)
-        #expect(String(decoding: wav.prefix(4), as: UTF8.self) == "RIFF")
-        #expect(String(decoding: wav[8..<12], as: UTF8.self) == "WAVE")
+        #expect(String(bytes: wav.prefix(4), encoding: .utf8) == "RIFF")
+        #expect(String(bytes: wav[8..<12], encoding: .utf8) == "WAVE")
         #expect(wav.count == 44 + fixture.count)
         #expect(wav.suffix(fixture.count) == fixture)
         #expect(TTSCache.containsValidAudio(at: destination))
@@ -228,8 +228,11 @@ struct TTSTests {
         edge.invalidAudio = false
         let attempts = edge.requests.count
         for _ in 0..<5 {
-            do { _ = try await synthesis.audio(for: request("invalid-audio", model: .edge), credential: nil) }
-            catch let error as TTSSynthesisError { #expect(error == .invalidResponse) }
+            do {
+                _ = try await synthesis.audio(for: request("invalid-audio", model: .edge), credential: nil)
+            } catch let error as TTSSynthesisError {
+                #expect(error == .invalidResponse)
+            }
         }
         #expect(edge.requests.count == attempts)
         synthesis.reset()
@@ -373,16 +376,24 @@ struct TTSTests {
             delete: { _ in failure }
         )
         let failing = KeychainItem(service: store.service, account: "errors", operations: operations)
-        do { _ = try failing.load(); Issue.record("Read failure must be reported") }
-        catch let error as KeychainError { #expect(error.errorDescription != nil) }
-        do { try failing.save(Data()); Issue.record("Update failure must be reported") }
-        catch let error as KeychainError { #expect(error.status == errSecAuthFailed) }
+        do {
+            _ = try failing.load()
+            Issue.record("Read failure must be reported")
+        } catch let error as KeychainError { #expect(error.errorDescription != nil) }
+        do {
+            try failing.save(Data())
+            Issue.record("Update failure must be reported")
+        } catch let error as KeychainError { #expect(error.status == errSecAuthFailed) }
         failure = errSecItemNotFound
-        do { try failing.save(Data()); Issue.record("Add failure must be reported") }
-        catch let error as KeychainError { #expect(error.status == errSecAuthFailed) }
+        do {
+            try failing.save(Data())
+            Issue.record("Add failure must be reported")
+        } catch let error as KeychainError { #expect(error.status == errSecAuthFailed) }
         failure = errSecAuthFailed
-        do { try failing.delete(); Issue.record("Delete failure must be reported") }
-        catch let error as KeychainError { #expect(error.status == errSecAuthFailed) }
+        do {
+            try failing.delete()
+            Issue.record("Delete failure must be reported")
+        } catch let error as KeychainError { #expect(error.status == errSecAuthFailed) }
         #expect(try restricted.load() == Data("retained".utf8))
     }
 
@@ -430,15 +441,21 @@ struct TTSTests {
             delete: { _ in errSecInteractionNotAllowed }
         )))
         let blockedSettings = AINarrationSettings(accountStore: blockedStore)
-        do { _ = try blockedSettings.openRouterToken(); Issue.record("Locked Keychain must not be treated as missing token") }
-        catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
-        do { try token.save("  "); Issue.record("Empty token must fail") }
-        catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
+        do {
+            _ = try blockedSettings.openRouterToken()
+            Issue.record("Locked Keychain must not be treated as missing token")
+        } catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
+        do {
+            try token.save("  ")
+            Issue.record("Empty token must fail")
+        } catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
 
         let raw = KeychainItem(service: service, account: "api-token", synchronizable: false, operations: keychain.operations)
         try raw.save(Data([0xff]))
-        do { _ = try token.load(); Issue.record("Malformed stored token must fail") }
-        catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
+        do {
+            _ = try token.load()
+            Issue.record("Malformed stored token must fail")
+        } catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
 
         let failure = KeychainOperations(
             read: { _ in (errSecAuthFailed, nil) },
@@ -447,11 +464,17 @@ struct TTSTests {
             delete: { _ in errSecAuthFailed }
         )
         let failed = OpenRouterTokenStore(service: service, operations: failure)
-        do { _ = try failed.load(); Issue.record("Load error must be mapped") }
-        catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
-        do { try failed.save("test"); Issue.record("Save error must be mapped") }
-        catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
-        do { try failed.delete(); Issue.record("Delete error must be mapped") }
-        catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
+        do {
+            _ = try failed.load()
+            Issue.record("Load error must be mapped")
+        } catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
+        do {
+            try failed.save("test")
+            Issue.record("Save error must be mapped")
+        } catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
+        do {
+            try failed.delete()
+            Issue.record("Delete error must be mapped")
+        } catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
     }
 }

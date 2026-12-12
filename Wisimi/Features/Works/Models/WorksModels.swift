@@ -342,6 +342,6 @@ nonisolated enum TrackTextDecoder {
         if encoding != 0, let text = converted as String? {
             return text
         }
-        return String(decoding: data, as: UTF8.self)
+        return String(bytes: data, encoding: .utf8) ?? ""
     }
 }

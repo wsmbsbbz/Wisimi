@@ -87,5 +87,3 @@ extension PagedState where Item == WorkSummary {
         }
     }
 }
-
-

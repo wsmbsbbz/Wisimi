@@ -44,8 +44,11 @@ final class WorkDetailPageState {
                 let (workSnapshot, tracks) = try await client.fetchWorkWithTracks(id: workID, token: token)
                 guard requestID == id, !Task.isCancelled else { return }
                 let displayedWork: WorkDetail
-                if revision != markRevision, let current = self.work, current.id == workID { displayedWork = current }
-                else { displayedWork = workSnapshot }
+                if revision != markRevision, let current = self.work, current.id == workID {
+                    displayedWork = current
+                } else {
+                    displayedWork = workSnapshot
+                }
                 apply(work: displayedWork, tracks: tracks, workID: workID)
             } catch {
                 guard requestID == id, !Task.isCancelled, !(error is CancellationError) else { return }
@@ -63,8 +66,11 @@ final class WorkDetailPageState {
         markMessage = nil
         defer { isUpdatingMark = false }
         do {
-            if let status { try await client.markWork(id: work.id, status: status, token: token) }
-            else { try await client.unmarkWork(id: work.id, token: token) }
+            if let status {
+                try await client.markWork(id: work.id, status: status, token: token)
+            } else {
+                try await client.unmarkWork(id: work.id, token: token)
+            }
             let updated = try await client.fetchWork(id: work.id, token: token)
             try Task.checkCancellation()
             guard workGeneration == generation else { return }

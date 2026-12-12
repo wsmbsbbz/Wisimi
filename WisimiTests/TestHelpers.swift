@@ -77,8 +77,8 @@ final class HTTPStub: URLProtocol, @unchecked Sendable {
         return cancelled
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
         if Self.hold?(self) == true { return }

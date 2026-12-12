@@ -229,5 +229,3 @@ private struct OpenRouterErrorEnvelope: Decodable {
 
     let error: ErrorPayload
 }
-
-

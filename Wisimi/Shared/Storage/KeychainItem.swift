@@ -5,8 +5,8 @@ import Security
 struct KeychainItem {
     let service: String
     let account: String
-    var accessibility: CFString? = nil
-    var synchronizable: Bool? = nil
+    var accessibility: CFString?
+    var synchronizable: Bool?
     var operations = KeychainOperations.live
 
     func load() throws -> Data? {

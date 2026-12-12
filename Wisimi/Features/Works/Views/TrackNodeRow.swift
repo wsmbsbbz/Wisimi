@@ -11,10 +11,10 @@ struct TrackRowActivityStatus: Equatable {
     let title: String
     let symbol: String
     let tone: Tone
-    var progress: Double? = nil
+    var progress: Double?
     var progressAccessibilityLabel: String = "文件下载进度"
-    var errorMessage: String? = nil
-    var sizeText: String? = nil
+    var errorMessage: String?
+    var sizeText: String?
 
     var foregroundColor: Color {
         switch tone {
@@ -28,8 +28,8 @@ struct TrackRowActivityStatus: Equatable {
 
 struct TrackNodeRow: View {
     let track: TrackNode
-    var status: TrackRowActivityStatus? = nil
-    var subtitleBadge: String? = nil
+    var status: TrackRowActivityStatus?
+    var subtitleBadge: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {

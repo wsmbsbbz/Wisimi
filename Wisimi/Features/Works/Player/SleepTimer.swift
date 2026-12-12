@@ -10,5 +10,3 @@ enum SleepTimer: Equatable {
         return false
     }
 }
-
-

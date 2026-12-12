@@ -64,8 +64,8 @@ extension WorkDetail {
 nonisolated struct SourceWork: Sendable {
     let work: WorkPresentation
     let tracks: [TrackNode]
-    var metadataWarning: String? = nil
-    var onlineWorkID: Int? = nil
+    var metadataWarning: String?
+    var onlineWorkID: Int?
 }
 
 @MainActor

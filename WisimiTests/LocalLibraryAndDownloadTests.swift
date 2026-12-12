@@ -165,8 +165,10 @@ struct LocalLibraryAndDownloadTests {
             withUnsafeCurrentTask { $0?.cancel() }
             return try await library.importWork(plan)
         }
-        do { _ = try await cancelled.value; Issue.record("Cancelled import published a work") }
-        catch is CancellationError {}
+        do {
+            _ = try await cancelled.value
+            Issue.record("Cancelled import published a work")
+        } catch is CancellationError {}
 
         let empty = root.appendingPathComponent("empty")
         try files.createDirectory(at: empty, withIntermediateDirectories: true)

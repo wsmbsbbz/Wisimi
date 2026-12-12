@@ -36,8 +36,11 @@ struct OpenRouterTokenStore {
     func delete() throws { try mapped { try item.delete() } }
 
     private func mapped<T>(_ operation: () throws -> T) throws -> T {
-        do { return try operation() }
-        catch let error as KeychainError { throw OpenRouterTokenStoreError.keychain(error.status) }
+        do {
+            return try operation()
+        } catch let error as KeychainError {
+            throw OpenRouterTokenStoreError.keychain(error.status)
+        }
     }
 }
 
@@ -52,5 +55,3 @@ enum OpenRouterTokenStoreError: LocalizedError {
         }
     }
 }
-
-

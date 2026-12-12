@@ -30,7 +30,7 @@ jobs:
         run: |
           command -v swiftlint >/dev/null 2>&1 || brew install swiftlint
           command -v swiftformat >/dev/null 2>&1 || brew install swiftformat
-          swiftlint lint --quiet
+          swiftlint lint --strict --quiet
           swiftformat Wisimi WisimiTests Packages/WisimiCore/Sources Packages/WisimiCore/Tests --lint
           python3 -m unittest discover -s scripts -p "test_*.py"
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then

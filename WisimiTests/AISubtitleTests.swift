@@ -1236,8 +1236,8 @@ struct AISubtitleTests {
             requestBatchSizes.append(items.count)
 
             if requestBatchSizes.count == 1 {
-                let translated = items.enumerated().map { idx, _ in ["i": idx, "t": "译文-\(idx)"] }
-                let content = String(decoding: try JSONSerialization.data(withJSONObject: translated), as: UTF8.self)
+                let translated = items.indices.map { idx in ["i": idx, "t": "译文-\(idx)"] }
+                let content = String(bytes: try JSONSerialization.data(withJSONObject: translated), encoding: .utf8) ?? ""
                 return (200, try Self.chatCompletionJSON(content: content, finishReason: "stop"))
             }
             return (429, #"{"error":{"message":"rate limited"}}"#)
@@ -1273,8 +1273,8 @@ struct AISubtitleTests {
             let payload = try JSONSerialization.jsonObject(with: Data(userContent.utf8)) as? [String: Any]
             let items = payload?["items"] as? [[String: Any]] ?? []
             requestBatchSizes.append(items.count)
-            let translated = items.enumerated().map { idx, _ in ["i": idx, "t": "续译-\(idx)"] }
-            let content = String(decoding: try JSONSerialization.data(withJSONObject: translated), as: UTF8.self)
+            let translated = items.indices.map { idx in ["i": idx, "t": "续译-\(idx)"] }
+            let content = String(bytes: try JSONSerialization.data(withJSONObject: translated), encoding: .utf8) ?? ""
             return (200, try Self.chatCompletionJSON(content: content, finishReason: "stop"))
         }
 
@@ -1466,7 +1466,7 @@ struct AISubtitleTests {
             ]
         ]
         let data = try JSONSerialization.data(withJSONObject: obj)
-        return String(decoding: data, as: UTF8.self)
+        return String(bytes: data, encoding: .utf8) ?? ""
     }
 
     @Test func multimodalProtocolPromptParsingAndNormalization() throws {
@@ -1766,8 +1766,8 @@ private final class StubBackgroundExecutor: AISubtitleBackgroundExecuting {
 nonisolated private final class AISubtitleHTTPStub: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var respond: ((URLRequest) throws -> (Int, String))?
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
         guard let respond = Self.respond else {

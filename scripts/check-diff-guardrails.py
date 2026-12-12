@@ -17,7 +17,10 @@ SILENT_TRY_SCOPES = (
     "Wisimi/Features/Works/Views/",
     "Wisimi/Shared/UI/",
     "Wisimi/Features/Works/Download/",
+    "Wisimi/Features/Works/Player/",
+    "Wisimi/Features/Works/Networking/",
     "Wisimi/Features/AI/Subtitle/",
+    "Wisimi/Features/AI/Narration/",
     "Packages/WisimiCore/Sources/",
 )
 USER_DEFAULTS_ALLOWED_FILES = {
@@ -30,7 +33,7 @@ RE_VIEW_SINGLETON = re.compile(r"\b([A-Z][A-Za-z0-9_]*\.shared|UserDefaults\.sta
 RE_SILENT_TRY = re.compile(r"\btry\?")
 RE_DEFER_CLEANUP_TRY = re.compile(r"^\s*defer\s*\{\s*(?:_?\s*=\s*)?try\?\s+[A-Za-z0-9_.]+\.removeItem\(")
 RE_UNCHECKED_SENDABLE = re.compile(r"@unchecked\s+Sendable\b")
-RE_SWIFTLINT_DISABLE = re.compile(r"//\s*swiftlint:disable\b")
+RE_SWIFTLINT_DISABLE = re.compile(r"(?://|/\*)\s*swiftlint:disable\b")
 RE_VIEW_TIMER_OR_SLEEP = re.compile(r"\b(Task\.sleep|DispatchQueue\.main\.asyncAfter|Timer\.(scheduledTimer|publish))\b")
 RE_USER_DEFAULTS_STANDARD = re.compile(r"\bUserDefaults\.standard\b")
 RE_OBSERVABLE_OBJECT = re.compile(r"(\bObservableObject\b|@Published\b|@StateObject\b|@ObservedObject\b)")
@@ -48,22 +51,83 @@ class Violation:
         return f"{self.path}:{self.line}: error: [{self.rule}] {self.message}\n  > {self.snippet.strip()}"
 
 
-def _strip_inline_comment(line: str) -> str:
-    in_string = False
+@dataclass
+class _ScanState:
+    block_comment_depth: int = 0
+    in_multiline_string: bool = False
+
+
+def _strip_inline_comment(line: str, state: _ScanState | None = None) -> str:
+    scan_state = state if state is not None else _ScanState()
+    out: list[str] = []
+    idx = 0
+    length = len(line)
+    in_single_string = False
     escaped = False
-    for idx, ch in enumerate(line):
-        if escaped:
-            escaped = False
+
+    while idx < length:
+        if scan_state.in_multiline_string:
+            if escaped:
+                escaped = False
+                idx += 1
+                continue
+            ch = line[idx]
+            if ch == "\\":
+                escaped = True
+                idx += 1
+                continue
+            if line.startswith('"""', idx):
+                scan_state.in_multiline_string = False
+                idx += 3
+                continue
+            idx += 1
             continue
-        if ch == "\\" and in_string:
-            escaped = True
+
+        if scan_state.block_comment_depth > 0:
+            if line.startswith("/*", idx):
+                scan_state.block_comment_depth += 1
+                idx += 2
+                continue
+            if line.startswith("*/", idx):
+                scan_state.block_comment_depth -= 1
+                if scan_state.block_comment_depth == 0:
+                    out.append(" ")
+                idx += 2
+                continue
+            idx += 1
             continue
+
+        if in_single_string:
+            ch = line[idx]
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_single_string = False
+            idx += 1
+            continue
+
+        if line.startswith("//", idx):
+            break
+        if line.startswith("/*", idx):
+            scan_state.block_comment_depth += 1
+            idx += 2
+            continue
+        if line.startswith('"""', idx):
+            scan_state.in_multiline_string = True
+            out.append(" ")
+            idx += 3
+            continue
+
+        ch = line[idx]
+        out.append(ch)
         if ch == '"':
-            in_string = not in_string
-            continue
-        if not in_string and ch == "/" and idx + 1 < len(line) and line[idx + 1] == "/":
-            return line[:idx]
-    return line
+            in_single_string = True
+        idx += 1
+
+    return "".join(out)
 
 
 def _is_swift_file(path: str) -> bool:
@@ -84,9 +148,16 @@ def _is_all_project_swift(path: str) -> bool:
     )
 
 
-def evaluate_added_line(path: str, line_number: int, raw_line: str) -> list[Violation]:
+def evaluate_added_line(
+    path: str,
+    line_number: int,
+    raw_line: str,
+    state: _ScanState | None = None,
+) -> list[Violation]:
+    scan_state = state if state is not None else _ScanState()
+    was_in_multiline = scan_state.in_multiline_string
     violations: list[Violation] = []
-    if _is_all_project_swift(path) and RE_SWIFTLINT_DISABLE.search(raw_line):
+    if not was_in_multiline and _is_all_project_swift(path) and RE_SWIFTLINT_DISABLE.search(raw_line):
         violations.append(
             Violation(
                 path=path,
@@ -97,7 +168,7 @@ def evaluate_added_line(path: str, line_number: int, raw_line: str) -> list[Viol
             )
         )
 
-    code = _strip_inline_comment(raw_line).strip()
+    code = _strip_inline_comment(raw_line, scan_state).strip()
     if not code:
         return violations
 
@@ -175,6 +246,7 @@ def evaluate_unified_diff(diff_text: str) -> list[Violation]:
     current_file: str | None = None
     current_new_line = 0
     in_hunk = False
+    scan_state = _ScanState()
 
     hunk_header_re = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
@@ -182,11 +254,13 @@ def evaluate_unified_diff(diff_text: str) -> list[Violation]:
         if line.startswith("diff --git "):
             current_file = None
             in_hunk = False
+            scan_state = _ScanState()
             continue
         if line.startswith("+++ "):
             target = line[4:].strip()
             current_file = None if target == "/dev/null" else target.removeprefix("b/")
             in_hunk = False
+            scan_state = _ScanState()
             continue
         if line.startswith("--- "):
             continue
@@ -194,13 +268,15 @@ def evaluate_unified_diff(diff_text: str) -> list[Violation]:
         if match:
             current_new_line = int(match.group(1))
             in_hunk = True
+            scan_state = _ScanState()
             continue
         if not in_hunk or current_file is None:
             continue
         if line.startswith("+"):
-            violations.extend(evaluate_added_line(current_file, current_new_line, line[1:]))
+            violations.extend(evaluate_added_line(current_file, current_new_line, line[1:], scan_state))
             current_new_line += 1
         elif line.startswith(" "):
+            scan_state = _ScanState()
             current_new_line += 1
         # Deleted lines ('-') and '\ No newline at end of file' do not advance new line numbers.
 
@@ -212,9 +288,10 @@ def evaluate_paths(paths: list[str]) -> list[Violation]:
     for path in paths:
         if not os.path.isfile(path):
             continue
+        scan_state = _ScanState()
         with open(path, encoding="utf-8", errors="replace") as fh:
             for idx, line in enumerate(fh, start=1):
-                violations.extend(evaluate_added_line(path, idx, line.rstrip("\r\n")))
+                violations.extend(evaluate_added_line(path, idx, line.rstrip("\r\n"), scan_state))
     return violations
 
 

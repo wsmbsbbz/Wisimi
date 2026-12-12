@@ -295,7 +295,7 @@ struct OpenRouterCredentialsView: View {
     private static let keysConsoleURL = URL(string: "https://openrouter.ai/settings/keys")!
 
     var accountStore: OpenRouterAccountStore = .shared
-    var onConfigured: (() -> Void)? = nil
+    var onConfigured: (() -> Void)?
 
     @State private var tokenDraft = ""
     @State private var pasteNotice: String?

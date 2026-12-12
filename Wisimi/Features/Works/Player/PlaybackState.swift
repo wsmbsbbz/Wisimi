@@ -16,5 +16,3 @@ enum PlaybackState: Equatable {
         }
     }
 }
-
-
