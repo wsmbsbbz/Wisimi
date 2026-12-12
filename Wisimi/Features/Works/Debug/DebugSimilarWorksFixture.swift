@@ -17,7 +17,11 @@ nonisolated private final class SimilarWorksFixtureProtocol: URLProtocol, @unche
 
     override func startLoading() {
         let screen = ProcessInfo.processInfo.environment["WISIMI_DEBUG_SCREEN"] ?? "similar"
-        let path = request.url!.path
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let path = url.path
         var body: [String: Any] = [:]
         if let data = request.httpBody { body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:] }
         else if let stream = request.httpBodyStream {
@@ -52,7 +56,10 @@ nonisolated private final class SimilarWorksFixtureProtocol: URLProtocol, @unche
         }
         // swiftlint:disable:next force_try
         let data = try! JSONSerialization.data(withJSONObject: json)
-        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"]) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data)
         client?.urlProtocolDidFinishLoading(self)

@@ -1,0 +1,209 @@
+import SwiftUI
+import WisimiCore
+
+struct AISubtitleCompactBanner: View {
+    let summary: AISubtitleSummary
+    var localWorkID: UUID?
+    var store: AISubtitleStore = .shared
+    let onOpenQueue: () -> Void
+
+    var body: some View {
+        if let banner = summary.bannerState {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Button(action: onOpenQueue) {
+                        HStack(spacing: 8) {
+                            Image(systemName: iconName(for: banner.tone))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(iconColor(for: banner.tone))
+
+                            Text(banner.headline)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .monospacedDigit()
+
+                            Spacer(minLength: 4)
+
+                            Image(systemName: "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("查看字幕任务队列，\(banner.headline)")
+
+                    Button {
+                        performPrimaryAction(banner.primaryAction)
+                    } label: {
+                        Label(banner.actionButtonTitle, systemImage: banner.actionButtonSymbol)
+                            .labelStyle(.titleOnly)
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .frame(minHeight: 34)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 4)
+
+                if let progress = banner.progress {
+                    ProgressView(value: progress)
+                        .progressViewStyle(.linear)
+                        .scaleEffect(x: 1, y: 0.65, anchor: .bottom)
+                        .accessibilityLabel("AI 字幕总进度 \(Int((progress * 100).rounded()))%")
+                }
+            }
+            .background(.regularMaterial, in: .rect(cornerRadius: 14))
+            .overlay {
+                RoundedRectangle(cornerRadius: 14)
+                    .strokeBorder(.quaternary, lineWidth: 0.5)
+            }
+        }
+    }
+
+    private func iconName(for tone: AISubtitleQueueBannerState.Tone) -> String {
+        switch tone {
+        case .active: "captions.bubble"
+        case .paused: "pause.circle"
+        case .failed: "exclamationmark.triangle.fill"
+        }
+    }
+
+    private func iconColor(for tone: AISubtitleQueueBannerState.Tone) -> Color {
+        switch tone {
+        case .active: .accentColor
+        case .paused: .secondary
+        case .failed: .red
+        }
+    }
+
+    private func performPrimaryAction(_ action: AISubtitleQueueBannerState.PrimaryAction) {
+        switch action {
+        case .pauseAll:
+            store.pauseAll(localWorkID: localWorkID)
+        case .resumeAll:
+            store.resumeAll(localWorkID: localWorkID)
+        case .retryFailed:
+            store.retryFailed(localWorkID: localWorkID)
+        }
+    }
+}
+
+struct AISubtitleQueueSheet: View {
+    var localWorkID: UUID?
+    var store: AISubtitleStore = .shared
+
+    @Environment(\.dismiss) private var dismiss
+
+    private var scopedJobs: [AISubtitleJob] {
+        store.jobs(forLocalWork: localWorkID)
+    }
+
+    private var summary: AISubtitleSummary {
+        AISubtitleSummary(jobs: scopedJobs)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if scopedJobs.isEmpty {
+                    ContentUnavailableView("暂无 AI 字幕任务", systemImage: "captions.bubble")
+                } else {
+                    Section {
+                        ForEach(scopedJobs) { job in
+                            AISubtitleQueueJobRow(job: job, store: store)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("AI 字幕队列")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if summary.activeCount > 0 {
+                        Button("全部暂停") { store.pauseAll(localWorkID: localWorkID) }
+                    } else if summary.failedCount > 0 {
+                        Button("重试失败") {
+                            store.retryFailed(localWorkID: localWorkID)
+                        }
+                    } else if summary.pausedCount > 0 {
+                        Button("全部继续") { store.resumeAll(localWorkID: localWorkID) }
+                    }
+                    if summary.completedCount > 0 {
+                        Button("清除已完成") { store.clearFinished(localWorkID: localWorkID) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct AISubtitleQueueJobRow: View {
+    let job: AISubtitleJob
+    let store: AISubtitleStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(job.trackTitle)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(2)
+
+                Spacer(minLength: 8)
+
+                Text(job.displayState.shortStatusText)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(statusColor)
+                    .monospacedDigit()
+            }
+
+            if job.status.isActive && job.status != .queued {
+                ProgressView(value: job.progress)
+            }
+
+            if let detail = job.displayState.detailMessage {
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            HStack(spacing: 12) {
+                if job.status.isActive {
+                    Button("暂停") { store.pause(jobID: job.id) }
+                        .font(.caption)
+                } else if job.status == .paused || job.status == .failed {
+                    Button(job.status == .failed ? "重试" : "继续") {
+                        store.resume(jobID: job.id)
+                    }
+                    .font(.caption)
+                }
+
+                if !job.status.isFinished {
+                    Button("取消", role: .destructive) {
+                        store.cancel(jobID: job.id)
+                    }
+                    .font(.caption)
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var statusColor: Color {
+        switch job.displayState {
+        case .running: .accentColor
+        case .failed: .red
+        case .completed: .green
+        case .queued, .paused: .secondary
+        }
+    }
+}

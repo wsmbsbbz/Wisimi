@@ -67,27 +67,32 @@ struct ModelsAndDecodingTests {
         }
 
         let client = ASMRClient()
-        #expect(queryItems(in: client.reviewURL(page: 1, filter: .default)) == [
+        #expect(try queryItems(in: client.reviewURL(page: 1, filter: .default)) == [
             "page": "1", "filter": "marked", "order": "updated_at", "sort": "desc"
         ])
-        #expect(queryItems(in: client.playlistsURL(page: 1, pageSize: 20)) == [
+        #expect(try queryItems(in: client.playlistsURL(page: 1, pageSize: 20)) == [
             "page": "1", "pageSize": "20", "filterBy": "all"
         ])
-        #expect(queryItems(in: client.playlistWorksURL(id: "playlist-id", page: 2, pageSize: 12)) == [
+        #expect(try queryItems(in: client.playlistWorksURL(id: "playlist-id", page: 2, pageSize: 12)) == [
             "id": "playlist-id", "page": "2", "pageSize": "12"
         ])
-        #expect(queryItems(in: client.playlistStatusURL(workID: 1172778, page: 1, pageSize: 12)) == [
+        #expect(try queryItems(in: client.playlistStatusURL(workID: 1172778, page: 1, pageSize: 12)) == [
             "workID": "1172778", "page": "1", "pageSize": "12", "version": "2"
         ])
 
         let listenedRating = ReviewFilter(status: .listened, order: .userRating, sort: .ascending)
-        #expect(queryItems(in: client.reviewURL(page: 3, filter: listenedRating))["filter"] == "listened")
-        #expect(queryItems(in: client.reviewURL(page: 3, filter: listenedRating))["order"] == "userRating")
-        #expect(queryItems(in: client.reviewURL(page: 3, filter: listenedRating))["sort"] == "asc")
+        #expect(try queryItems(in: client.reviewURL(page: 3, filter: listenedRating))["filter"] == "listened")
+        #expect(try queryItems(in: client.reviewURL(page: 3, filter: listenedRating))["order"] == "userRating")
+        #expect(try queryItems(in: client.reviewURL(page: 3, filter: listenedRating))["sort"] == "asc")
 
         let nsfw = ReviewFilter(order: .nsfw, sort: .descending)
-        #expect(queryItems(in: client.reviewURL(page: 1, filter: nsfw))["order"] == "nsfw")
-        #expect(queryItems(in: client.reviewURL(page: 1, filter: nsfw))["sort"] == "desc")
+        #expect(try queryItems(in: client.reviewURL(page: 1, filter: nsfw))["order"] == "nsfw")
+        #expect(try queryItems(in: client.reviewURL(page: 1, filter: nsfw))["sort"] == "desc")
+
+        let productURL = try DLsiteMetadataClient.productURL(for: "RJ01649840")
+        #expect(productURL.absoluteString == "https://www.dlsite.com/maniax/api/=/product.json?workno=RJ01649840")
+        let ajaxURL = try DLsiteMetadataClient.ajaxURL(for: "RJ01649840")
+        #expect(ajaxURL.absoluteString == "https://www.dlsite.com/maniax/product/info/ajax?product_id=RJ01649840")
 
         let markData = try JSONEncoder().encode(MarkWorkRequest(workID: 1542155, progress: "marked"))
         let markJSON = try #require(try JSONSerialization.jsonObject(with: markData) as? [String: Any])

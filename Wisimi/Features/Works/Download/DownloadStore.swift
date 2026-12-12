@@ -53,7 +53,7 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
     @ObservationIgnored var tasks: [UUID: URLSessionDownloadTask] = [:]
     @ObservationIgnored var coverTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var session: URLSession!
-    @ObservationIgnored var coverSession: URLSession!
+    @ObservationIgnored var coverSession: URLSession?
     @ObservationIgnored let directory: URL
     @ObservationIgnored let library: LocalWorkLibrary?
     @ObservationIgnored let availableCapacityProvider: () -> Int64?

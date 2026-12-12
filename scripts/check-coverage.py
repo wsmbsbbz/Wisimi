@@ -39,6 +39,7 @@ REQUIRED_CORE_PACKAGE_MODULES = (
     "AcousticChunker.swift",
     "DownloadQueueCore.swift",
     "HybridSubtitleAligner.swift",
+    "HybridSubtitleAligner+Alignment.swift",
     "JapanesePhoneticTokenizer.swift",
     "OpenRouterCatalogService.swift",
     "PlaybackQueueModels.swift",

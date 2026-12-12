@@ -77,7 +77,7 @@ extension DownloadStore {
         guard !hasPendingCover else { return }
         let ext = DownloadQueueCore.safeCoverExtension(from: coverURL)
         let coverFilename = "cover.\(ext)"
-        let coverSession = self.coverSession!
+        guard let coverSession = self.coverSession else { return }
         coverTasks[localWorkID] = Task { [weak self] in
             defer { self?.coverTasks.removeValue(forKey: localWorkID) }
             do {

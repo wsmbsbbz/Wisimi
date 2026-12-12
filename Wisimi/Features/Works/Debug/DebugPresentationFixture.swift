@@ -80,7 +80,10 @@ nonisolated private final class DebugSheetProtocol: URLProtocol, @unchecked Send
     }
 
     override func startLoading() {
-        let url = request.url!
+        guard let url = request.url else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
         if url.path.hasSuffix("remove-works-from-playlist") {
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
@@ -99,7 +102,10 @@ nonisolated private final class DebugSheetProtocol: URLProtocol, @unchecked Send
                 : [#"{"id":"rain","name":"雨声","privacy":0,"description":"","works_count":5,"exist":false}"#]
             json = #"{"playlists":[\#(rows.joined(separator: ","))],"pagination":{"currentPage":\#(page),"pageSize":3,"totalCount":4}}"#
         }
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        guard let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+            return
+        }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(json.utf8))
         client?.urlProtocolDidFinishLoading(self)
