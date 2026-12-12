@@ -1,4 +1,5 @@
 import Foundation
+import WisimiCore
 
 struct PlaybackQueueItem: Identifiable, Sendable {
     let id: UUID
@@ -8,6 +9,7 @@ struct PlaybackQueueItem: Identifiable, Sendable {
     let workTitle: String
     let circleName: String
     let coverURL: URL?
+    let onlineWorkID: Int?
 
     init(
         id: UUID = UUID(),
@@ -16,7 +18,8 @@ struct PlaybackQueueItem: Identifiable, Sendable {
         workReference: WorkReference?,
         workTitle: String,
         circleName: String,
-        coverURL: URL?
+        coverURL: URL?,
+        onlineWorkID: Int? = nil
     ) {
         self.id = id
         self.track = track
@@ -25,6 +28,7 @@ struct PlaybackQueueItem: Identifiable, Sendable {
         self.workTitle = workTitle
         self.circleName = circleName
         self.coverURL = coverURL
+        self.onlineWorkID = onlineWorkID
     }
 
     static func makeItems(
@@ -48,12 +52,14 @@ struct PlaybackQueueItem: Identifiable, Sendable {
     static func collectItems(
         from nodes: [TrackNode],
         siblings: [TrackNode],
-        work: WorkPresentation
+        work: WorkPresentation,
+        onlineWorkID: Int? = nil
     ) -> [PlaybackQueueItem] {
+        let resolvedOnlineID = onlineWorkID ?? work.reference.onlineID
         var result: [PlaybackQueueItem] = []
         for node in nodes {
             if let children = node.children {
-                result.append(contentsOf: collectItems(from: children, siblings: children, work: work))
+                result.append(contentsOf: collectItems(from: children, siblings: children, work: work, onlineWorkID: resolvedOnlineID))
             } else if node.isPlayable, node.playbackURL != nil {
                 result.append(PlaybackQueueItem(
                     track: node,
@@ -61,7 +67,8 @@ struct PlaybackQueueItem: Identifiable, Sendable {
                     workReference: work.reference,
                     workTitle: work.title,
                     circleName: work.circle ?? "",
-                    coverURL: work.coverURL
+                    coverURL: work.coverURL,
+                    onlineWorkID: resolvedOnlineID
                 ))
             }
         }
@@ -70,19 +77,20 @@ struct PlaybackQueueItem: Identifiable, Sendable {
 }
 
 extension WorkAudioPlayer {
-    func enqueueNext(nodes: [TrackNode], siblings: [TrackNode], work: WorkPresentation) {
-        let items = PlaybackQueueItem.collectItems(from: nodes, siblings: siblings, work: work)
+    func enqueueNext(nodes: [TrackNode], siblings: [TrackNode], work: WorkPresentation, onlineWorkID: Int? = nil) {
+        let items = PlaybackQueueItem.collectItems(from: nodes, siblings: siblings, work: work, onlineWorkID: onlineWorkID)
         insertItemsAfterCurrent(items)
     }
 
-    func appendToQueue(nodes: [TrackNode], siblings: [TrackNode], work: WorkPresentation) {
-        let items = PlaybackQueueItem.collectItems(from: nodes, siblings: siblings, work: work)
+    func appendToQueue(nodes: [TrackNode], siblings: [TrackNode], work: WorkPresentation, onlineWorkID: Int? = nil) {
+        let items = PlaybackQueueItem.collectItems(from: nodes, siblings: siblings, work: work, onlineWorkID: onlineWorkID)
         appendItemsToEnd(items)
     }
 
     func jumpToQueueItem(id: UUID) {
         guard let index = queueItems.firstIndex(where: { $0.id == id }) else { return }
         if sleepTimer == .endOfTrack { setSleepTimer(.off) }
+        flushCurrentWorkProgress()
         replaceQueue(queueItems, currentIndex: index, syncContext: true)
         resetOpenRouterSession()
         loadCurrent(siblings: siblings, autoPlay: true)
@@ -106,6 +114,7 @@ extension WorkAudioPlayer {
     func removeQueueItem(id: UUID) {
         guard let removeIndex = queueItems.firstIndex(where: { $0.id == id }) else { return }
         if removeIndex == currentIndex {
+            flushCurrentWorkProgress()
             var updated = queueItems
             updated.remove(at: removeIndex)
             if updated.isEmpty {
@@ -128,6 +137,45 @@ extension WorkAudioPlayer {
     func clearUpcomingQueue() {
         guard queueItems.indices.contains(currentIndex) else { return }
         replaceQueue([queueItems[currentIndex]], currentIndex: 0)
+    }
+
+    func previous() {
+        guard !queueItems.isEmpty else { return }
+        if sleepTimer == .endOfTrack { setSleepTimer(.off) }
+        flushCurrentWorkProgress()
+        replaceQueue(queueItems, currentIndex: max(currentIndex - 1, 0), syncContext: true)
+        loadCurrent(siblings: siblings, autoPlay: true)
+    }
+
+    func next(flushingCurrentWorkProgress: Bool = true) {
+        if sleepTimer == .endOfTrack { setSleepTimer(.off) }
+        guard currentIndex + 1 < queueItems.count else {
+            pauseCurrent(flushingWorkProgress: flushingCurrentWorkProgress)
+            return
+        }
+        if flushingCurrentWorkProgress {
+            flushCurrentWorkProgress()
+        }
+        replaceQueue(queueItems, currentIndex: currentIndex + 1, syncContext: true)
+        loadCurrent(siblings: siblings, autoPlay: true)
+    }
+
+    func skipBackward(seconds: TimeInterval = 15) {
+        let target = PlayerTimelineIndex.skipTarget(from: position, delta: -abs(seconds), duration: duration)
+        seek(to: target)
+    }
+
+    func skipForward(seconds: TimeInterval = 15) {
+        let target = PlayerTimelineIndex.skipTarget(from: position, delta: abs(seconds), duration: duration)
+        seek(to: target)
+    }
+
+    func cycleRepeatMode() {
+        setRepeatMode(repeatMode.next)
+    }
+
+    func retryPlayback() {
+        loadCurrent(siblings: siblings, autoPlay: true, resumePosition: position)
     }
 
     private func insertItemsAfterCurrent(_ items: [PlaybackQueueItem]) {
@@ -154,6 +202,7 @@ extension WorkAudioPlayer {
     private func startQueue(with items: [PlaybackQueueItem]) {
         guard !items.isEmpty else { return }
         if sleepTimer == .endOfTrack { setSleepTimer(.off) }
+        flushCurrentWorkProgress()
         replaceQueue(items, currentIndex: 0, syncContext: true)
         resetOpenRouterSession()
         loadCurrent(siblings: siblings, autoPlay: true)

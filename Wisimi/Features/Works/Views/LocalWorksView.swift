@@ -203,70 +203,6 @@ struct LocalWorksView: View {
     }
 }
 
-private struct LocalDownloadStatusCard: View {
-    let summary: DownloadSummary
-    let downloads: DownloadStore
-    var localWorkID: UUID?
-
-    private var isWorkScoped: Bool { localWorkID != nil }
-
-    var body: some View {
-        InfoCard {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    Label(isWorkScoped ? "文件下载" : "后台下载", systemImage: "arrow.down.circle")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer(minLength: 8)
-                    Text(isWorkScoped ? summary.completionText : "\(summary.unfinishedWorkCount) 部未完成")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                }
-                if !summary.statusText.isEmpty {
-                    Text(summary.statusText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                if let progress = summary.progress {
-                    ProgressView(value: progress)
-                        .accessibilityLabel("\(isWorkScoped ? "作品下载进度" : "总下载进度") \(Int((progress * 100).rounded()))%")
-                } else if summary.count(.downloading) > 0 {
-                    HStack {
-                        ProgressView().controlSize(.small)
-                        Text("部分文件大小未知")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                ChipFlowLayout(spacing: 8) {
-                    if summary.count(.downloading) > 0 {
-                        Button(isWorkScoped ? "暂停全部" : "全部暂停", systemImage: "pause") {
-                            downloads.pauseAll(localWorkID: localWorkID)
-                        }
-                        .buttonStyle(.bordered)
-                        .frame(minHeight: 44)
-                    }
-                    if summary.count(.paused) > 0 {
-                        Button(isWorkScoped ? "继续全部" : "全部继续", systemImage: "play") {
-                            downloads.resumeAll(localWorkID: localWorkID)
-                        }
-                        .buttonStyle(.bordered)
-                        .frame(minHeight: 44)
-                    }
-                    if summary.count(.failed) > 0 {
-                        Button(isWorkScoped ? "重试失败项" : "重试失败", systemImage: "arrow.clockwise") {
-                            downloads.retryFailed(localWorkID: localWorkID)
-                        }
-                        .buttonStyle(.bordered)
-                        .frame(minHeight: 44)
-                    }
-                }
-                .disabled(!downloads.isReady)
-            }
-        }
-    }
-}
-
 struct LocalWorkDetailView: View {
     let id: UUID
     let source: WorkSource
@@ -276,6 +212,7 @@ struct LocalWorkDetailView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var downloads = DownloadStore.shared
     @State private var aiSubtitles = AISubtitleStore.shared
     @State private var loaded: SourceWork?
@@ -326,11 +263,29 @@ struct LocalWorkDetailView: View {
                                 isShowingAIQueueSheet = true
                             }
                         }
+                        let localResumeProgress = player.savedWorkProgress(onlineWorkID: onlineWorkID, localWorkID: id)
+                        let isActiveResumeWork = player.isActiveWork(onlineWorkID: onlineWorkID, localWorkID: id)
                         let candidates = playableCandidates(in: loaded.tracks)
                         let incompleteCount = candidates.filter(\.needsCompletion).count
                         let subtitleActionTitle: String? = candidates.isEmpty
                             ? nil
                             : (incompleteCount > 0 ? "AI 字幕" : "管理字幕")
+                        WorkResumeSection(
+                            progress: localResumeProgress,
+                            isActiveWork: isActiveResumeWork,
+                            onResume: { progress in
+                                player.resumeWork(
+                                    tracks: loaded.tracks,
+                                    work: loaded.work,
+                                    onlineWorkID: onlineWorkID,
+                                    progress: progress
+                                )
+                            },
+                            onClear: {
+                                player.clearWorkProgress(onlineWorkID: onlineWorkID, localWorkID: id)
+                            }
+                        )
+
                         InfoCard {
                             TrackBrowserView(
                                 work: loaded.work,
@@ -340,6 +295,8 @@ struct LocalWorkDetailView: View {
                                 player: player,
                                 localWorkID: id,
                                 downloadManagedWorkID: onlineWorkID != nil ? id : nil,
+                                resolvedOnlineWorkID: onlineWorkID,
+                                resumedProgress: isActiveResumeWork ? nil : localResumeProgress,
                                 onDeleteEntries: { entries in pendingEntriesDeletion = entries },
                                 onRequestAISubtitle: { track, forcedMode in
                                     openSubtitleSheet(for: loaded, selectedTracks: [track], forcedMode: forcedMode)
@@ -355,6 +312,11 @@ struct LocalWorkDetailView: View {
                         }
                     }
                     .padding()
+                    .animation(
+                        WorkResumeSection.containerAnimation(reduceMotion: reduceMotion),
+                        value: !player.isActiveWork(onlineWorkID: onlineWorkID, localWorkID: id)
+                            && player.savedWorkProgress(onlineWorkID: onlineWorkID, localWorkID: id) != nil
+                    )
                 }
                 .miniPlayerScrollInset()
             } else if let loadError {
@@ -368,6 +330,12 @@ struct LocalWorkDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    if !player.isActiveWork(onlineWorkID: onlineWorkID, localWorkID: id),
+                       player.savedWorkProgress(onlineWorkID: onlineWorkID, localWorkID: id) != nil {
+                        Button("清除收听记录", systemImage: "xmark.circle", role: .destructive) {
+                            player.clearWorkProgress(onlineWorkID: onlineWorkID, localWorkID: id)
+                        }
+                    }
                     Button("删除本地副本", systemImage: "trash", role: .destructive) { confirmsRemoval = true }
                 } label: {
                     Label("作品操作", systemImage: "ellipsis.circle")
@@ -528,8 +496,14 @@ struct LocalWorkDetailView: View {
             return
         }
         await aiSubtitles.removeSubtitlesForDeletedTracks(localWorkID: id, tracks: entries.map(\.track))
+        let resolvedOnlineID = onlineWorkID
         for entry in entries {
-            player.removeLocalWorkFromPlayback(id, trackID: entry.trackID)
+            player.removeLocalWorkFromPlayback(
+                id,
+                onlineWorkID: resolvedOnlineID,
+                trackID: entry.trackID,
+                trackTitle: entry.track.title
+            )
         }
         if downloads.savedWork(localWorkID: id) == nil {
             do {
@@ -550,13 +524,14 @@ struct LocalWorkDetailView: View {
         guard !isRemoving else { return }
         isRemoving = true
         defer { isRemoving = false }
+        let resolvedOnlineID = onlineWorkID
         do {
             aiSubtitles.cancelJobs(forLocalWork: id)
             if downloads.savedWork(localWorkID: id) != nil {
                 downloads.removeWork(localWorkID: id)
             }
             try await source.library.remove(id)
-            player.removeLocalWorkFromPlayback(id)
+            player.removeLocalWorkFromPlayback(id, onlineWorkID: resolvedOnlineID)
             onDeleted()
             dismiss()
         } catch {

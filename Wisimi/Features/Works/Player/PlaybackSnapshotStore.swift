@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import OSLog
 import WisimiCore
 
@@ -19,13 +20,16 @@ nonisolated struct PlaybackSnapshot: Codable, Sendable {
     }
 }
 
+@Observable
 @MainActor
 final class PlaybackSnapshotStore {
-    private nonisolated static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "PlaybackSnapshotStore")
+    nonisolated static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "PlaybackSnapshotStore")
 
-    private let defaults: UserDefaults
-    private let key: String
+    let defaults: UserDefaults
+    let key: String
     private let repeatModeKey = "Wisimi.playbackRepeatMode"
+    var workProgressRevision = 0
+    @ObservationIgnored var cachedWorkProgressIndex: WorkPlaybackProgressIndex?
 
     init(
         defaults: UserDefaults = .standard,

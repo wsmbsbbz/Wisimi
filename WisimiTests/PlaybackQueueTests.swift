@@ -138,4 +138,125 @@ struct PlaybackQueueTests {
         #expect(restoredPlayer.sleepTimer == .off)
         #expect(restoredPlayer.playbackState == .paused)
     }
+
+    @Test func perWorkProgressFlushesResumesAndAutoClears() throws {
+        let (player, defaults, suite) = Self.makeIsolatedPlayer()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let workA = Self.makeWork(id: 501, title: "作品甲", circle: "社团甲")
+        let workB = Self.makeWork(id: 502, title: "作品乙", circle: "社团乙")
+        let a1 = try Self.makeTrack(id: "a1", title: "01_序曲.mp3")
+        let a2 = try Self.makeTrack(id: "a2", title: "02_本篇.mp3")
+        let aFolder = try Self.makeFolder(id: "af", title: "正篇", children: [a1, a2])
+        let b1 = try Self.makeTrack(id: "b1", title: "B1_开始.mp3")
+
+        // Play Work A inside nested folder, advance to 45s, then switch to Work B
+        player.play(queue: [a1, a2], start: a1, siblings: [a1, a2], work: workA, onlineWorkID: 501)
+        player.updatePlaybackProgress(position: 45, duration: 120)
+        #expect(player.isActiveWork(onlineWorkID: 501, localWorkID: nil))
+
+        player.play(queue: [b1], start: b1, siblings: [b1], work: workB, onlineWorkID: 502)
+        #expect(!player.isActiveWork(onlineWorkID: 501, localWorkID: nil))
+        let savedA = try #require(player.savedWorkProgress(onlineWorkID: 501, localWorkID: nil))
+        #expect(savedA.trackID == a1.id)
+        #expect(savedA.position == 45)
+        #expect(savedA.duration == 120)
+
+        // Switching to a local representation that shares onlineWorkID marks it active and resolves by title fallback
+        let localID = UUID()
+        let localA1 = try Self.makeTrack(id: "local-path-01", title: "01_序曲.mp3")
+        let localWork = WorkPresentation(
+            reference: .local(localID),
+            title: "作品甲",
+            circle: "社团甲",
+            duration: 240,
+            rating: nil,
+            sales: nil,
+            catalogCode: nil,
+            hasSubtitle: false,
+            coverURL: nil,
+            tags: [],
+            voiceActors: []
+        )
+        let didResume = player.resumeWork(tracks: [aFolder.children != nil ? localA1 : localA1], work: localWork, onlineWorkID: 501, progress: savedA)
+        #expect(didResume)
+        #expect(player.isActiveWork(onlineWorkID: 501, localWorkID: nil))
+        #expect(player.isActiveWork(onlineWorkID: nil, localWorkID: localID))
+        #expect(player.currentTrack?.id == localA1.id)
+
+        // Nested folder resolution works directly when original folder hierarchy is passed
+        player.play(queue: [b1], start: b1, siblings: [b1], work: workB, onlineWorkID: 502)
+        let savedFromLocal = try #require(player.savedWorkProgress(onlineWorkID: 501, localWorkID: localID))
+        #expect(player.resumeWork(tracks: [aFolder], work: workA, onlineWorkID: 501, progress: savedFromLocal))
+        #expect(player.currentTrack?.id == a1.id)
+
+        // Completing final track of Work A in a cross-work queue clears Work A's saved breakpoint automatically
+        player.enqueueNext(nodes: [b1], siblings: [b1], work: workB, onlineWorkID: 502)
+        player.jumpToQueueItem(id: player.queueItems[1].id) // jump to a2 (final track of Work A)
+        player.updatePlaybackProgress(position: 118, duration: 120)
+        player.trackDidEnd()
+        #expect(player.workReference == .asmrOne(502))
+        #expect(player.savedWorkProgress(onlineWorkID: 501, localWorkID: localID) == nil)
+
+        // End-of-track sleep timer on final track of current work also clears progress
+        player.updatePlaybackProgress(position: 50, duration: 120)
+        player.savePlayback(force: true)
+        #expect(player.savedWorkProgress(onlineWorkID: 502, localWorkID: nil) != nil)
+        player.setSleepTimer(.endOfTrack)
+        player.trackDidEnd()
+        #expect(player.savedWorkProgress(onlineWorkID: 502, localWorkID: nil) == nil)
+
+        // Removing local track or entire local work clears matching shared checkpoint
+        player.play(queue: [localA1], start: localA1, siblings: [localA1], work: localWork, onlineWorkID: 501)
+        player.updatePlaybackProgress(position: 35, duration: 120)
+        player.savePlayback(force: true)
+        #expect(player.savedWorkProgress(onlineWorkID: 501, localWorkID: localID) != nil)
+        player.removeLocalWorkFromPlayback(localID, onlineWorkID: 501, trackID: "non-matching", trackTitle: nil)
+        #expect(player.savedWorkProgress(onlineWorkID: 501, localWorkID: localID) != nil)
+        player.removeLocalWorkFromPlayback(localID, onlineWorkID: 501, trackID: localA1.id, trackTitle: localA1.title)
+        #expect(player.savedWorkProgress(onlineWorkID: 501, localWorkID: localID) == nil)
+    }
+
+    @Test func trackCompletionDoesNotRewriteUnknownDurationOrEarlyEndedWorkProgress() throws {
+        let (player, defaults, suite) = Self.makeIsolatedPlayer()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let unknownDurationJSON = """
+        {"id":"u1","title":"unknown.mp3","type":"audio","mediaStreamUrl":"file:///tmp/u1.mp3"}
+        """
+        let u1 = try JSONDecoder().decode(TrackNode.self, from: Data(unknownDurationJSON.utf8))
+        let workU = Self.makeWork(id: 601, title: "未知时长作品", circle: "社团U")
+
+        // Completing a track with duration == nil at end of queue must keep progress cleared
+        player.play(queue: [u1], start: u1, siblings: [u1], work: workU, onlineWorkID: 601)
+        player.updatePlaybackProgress(position: 40, duration: 0)
+        player.savePlayback(force: true)
+        #expect(player.savedWorkProgress(onlineWorkID: 601, localWorkID: nil) != nil)
+        player.trackDidEnd()
+        #expect(player.savedWorkProgress(onlineWorkID: 601, localWorkID: nil) == nil)
+
+        // Completing a work with metadata duration >> position before advancing to next queued work must not resurrect progress
+        let workM = Self.makeWork(id: 602, title: "虚高时长作品", circle: "社团M")
+        let workNext = Self.makeWork(id: 603, title: "下一作品", circle: "社团N")
+        let m1 = try Self.makeTrack(id: "m1", title: "m1.mp3")
+        let n1 = try Self.makeTrack(id: "n1", title: "n1.mp3")
+
+        player.play(queue: [m1], start: m1, siblings: [m1], work: workM, onlineWorkID: 602)
+        player.enqueueNext(nodes: [n1], siblings: [n1], work: workNext, onlineWorkID: 603)
+        player.updatePlaybackProgress(position: 50, duration: 120)
+        player.savePlayback(force: true)
+        #expect(player.savedWorkProgress(onlineWorkID: 602, localWorkID: nil) != nil)
+
+        player.trackDidEnd()
+        #expect(player.workReference == .asmrOne(603))
+        #expect(player.savedWorkProgress(onlineWorkID: 602, localWorkID: nil) == nil)
+
+        // End-of-track sleep timer on an unknown-duration track must likewise keep progress cleared
+        player.play(queue: [u1], start: u1, siblings: [u1], work: workU, onlineWorkID: 601)
+        player.updatePlaybackProgress(position: 42, duration: 0)
+        player.savePlayback(force: true)
+        player.setSleepTimer(.endOfTrack)
+        player.trackDidEnd()
+        #expect(player.savedWorkProgress(onlineWorkID: 601, localWorkID: nil) == nil)
+    }
 }

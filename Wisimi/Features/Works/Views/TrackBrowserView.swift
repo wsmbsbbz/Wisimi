@@ -10,6 +10,8 @@ struct TrackBrowserView: View {
     let player: WorkAudioPlayer
     var localWorkID: UUID?
     var downloadManagedWorkID: UUID?
+    var resolvedOnlineWorkID: Int?
+    var resumedProgress: WorkPlaybackProgress?
     var onOpenLocalLibrary: (() -> Void)?
     var onDeleteEntries: (([DownloadEntry]) -> Void)?
     var onRequestAISubtitle: ((TrackNode, AISubtitleTaskMode?) -> Void)?
@@ -34,6 +36,8 @@ struct TrackBrowserView: View {
         player: WorkAudioPlayer,
         localWorkID: UUID? = nil,
         downloadManagedWorkID: UUID? = nil,
+        resolvedOnlineWorkID: Int? = nil,
+        resumedProgress: WorkPlaybackProgress? = nil,
         onOpenLocalLibrary: (() -> Void)? = nil,
         onDeleteEntries: (([DownloadEntry]) -> Void)? = nil,
         onRequestAISubtitle: ((TrackNode, AISubtitleTaskMode?) -> Void)? = nil,
@@ -49,6 +53,8 @@ struct TrackBrowserView: View {
         self.player = player
         self.localWorkID = localWorkID
         self.downloadManagedWorkID = downloadManagedWorkID
+        self.resolvedOnlineWorkID = resolvedOnlineWorkID
+        self.resumedProgress = resumedProgress
         self.onOpenLocalLibrary = onOpenLocalLibrary
         self.onDeleteEntries = onDeleteEntries
         self.onRequestAISubtitle = onRequestAISubtitle
@@ -142,10 +148,19 @@ struct TrackBrowserView: View {
                 let aiRecord = localWorkID.flatMap { aiSubtitles.record(localWorkID: $0, track: item.node) }
                 let hasAISubtitle = matchedSubtitles.preferredAI != nil || aiRecord != nil
                 let aiJob = localWorkID.flatMap { aiSubtitles.activeJob(localWorkID: $0, track: item.node) }
+                let resumeTimestampText: String? = {
+                    guard let resumedProgress,
+                          item.node.isPlayable,
+                          item.node.id == resumedProgress.trackID || item.node.title == resumedProgress.trackTitle else {
+                        return nil
+                    }
+                    return resumedProgress.formattedPosition
+                }()
                 let row = TrackBrowserNode(
                     item: item,
                     status: support.rowStatus(for: item.node),
                     subtitleBadge: support.subtitleBadge(for: item.node),
+                    resumeTimestampText: resumeTimestampText,
                     localEntry: localEntry,
                     localWorkID: localWorkID,
                     hasAISubtitle: hasAISubtitle,
@@ -156,10 +171,20 @@ struct TrackBrowserView: View {
                     onRequestAISubtitle: onRequestAISubtitle,
                     onDeleteAISubtitle: deleteAISubtitle,
                     onEnqueueNext: { node in
-                        player.enqueueNext(nodes: [node], siblings: support.currentItems, work: work)
+                        player.enqueueNext(
+                            nodes: [node],
+                            siblings: support.currentItems,
+                            work: work,
+                            onlineWorkID: onlineWork?.id ?? resolvedOnlineWorkID
+                        )
                     },
                     onAppendToQueue: { node in
-                        player.appendToQueue(nodes: [node], siblings: support.currentItems, work: work)
+                        player.appendToQueue(
+                            nodes: [node],
+                            siblings: support.currentItems,
+                            work: work,
+                            onlineWorkID: onlineWork?.id ?? resolvedOnlineWorkID
+                        )
                     },
                     openFolder: openFolder,
                     previewItem: { previewItem in
@@ -177,7 +202,13 @@ struct TrackBrowserView: View {
                         support.toggleSelection([node], selection: &updatedSelection)
                         selection = updatedSelection
                     } else {
-                        player.play(queue: support.playableItems, start: node, siblings: support.currentItems, work: work)
+                        player.play(
+                            queue: support.playableItems,
+                            start: node,
+                            siblings: support.currentItems,
+                            work: work,
+                            onlineWorkID: onlineWork?.id ?? resolvedOnlineWorkID
+                        )
                     }
                 }
 
