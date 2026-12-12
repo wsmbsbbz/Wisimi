@@ -10,6 +10,7 @@ struct WorkDetailView: View {
     let onOpenWork: (WorkReference) -> Void
     var onOpenLocalLibrary: (() -> Void)?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var downloads = DownloadStore.shared
     @State private var pageState: WorkDetailPageState
     @State private var similarWorks: SimilarWorksState
@@ -56,7 +57,16 @@ struct WorkDetailView: View {
                             }
                         }
 
-                        if let saved = downloads.savedWork(id: work.id),
+                        let localSavedWork = downloads.savedWork(id: work.id)
+                        let isActiveResumeWork = player.isActiveWork(
+                            onlineWorkID: work.id,
+                            localWorkID: localSavedWork?.localWorkID
+                        )
+                        let workResumeProgress = player.savedWorkProgress(
+                            onlineWorkID: work.id,
+                            localWorkID: localSavedWork?.localWorkID
+                        )
+                        if let saved = localSavedWork,
                            let summary = downloads.summary(forLocalWork: saved.localWorkID) {
                             InfoCard {
                                 ViewThatFits(in: .horizontal) {
@@ -73,6 +83,25 @@ struct WorkDetailView: View {
                             }
                         }
 
+                        WorkResumeSection(
+                            progress: workResumeProgress,
+                            isActiveWork: isActiveResumeWork,
+                            onResume: { progress in
+                                player.resumeWork(
+                                    tracks: pageState.tracks,
+                                    work: work.presentation,
+                                    onlineWorkID: work.id,
+                                    progress: progress
+                                )
+                            },
+                            onClear: {
+                                player.clearWorkProgress(
+                                    onlineWorkID: work.id,
+                                    localWorkID: localSavedWork?.localWorkID
+                                )
+                            }
+                        )
+
                         InfoCard {
                             TrackBrowserView(
                                 work: work.presentation,
@@ -81,6 +110,7 @@ struct WorkDetailView: View {
                                 currentPath: $pageState.currentPath,
                                 isPathMenuExpanded: $pageState.isPathMenuExpanded,
                                 player: player,
+                                resumedProgress: isActiveResumeWork ? nil : workResumeProgress,
                                 onOpenLocalLibrary: onOpenLocalLibrary
                             )
                         }
@@ -99,6 +129,16 @@ struct WorkDetailView: View {
                     }
                     .padding()
                     .scrollTargetLayout()
+                    .animation(
+                        WorkResumeSection.containerAnimation(reduceMotion: reduceMotion),
+                        value: !player.isActiveWork(
+                            onlineWorkID: pageState.work?.id ?? workID,
+                            localWorkID: downloads.savedWork(id: pageState.work?.id ?? workID)?.localWorkID
+                        ) && player.savedWorkProgress(
+                            onlineWorkID: pageState.work?.id ?? workID,
+                            localWorkID: downloads.savedWork(id: pageState.work?.id ?? workID)?.localWorkID
+                        ) != nil
+                    )
                 }
                 .miniPlayerScrollInset()
                 .scrollPosition($scrollPosition)
@@ -110,6 +150,21 @@ struct WorkDetailView: View {
         }
         .navigationTitle("作品详情")
         .navigationBarTitleDisplayMode(.inline)
+        .workResumeToolbarMenu(
+            isVisible: !player.isActiveWork(
+                onlineWorkID: pageState.work?.id ?? workID,
+                localWorkID: downloads.savedWork(id: pageState.work?.id ?? workID)?.localWorkID
+            ) && player.savedWorkProgress(
+                onlineWorkID: pageState.work?.id ?? workID,
+                localWorkID: downloads.savedWork(id: pageState.work?.id ?? workID)?.localWorkID
+            ) != nil
+        ) {
+            let resolvedID = pageState.work?.id ?? workID
+            player.clearWorkProgress(
+                onlineWorkID: resolvedID,
+                localWorkID: downloads.savedWork(id: resolvedID)?.localWorkID
+            )
+        }
         .task {
             await loadDetail(force: false)
         }

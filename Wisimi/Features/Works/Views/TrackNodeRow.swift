@@ -30,19 +30,30 @@ struct TrackNodeRow: View {
     let track: TrackNode
     var status: TrackRowActivityStatus?
     var subtitleBadge: String?
+    var resumeTimestampText: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if typeSize.isAccessibilitySize, let status {
+            if typeSize.isAccessibilitySize, status != nil || resumeTimestampText != nil {
                 mainRow
-                statusLabel(status)
+                if let status {
+                    statusLabel(status)
+                }
+                if let resumeTimestampText {
+                    resumeHintLabel(resumeTimestampText)
+                }
             } else {
                 HStack(alignment: .center, spacing: 12) {
                     mainRow
                     if let status {
                         statusLabel(status)
+                    } else if let resumeTimestampText {
+                        resumeHintLabel(resumeTimestampText)
                     }
+                }
+                if status != nil, let resumeTimestampText {
+                    resumeHintLabel(resumeTimestampText)
                 }
             }
 
@@ -97,6 +108,15 @@ struct TrackNodeRow: View {
             }
             Spacer(minLength: 0)
         }
+    }
+
+    private func resumeHintLabel(_ timestamp: String) -> some View {
+        Label(timestamp, systemImage: "clock.arrow.circlepath")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.tint)
+            .lineLimit(1)
+            .layoutPriority(1)
+            .accessibilityLabel("上次播放至 \(timestamp)")
     }
 
     private func statusLabel(_ status: TrackRowActivityStatus) -> some View {

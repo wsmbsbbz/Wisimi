@@ -105,7 +105,7 @@ extension WorkAudioPlayer {
         }
     }
 
-    func syncProgress() {
+    func syncProgress(flushingWorkProgress: Bool = true) {
         guard !stopIfSleepTimerExpired() else { return }
         let sampledPosition = isSeekingPlayer ? position : player.currentTime().seconds
         let nextModel = PlaybackProgressState(
@@ -138,7 +138,7 @@ extension WorkAudioPlayer {
         }
         syncNarration()
         prefetchUpcomingNarration()
-        savePlayback()
+        savePlayback(flushingWorkProgress: flushingWorkProgress)
     }
 
     func updateSubtitle() {
@@ -148,7 +148,7 @@ extension WorkAudioPlayer {
         }
     }
 
-    func savePlayback(force: Bool = false) {
+    func savePlayback(force: Bool = false, flushingWorkProgress: Bool = true) {
         guard let workReference, let currentTrack else { return }
         guard force || abs(position - lastSavedPosition) >= 5 || lastSavedPosition < 0 else { return }
         lastSavedPosition = position
@@ -162,6 +162,9 @@ extension WorkAudioPlayer {
             coverURL: workReference.onlineID == nil ? nil : coverURL?.absoluteString
         )
         snapshotStore.save(snapshot)
+        if flushingWorkProgress {
+            flushCurrentWorkProgress()
+        }
     }
 
     func restorePlayback() async {
@@ -172,7 +175,13 @@ extension WorkAudioPlayer {
               snapshotStore.hasUnchangedData(rawData),
               let context = Self.playbackContext(for: snapshot.trackID, in: loaded.tracks) else { return }
         let restoredCover = loaded.work.coverURL ?? (reference.onlineID == nil ? nil : snapshot.coverURL.flatMap(URL.init(string:)))
-        applyRestoredPlayback(context: context, work: loaded.work, coverURL: restoredCover, resumePosition: snapshot.position)
+        applyRestoredPlayback(
+            context: context,
+            work: loaded.work,
+            coverURL: restoredCover,
+            onlineWorkID: loaded.onlineWorkID,
+            resumePosition: snapshot.position
+        )
     }
 
     static func playbackContext(for trackID: String, in nodes: [TrackNode]) -> (queue: [TrackNode], siblings: [TrackNode], index: Int)? {
@@ -202,7 +211,8 @@ extension WorkAudioPlayer {
         ) {
         case .stopAtEndOfTrack:
             setSleepTimer(.off)
-            pauseCurrent()
+            let finishedWork = clearWorkProgressIfFinishedInQueue()
+            pauseCurrent(flushingWorkProgress: !finishedWork)
         case .repeatCurrentTrack:
             seek(to: 0)
             if !playbackState.wantsPlayback {
@@ -211,7 +221,8 @@ extension WorkAudioPlayer {
                 player.play()
             }
         case .advanceToNextTrack:
-            next()
+            let finishedWork = clearWorkProgressIfFinishedInQueue()
+            next(flushingCurrentWorkProgress: !finishedWork)
         }
     }
 
@@ -226,16 +237,16 @@ extension WorkAudioPlayer {
         activateAudioSession()
     }
 
-    func pauseCurrent(preservingInterruption: Bool = false) {
+    func pauseCurrent(preservingInterruption: Bool = false, flushingWorkProgress: Bool = true) {
         if !preservingInterruption { wasPlayingBeforeInterruption = false }
         updatePlaybackProgress(state: playbackState.receiving(.pause))
         player.pause()
         setNarrationState(narrationSettings.isEnabled ? .enabled : .off)
         stopNarration(clearLast: true)
         cancelPrefetchTasks()
-        syncProgress()
+        syncProgress(flushingWorkProgress: flushingWorkProgress)
         updateNowPlaying()
-        savePlayback(force: true)
+        savePlayback(force: true, flushingWorkProgress: flushingWorkProgress)
     }
 
     func failPlayback(_ message: String) {

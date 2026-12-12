@@ -5,6 +5,7 @@ struct TrackBrowserNode: View {
     let item: TrackDisplayItem
     let status: TrackRowActivityStatus?
     let subtitleBadge: String?
+    var resumeTimestampText: String?
     let localEntry: DownloadEntry?
     let localWorkID: UUID?
     let hasAISubtitle: Bool
@@ -42,11 +43,21 @@ struct TrackBrowserNode: View {
     private var rowContent: some View {
         if let action {
             Button(action: action) {
-                TrackNodeRow(track: item.node, status: status, subtitleBadge: subtitleBadge)
+                TrackNodeRow(
+                    track: item.node,
+                    status: status,
+                    subtitleBadge: subtitleBadge,
+                    resumeTimestampText: resumeTimestampText
+                )
             }
             .buttonStyle(PressFeedbackButtonStyle())
         } else {
-            TrackNodeRow(track: item.node, status: status, subtitleBadge: subtitleBadge)
+            TrackNodeRow(
+                track: item.node,
+                status: status,
+                subtitleBadge: subtitleBadge,
+                resumeTimestampText: resumeTimestampText
+            )
         }
     }
 
