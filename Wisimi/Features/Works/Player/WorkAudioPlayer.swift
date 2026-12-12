@@ -159,9 +159,17 @@ final class WorkAudioPlayer {
         workReference?.localID != nil && currentTrack?.playbackURL != nil
     }
 
-    func play(queue: [TrackNode], start track: TrackNode, siblings: [TrackNode], work: WorkPresentation) {
+    func play(
+        queue: [TrackNode],
+        start track: TrackNode,
+        siblings: [TrackNode],
+        work: WorkPresentation,
+        onlineWorkID: Int? = nil
+    ) {
         guard let index = queue.firstIndex(where: { $0.id == track.id }), queue[index].playbackURL != nil else { return }
         if sleepTimer == .endOfTrack { setSleepTimer(.off) }
+        flushCurrentWorkProgress()
+        let resolvedOnlineID = onlineWorkID ?? work.reference.onlineID
         queueItems = queue.map { item in
             PlaybackQueueItem(
                 track: item,
@@ -169,7 +177,8 @@ final class WorkAudioPlayer {
                 workReference: work.reference,
                 workTitle: work.title,
                 circleName: work.circle ?? "",
-                coverURL: work.coverURL
+                coverURL: work.coverURL,
+                onlineWorkID: resolvedOnlineID
             )
         }
         currentIndex = index
@@ -178,7 +187,12 @@ final class WorkAudioPlayer {
         loadCurrent(siblings: siblings, autoPlay: true)
     }
 
-    func removeLocalWorkFromPlayback(_ id: UUID, trackID: String? = nil) {
+    func removeLocalWorkFromPlayback(
+        _ id: UUID,
+        onlineWorkID: Int? = nil,
+        trackID: String? = nil,
+        trackTitle: String? = nil
+    ) {
         let targetRef = WorkReference.local(id)
         if let current = currentQueueItem, current.workReference == targetRef {
             if let trackID, current.track.id != trackID {
@@ -214,6 +228,12 @@ final class WorkAudioPlayer {
             }
         }
         snapshotStore.clearIfMatchesLocalWork(id, trackID: trackID)
+        snapshotStore.clearWorkProgressIfMatches(
+            localWorkID: id,
+            onlineWorkID: onlineWorkID,
+            trackID: trackID,
+            trackTitle: trackTitle
+        )
     }
 
     func togglePlayback() {
@@ -224,47 +244,10 @@ final class WorkAudioPlayer {
         }
     }
 
-    func previous() {
-        guard !queueItems.isEmpty else { return }
-        if sleepTimer == .endOfTrack { setSleepTimer(.off) }
-        currentIndex = max(currentIndex - 1, 0)
-        applyCurrentQueueItemContext()
-        loadCurrent(siblings: siblings, autoPlay: true)
-    }
-
-    func next() {
-        if sleepTimer == .endOfTrack { setSleepTimer(.off) }
-        guard currentIndex + 1 < queueItems.count else {
-            pauseCurrent()
-            return
-        }
-        currentIndex += 1
-        applyCurrentQueueItemContext()
-        loadCurrent(siblings: siblings, autoPlay: true)
-    }
-
-    func skipBackward(seconds: TimeInterval = 15) {
-        let target = PlayerTimelineIndex.skipTarget(from: position, delta: -abs(seconds), duration: duration)
-        seek(to: target)
-    }
-
-    func skipForward(seconds: TimeInterval = 15) {
-        let target = PlayerTimelineIndex.skipTarget(from: position, delta: abs(seconds), duration: duration)
-        seek(to: target)
-    }
-
     func setRepeatMode(_ mode: PlaybackRepeatMode) {
         guard repeatMode != mode else { return }
         repeatMode = mode
         snapshotStore.saveRepeatMode(mode)
-    }
-
-    func cycleRepeatMode() {
-        setRepeatMode(repeatMode.next)
-    }
-
-    func retryPlayback() {
-        loadCurrent(siblings: siblings, autoPlay: true, resumePosition: position)
     }
 
     func applyCurrentQueueItemContext() {
@@ -418,8 +401,10 @@ final class WorkAudioPlayer {
         context: (queue: [TrackNode], siblings: [TrackNode], index: Int),
         work: WorkPresentation,
         coverURL: URL?,
+        onlineWorkID: Int? = nil,
         resumePosition: TimeInterval
     ) {
+        let resolvedOnlineID = onlineWorkID ?? work.reference.onlineID
         queueItems = context.queue.map { track in
             PlaybackQueueItem(
                 track: track,
@@ -427,7 +412,8 @@ final class WorkAudioPlayer {
                 workReference: work.reference,
                 workTitle: work.title,
                 circleName: work.circle ?? "",
-                coverURL: coverURL
+                coverURL: coverURL,
+                onlineWorkID: resolvedOnlineID
             )
         }
         siblings = context.siblings

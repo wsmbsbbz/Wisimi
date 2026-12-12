@@ -49,7 +49,8 @@ struct DebugLaunchConfig {
             screen == "local-detail" ||
             screen?.hasPrefix("downloads") == true ||
             screen == "download-local-detail" ||
-            screen == "ai-subtitle-sheet"
+            screen == "ai-subtitle-sheet" ||
+            screen == "work-resume"
         )
         if screen == "local-detail",
            let rawID = env["WISIMI_DEBUG_LOCAL_ID"],
@@ -78,12 +79,23 @@ struct DebugLaunchConfig {
         player: WorkAudioPlayer
     ) async -> InitialLoadResult {
         if screen == "local-library" { return .handled() }
-        if let screen, screen.hasPrefix("download") || screen == "ai-subtitle-sheet" {
+        if let screen, screen.hasPrefix("download") || screen == "ai-subtitle-sheet" || screen == "work-resume" {
             var newPath: [WorksRoute]?
             do {
                 try await DownloadStore.shared.prepareDebugDownloads()
-                if screen == "download-local-detail" || screen == "ai-subtitle-sheet",
+                if screen == "download-local-detail" || screen == "ai-subtitle-sheet" || screen == "work-resume",
                    let saved = DownloadStore.shared.savedWork(id: 99999999) {
+                    if screen == "work-resume", let firstTrack = saved.tracks.playableTracks.first {
+                        player.clearCurrentPlaybackState()
+                        player.snapshotStore.saveWorkProgress(
+                            onlineWorkID: saved.work.id,
+                            localWorkID: saved.localWorkID,
+                            trackID: firstTrack.id,
+                            trackTitle: firstTrack.title,
+                            position: 862,
+                            duration: 1942
+                        )
+                    }
                     newPath = [.detail(.local(saved.localWorkID))]
                 }
             } catch {

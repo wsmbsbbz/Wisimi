@@ -49,6 +49,7 @@ REQUIRED_CORE_PACKAGE_MODULES = (
     "SubtitleFileNaming.swift",
     "SubtitleParser.swift",
     "SubtitlePostProcessor.swift",
+    "WorkPlaybackProgress.swift",
 )
 
 

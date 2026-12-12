@@ -770,4 +770,46 @@ struct StateAndTimerTests {
         #expect(rowStatus?.title == "听译中 42%")
         #expect(rowStatus?.progressAccessibilityLabel == "AI 字幕生成进度")
     }
+
+    @Test func perWorkProgressStorePersistenceAndCorruptionRecovery() throws {
+        let suiteName = "Wisimi.work-progress-store.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = PlaybackSnapshotStore(defaults: defaults, key: "snap")
+        let localID = UUID()
+        #expect(store.workProgress(onlineWorkID: 77, localWorkID: localID) == nil)
+        store.clearWorkProgress(onlineWorkID: 77, localWorkID: localID)
+
+        // Too short (<5s) or too close to end (<5s left) should not create a resume point
+        store.saveWorkProgress(onlineWorkID: 77, localWorkID: nil, trackID: "t1", trackTitle: "01.mp3", position: 4.5, duration: 120)
+        store.saveWorkProgress(onlineWorkID: 77, localWorkID: nil, trackID: "t1", trackTitle: "01.mp3", position: 116, duration: 120)
+        #expect(store.workProgress(onlineWorkID: 77, localWorkID: nil) == nil)
+
+        // Valid resume persists across store reload and resolves across local/online aliases
+        store.saveWorkProgress(onlineWorkID: nil, localWorkID: localID, trackID: "local-t1", trackTitle: "01.mp3", position: 65, duration: 300)
+        let revisionAfterSave = store.workProgressRevision
+        #expect(revisionAfterSave > 0)
+
+        let reloaded = PlaybackSnapshotStore(defaults: defaults, key: "snap")
+        let loadedLocal = try #require(reloaded.workProgress(onlineWorkID: nil, localWorkID: localID))
+        #expect(loadedLocal.position == 65)
+
+        // Linking onlineWorkID canonicalizes and remains reachable by either ID
+        reloaded.saveWorkProgress(onlineWorkID: 77, localWorkID: localID, trackID: "api-t2", trackTitle: "02.mp3", position: 90, duration: 400)
+        #expect(reloaded.workProgress(onlineWorkID: 77, localWorkID: nil)?.trackID == "api-t2")
+        #expect(reloaded.workProgress(onlineWorkID: nil, localWorkID: localID)?.trackID == "api-t2")
+
+        // Non-matching track deletion leaves progress intact; matching deletion clears it
+        reloaded.clearWorkProgressIfMatches(localWorkID: localID, onlineWorkID: 77, trackID: "other")
+        #expect(reloaded.workProgress(onlineWorkID: 77, localWorkID: nil) != nil)
+        reloaded.clearWorkProgressIfMatches(localWorkID: localID, onlineWorkID: 77, trackID: "api-t2")
+        #expect(reloaded.workProgress(onlineWorkID: 77, localWorkID: nil) == nil)
+
+        // Corrupted JSON blob clears cleanly and returns nil
+        defaults.set(Data("{corrupted".utf8), forKey: "snap.workProgress")
+        let freshAfterCorruption = PlaybackSnapshotStore(defaults: defaults, key: "snap")
+        #expect(freshAfterCorruption.workProgress(onlineWorkID: 77, localWorkID: localID) == nil)
+        #expect(defaults.data(forKey: "snap.workProgress") == nil)
+    }
 }
