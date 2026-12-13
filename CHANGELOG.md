@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.10.0
+
+- 多 AI 服务商与能力抽象架构（`WSM-25`）：将 `WisimiCore` 与应用层从 OpenRouter 单一实现解耦为能力驱动的多服务商架构，首批支持 OpenRouter 与自定义 OpenAI 兼容端点（OpenAI 官方、DeepSeek 及各类 `/v1` 中转站）。
+- 凭证隔离与兼容校验：Keychain 凭证、服务商配置、`AIModelCatalogService` 缓存以及后台传输任务按服务商独立隔离；新增自定义端点 `Base URL`、`/models` 连通性验证与可选最小对话探针回退。
+- 能力门控 UI 与安全兜底：重构 `AIProviderCredentialsView`、`AIModelPickerView`、`AISettingsView` 与 `AISubtitleSheet`，按服务商能力动态控制免费额度查询、路由偏好、价格估算和手动 Model ID 输入，并在非付费旁白服务商下自动回退免费 Edge TTS。
+
+GitHub Release 提供未签名 IPA，需自行签名后侧载。
+
 ## 1.9.0
 
 - 按作品独立断点续听（`WSM-24`）：切换作品自动保存离开前音轨进度，支持在线与本地作品共享断点、`WorkDetailView` / `LocalWorkDetailView` 两行续听卡片与平滑收起（支持降低动态效果）、目录行轻量时间提示，以及末曲播完与删除副本自动清理。
