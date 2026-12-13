@@ -39,7 +39,9 @@ struct DebugLaunchConfig {
                 try? player.prepareDebugPlayback()
             }
         }
-        state.isNarrationSettingsPresented = (screen == "tts-settings" || screen == "openrouter-credentials")
+        state.isNarrationSettingsPresented = (
+            screen == "tts-settings" || screen == "openrouter-credentials" || screen == "ai-credentials"
+        )
         if screen?.hasPrefix("download") == true, env["WISIMI_DEBUG_DOWNLOAD_MINIPLAYER"] == "1" {
             try? player.prepareDebugPlayback()
         }
