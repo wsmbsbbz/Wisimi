@@ -16,8 +16,8 @@ final class WisimiAppDelegate: NSObject, UIApplicationDelegate {
                      completionHandler: @escaping () -> Void) {
         if identifier == DownloadStore.sessionIdentifier {
             DownloadStore.shared.backgroundCompletion = completionHandler
-        } else if identifier == BackgroundOpenRouterTransport.sessionIdentifier {
-            BackgroundOpenRouterTransport.shared.attachBackgroundCompletion(completionHandler)
+        } else if identifier == BackgroundAIRequestTransport.sessionIdentifier {
+            BackgroundAIRequestTransport.shared.attachBackgroundCompletion(completionHandler)
         } else {
             completionHandler()
         }

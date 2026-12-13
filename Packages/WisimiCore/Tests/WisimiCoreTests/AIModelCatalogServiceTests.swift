@@ -43,8 +43,8 @@ private final class CatalogHTTPStub: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
-@Suite("OpenRouterCatalogService", .serialized)
-struct OpenRouterCatalogServiceTests {
+@Suite("AIModelCatalogService", .serialized)
+struct AIModelCatalogServiceTests {
     private static func makeSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [CatalogHTTPStub.self]
@@ -116,13 +116,14 @@ struct OpenRouterCatalogServiceTests {
             supportedParameters: []
         )
         #expect(!unpriced.supportsTextChat)
+        #expect(!unpriced.isFree)
         #expect(unpriced.hourlyMultimodalSubtitlePriceHint == nil)
         #expect(unpriced.hourlyTranslationPriceHint == nil)
         #expect(unpriced.contextLengthText == nil)
     }
 
     @Test
-    func fetchCachePersistenceAndErrorFallback() async throws {
+    func fetchCachePersistenceAndScopedCatalogIsolation() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("wisimi-catalog-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -130,7 +131,6 @@ struct OpenRouterCatalogServiceTests {
             CatalogHTTPStub.setHandler(nil)
             try? FileManager.default.removeItem(at: tempDir)
         }
-        let cacheURL = tempDir.appendingPathComponent("cache.json")
 
         let envelopeJSON = """
         {
@@ -149,20 +149,23 @@ struct OpenRouterCatalogServiceTests {
 
         // Failure with no cache returns empty list cleanly
         CatalogHTTPStub.setHandler { _ in (503, Data()) }
-        let emptyService = OpenRouterCatalogService(session: Self.makeSession(), cacheURL: cacheURL, ttl: 3600)
-        #expect(await emptyService.cachedModels().isEmpty)
-        #expect(await emptyService.loadModels().isEmpty)
+        let service = AIModelCatalogService(session: Self.makeSession(), cacheDirectory: tempDir, ttl: 3600)
+        #expect(await service.cachedModels().isEmpty)
+        #expect(await service.loadModels().isEmpty)
 
-        // Successful fetch stores memory and disk cache
-        CatalogHTTPStub.setHandler { _ in (200, Data(envelopeJSON.utf8)) }
-        let fetched = await emptyService.loadModels()
+        // Successful fetch stores memory and disk cache for OpenRouter
+        CatalogHTTPStub.setHandler { request in
+            #expect(request.url?.absoluteString == "https://openrouter.ai/api/v1/models")
+            return (200, Data(envelopeJSON.utf8))
+        }
+        let fetched = await service.loadModels()
         #expect(fetched.count == 1)
         #expect(fetched[0].id == "google/gemini-3.8-flash")
         #expect(fetched[0].supportsAudioInput)
 
         // New instance picks up disk cache without network call
         CatalogHTTPStub.setHandler { _ in throw URLError(.notConnectedToInternet) }
-        let cachedService = OpenRouterCatalogService(session: Self.makeSession(), cacheURL: cacheURL, ttl: 3600)
+        let cachedService = AIModelCatalogService(session: Self.makeSession(), cacheDirectory: tempDir, ttl: 3600)
         let diskModels = await cachedService.cachedModels()
         #expect(diskModels == fetched)
         let loadedFromCache = await cachedService.loadModels(forceRefresh: false)
@@ -171,5 +174,25 @@ struct OpenRouterCatalogServiceTests {
         // Force refresh on failure still falls back to cached models
         let fallbackOnFailure = await cachedService.loadModels(forceRefresh: true)
         #expect(fallbackOnFailure == fetched)
+
+        // Custom OpenAI-compatible profile without API key skips network and stays isolated from OpenRouter cache
+        let customProfile = try AIProviderProfile.customOpenAI(baseURLString: "https://relay.example.com/v1")
+        #expect(await cachedService.loadModels(for: customProfile, apiKey: nil).isEmpty)
+
+        // Minimal OpenAI /models JSON decodes cleanly with Authorization header
+        let minimalJSON = """
+        {"data": [{"id": "deepseek-chat"}, {"id": "gpt-4o"}]}
+        """
+        CatalogHTTPStub.setHandler { request in
+            #expect(request.url?.absoluteString == "https://relay.example.com/v1/models")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer relay-key")
+            return (200, Data(minimalJSON.utf8))
+        }
+        let customModels = await cachedService.loadModels(for: customProfile, apiKey: "relay-key")
+        #expect(customModels.map(\.id) == ["deepseek-chat", "gpt-4o"])
+        #expect(customModels[0].name == "deepseek-chat")
+        #expect(customModels[0].supportsTextChat)
+        #expect(!customModels[0].isFree)
+        #expect(await cachedService.cachedModels(for: .openRouterDefault) == fetched)
     }
 }

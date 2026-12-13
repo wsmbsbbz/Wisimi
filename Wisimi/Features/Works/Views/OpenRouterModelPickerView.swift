@@ -4,18 +4,23 @@ import WisimiCore
 struct OpenRouterModelPickerView: View {
     @Binding var preset: AITranslationModelPreset
     @Binding var customModelID: String
-    let catalogService: OpenRouterCatalogService
+    private let catalogServiceOverride: AIModelCatalogService?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.aiModelCatalogService) private var envCatalogService
+
+    private var catalogService: AIModelCatalogService {
+        catalogServiceOverride ?? envCatalogService
+    }
 
     init(
         preset: Binding<AITranslationModelPreset>,
         customModelID: Binding<String>,
-        catalogService: OpenRouterCatalogService = .shared
+        catalogService: AIModelCatalogService? = nil
     ) {
         _preset = preset
         _customModelID = customModelID
-        self.catalogService = catalogService
+        self.catalogServiceOverride = catalogService
     }
 
     private var selectedSlug: String {
@@ -47,18 +52,23 @@ struct OpenRouterModelPickerView: View {
 struct OpenRouterAudioModelPickerView: View {
     @Binding var preset: AIMultimodalAudioModelPreset
     @Binding var customModelID: String
-    let catalogService: OpenRouterCatalogService
+    private let catalogServiceOverride: AIModelCatalogService?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.aiModelCatalogService) private var envCatalogService
+
+    private var catalogService: AIModelCatalogService {
+        catalogServiceOverride ?? envCatalogService
+    }
 
     init(
         preset: Binding<AIMultimodalAudioModelPreset>,
         customModelID: Binding<String>,
-        catalogService: OpenRouterCatalogService = .shared
+        catalogService: AIModelCatalogService? = nil
     ) {
         _preset = preset
         _customModelID = customModelID
-        self.catalogService = catalogService
+        self.catalogServiceOverride = catalogService
     }
 
     private var selectedSlug: String {

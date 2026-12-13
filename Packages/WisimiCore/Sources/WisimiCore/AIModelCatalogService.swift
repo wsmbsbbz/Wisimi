@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct AIModelInfo: Codable, Identifiable, Equatable, Sendable {
@@ -44,7 +45,10 @@ public struct AIModelInfo: Codable, Identifiable, Equatable, Sendable {
     }
 
     public var isFree: Bool {
-        (promptPricePerToken ?? 0) == 0 && (completionPricePerToken ?? 0) == 0 && (audioPricePerToken ?? 0) == 0
+        guard promptPricePerToken != nil || completionPricePerToken != nil || audioPricePerToken != nil else {
+            return false
+        }
+        return (promptPricePerToken ?? 0) == 0 && (completionPricePerToken ?? 0) == 0 && (audioPricePerToken ?? 0) == 0
     }
 
     /// Estimates hourly multimodal audio subtitle cost in USD (~115.2K audio tokens + ~25K bilingual output tokens/hour).
@@ -99,74 +103,92 @@ public struct AIModelInfo: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-public actor OpenRouterCatalogService {
-    public static let shared = OpenRouterCatalogService()
-
-    private static let modelsEndpoint = URL(string: "https://openrouter.ai/api/v1/models")
+public actor AIModelCatalogService {
+    public static let shared = AIModelCatalogService()
 
     private let session: URLSession
-    private let cacheURL: URL
+    private let cacheDirectory: URL
     private let ttl: TimeInterval
-    private var memoryCache: CachedCatalog?
+    private var memoryCacheByScope: [String: CachedCatalog] = [:]
 
     public init(
         session: URLSession = .shared,
-        cacheURL: URL? = nil,
+        cacheDirectory: URL? = nil,
         ttl: TimeInterval = 24 * 3600
     ) {
         self.session = session
-        self.cacheURL = cacheURL ?? URL.applicationSupportDirectory.appendingPathComponent("OpenRouterModelsCache.json")
+        self.cacheDirectory = cacheDirectory
+            ?? URL.applicationSupportDirectory.appendingPathComponent("AIModelCatalogCache", isDirectory: true)
         self.ttl = ttl
     }
 
-    public func cachedModels() -> [AIModelInfo] {
-        if let memoryCache {
-            return memoryCache.models
+    public func cachedModels(for profile: AIProviderProfile = .openRouterDefault) -> [AIModelInfo] {
+        let scope = profile.cacheScopeKey
+        if let memory = memoryCacheByScope[scope] {
+            return memory.models
         }
-        if let disk = loadDiskCache(from: cacheURL) {
-            memoryCache = disk
+        let fileURL = cacheURL(forScope: scope)
+        if let disk = loadDiskCache(from: fileURL) {
+            memoryCacheByScope[scope] = disk
             return disk.models
         }
         return []
     }
 
-    public func loadModels(forceRefresh: Bool = false) async -> [AIModelInfo] {
+    public func loadModels(
+        for profile: AIProviderProfile = .openRouterDefault,
+        apiKey: String? = nil,
+        forceRefresh: Bool = false
+    ) async -> [AIModelInfo] {
+        let scope = profile.cacheScopeKey
+        let fileURL = cacheURL(forScope: scope)
+
         if !forceRefresh {
-            let current = memoryCache ?? loadDiskCache(from: cacheURL)
+            let current = memoryCacheByScope[scope] ?? loadDiskCache(from: fileURL)
             if let current {
-                memoryCache = current
+                memoryCacheByScope[scope] = current
                 if Date().timeIntervalSince(current.fetchedAt) < ttl {
                     return current.models
                 }
             }
         }
 
+        if profile.wireProtocol == .openAICompatible {
+            let trimmedKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if trimmedKey.isEmpty {
+                return cachedModels(for: profile)
+            }
+        }
+
         do {
-            guard let endpoint = Self.modelsEndpoint else { return [] }
-            let models = try await fetchRemoteModels(from: endpoint)
+            let models = try await fetchRemoteModels(from: profile.modelsURL, apiKey: apiKey)
             let snapshot = CachedCatalog(fetchedAt: Date(), models: models)
-            memoryCache = snapshot
-            saveDiskCache(snapshot, to: cacheURL)
+            memoryCacheByScope[scope] = snapshot
+            saveDiskCache(snapshot, to: fileURL)
             return models
         } catch {
-            if let fallback = memoryCache ?? loadDiskCache(from: cacheURL) {
-                memoryCache = fallback
+            if let fallback = memoryCacheByScope[scope] ?? loadDiskCache(from: fileURL) {
+                memoryCacheByScope[scope] = fallback
                 return fallback.models
             }
             return []
         }
     }
 
-    private func fetchRemoteModels(from endpoint: URL) async throws -> [AIModelInfo] {
+    private func fetchRemoteModels(from endpoint: URL, apiKey: String?) async throws -> [AIModelInfo] {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "GET"
         request.timeoutInterval = 25
+        let trimmedKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedKey.isEmpty {
+            request.setValue("Bearer \(trimmedKey)", forHTTPHeaderField: "Authorization")
+        }
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
-        let decoded = try JSONDecoder().decode(OpenRouterModelsEnvelope.self, from: data)
+        let decoded = try JSONDecoder().decode(AIModelsEnvelope.self, from: data)
         return decoded.data.map { item in
             AIModelInfo(
                 id: item.id,
@@ -182,10 +204,20 @@ public actor OpenRouterCatalogService {
         }
     }
 
+    private func cacheURL(forScope scope: String) -> URL {
+        let digest = SHA256.hash(data: Data(scope.utf8))
+        let hex = digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+        return cacheDirectory.appendingPathComponent("catalog-\(hex).json")
+    }
+
     private func loadDiskCache(from url: URL) -> CachedCatalog? {
-        guard FileManager.default.fileExists(atPath: url.path),
-              let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(CachedCatalog.self, from: data)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        do {
+            let data = try Data(contentsOf: url)
+            return try JSONDecoder().decode(CachedCatalog.self, from: data)
+        } catch {
+            return nil
+        }
     }
 
     private func saveDiskCache(_ cache: CachedCatalog, to url: URL) {
@@ -204,7 +236,7 @@ private struct CachedCatalog: Codable, Sendable {
     let models: [AIModelInfo]
 }
 
-private struct OpenRouterModelsEnvelope: Decodable {
+private struct AIModelsEnvelope: Decodable {
     struct ModelPayload: Decodable {
         struct Pricing: Decodable {
             let prompt: String?

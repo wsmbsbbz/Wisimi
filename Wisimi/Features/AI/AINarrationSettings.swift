@@ -1,5 +1,6 @@
-import Observation
 import Foundation
+import Observation
+import WisimiCore
 
 @Observable
 @MainActor
@@ -60,7 +61,7 @@ final class AINarrationSettings {
     private(set) var credentialRevision = 0
     var runtimeNotice: String?
 
-    var isOpenRouterConfigured: Bool { accountStore.isConfigured }
+    var isOpenRouterConfigured: Bool { accountStore.isConfigured(for: .openRouter) }
 
     private static let enabledKey = "TTSMixSettings.isMixEnabled"
     private static let volumeKey = "TTSMixSettings.volume"
@@ -70,14 +71,14 @@ final class AINarrationSettings {
     private static let expressionKey = "TTSMixSettings.expression"
     private static let inlineEffectKey = "TTSMixSettings.inlineEffect"
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let accountStore: OpenRouterAccountStore
+    @ObservationIgnored private let accountStore: AIProviderAccountStore
     @ObservationIgnored private let openRouterClient: OpenRouterTTSClient
     @ObservationIgnored private var credentialObserver: NSObjectProtocol?
     @ObservationIgnored private var changeHandlers: [UUID: @MainActor (Change) -> Void] = [:]
 
     init(
         defaults: UserDefaults = .standard,
-        accountStore: OpenRouterAccountStore? = nil,
+        accountStore: AIProviderAccountStore? = nil,
         openRouterClient: OpenRouterTTSClient? = nil
     ) {
         self.defaults = defaults
@@ -100,7 +101,7 @@ final class AINarrationSettings {
         ).normalized
 
         credentialObserver = NotificationCenter.default.addObserver(
-            forName: OpenRouterAccountStore.credentialDidChangeNotification,
+            forName: AIProviderAccountStore.credentialDidChangeNotification,
             object: resolvedAccountStore,
             queue: .main
         ) { [weak self] _ in
@@ -144,7 +145,7 @@ final class AINarrationSettings {
     }
 
     func openRouterToken() throws -> String? {
-        try accountStore.token()
+        try accountStore.token(for: .openRouter)
     }
 
     func testVoicePreview() async {
@@ -187,7 +188,7 @@ final class AINarrationSettings {
     }
 
     private func handleCredentialChange() {
-        if accountStore.isConfigured {
+        if accountStore.isConfigured(for: .openRouter) {
             if model == .edge {
                 model = .minimaxTurbo
             }

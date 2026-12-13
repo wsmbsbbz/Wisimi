@@ -52,7 +52,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
 
     static let endpoint = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
 
-    private let transport: any OpenRouterRequestTransport
+    private let transport: any AIRequestTransport
     private let tokenProvider: @Sendable () async throws -> String?
     private let scanWindows: ChunkScanner
     private let encodeChunk: ChunkEncoder
@@ -61,7 +61,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
 
     init(
         session: URLSession? = nil,
-        transport: (any OpenRouterRequestTransport)? = nil,
+        transport: (any AIRequestTransport)? = nil,
         tokenProvider: (@Sendable () async throws -> String?)? = nil,
         scanWindows: ChunkScanner? = nil,
         encodeChunk: ChunkEncoder? = nil,
@@ -71,11 +71,11 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         if let transport {
             self.transport = transport
         } else if let session {
-            self.transport = DirectOpenRouterTransport(session: session)
+            self.transport = DirectAIRequestTransport(session: session)
         } else {
-            self.transport = BackgroundOpenRouterTransport.shared
+            self.transport = BackgroundAIRequestTransport.shared
         }
-        self.tokenProvider = tokenProvider ?? { try await MainActor.run { try OpenRouterAccountStore.shared.token() } }
+        self.tokenProvider = tokenProvider ?? { try await MainActor.run { try AIProviderAccountStore.shared.token(for: .openRouter) } }
         self.scanWindows = scanWindows ?? { url in
             try await AcousticChunker.scanAudioWindows(from: url)
         }
@@ -159,7 +159,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
                 credential: credential
             )
 
-            let taskKey = BackgroundOpenRouterTransport.scopedTaskKey(
+            let taskKey = BackgroundAIRequestTransport.scopedTaskKey(
                 prefix: "mm-c\(index)",
                 identifier: "\(audioURL.path)|\(effectiveOptions.modelID)|\(translateToChinese)|\(windows.count)"
             )

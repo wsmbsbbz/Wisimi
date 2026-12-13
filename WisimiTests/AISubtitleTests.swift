@@ -476,19 +476,32 @@ struct AISubtitleTests {
         }
     }
 
-    @Test func openRouterAccountStoreFreeKeyValidation() async throws {
+    @Test func aiProviderAccountStoreMultiProviderValidation() async throws {
         defer { AISubtitleHTTPStub.reset() }
+        let root = try Self.makeTempDir("account")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configURL = root.appendingPathComponent("provider-config.json")
+
         let keychain = InMemoryKeychain()
-        let tokenStore = OpenRouterTokenStore(
+        let credentialStore = AICredentialStore(
             service: "wisimi.account-test.\(UUID().uuidString)",
             operations: keychain.operations
         )
-        defer { try? tokenStore.delete() }
+        defer {
+            try? credentialStore.delete(for: .openRouter)
+            try? credentialStore.delete(for: .customOpenAI)
+        }
 
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [AISubtitleHTTPStub.self]
-        let account = OpenRouterAccountStore(tokenStore: tokenStore, session: URLSession(configuration: config))
-        #expect(!account.isConfigured)
+        let session = URLSession(configuration: config)
+        let account = AIProviderAccountStore(
+            credentialStore: credentialStore,
+            session: session,
+            configURL: configURL
+        )
+        #expect(account.activeProviderID == .openRouter)
+        #expect(!account.isActiveConfigured)
 
         // Missing token fails gracefully
         await account.verifyAndSave()
@@ -502,35 +515,180 @@ struct AISubtitleTests {
             let json = #"{"data":{"label":"my-key","limit":100,"limit_remaining":74.5,"limit_reset":"monthly","usage":25.5,"is_free_tier":false}}"#
             return (200, json)
         }
-        await account.verifyAndSave(candidateToken: " sk-or-free-check ")
-        #expect(account.isConfigured)
-        #expect(try tokenStore.load() == "sk-or-free-check")
+        await account.verifyAndSave(providerID: .openRouter, candidateToken: " sk-or-free-check ")
+        #expect(account.isActiveConfigured)
+        #expect(try credentialStore.load(for: .openRouter) == "sk-or-free-check")
         #expect(account.keyInfo?.limitRemaining == 74.5)
         #expect(account.keyInfo?.summaryText.contains("74.50") == true)
-        if case .valid(let info) = account.validationState {
-            #expect(info.usage == 25.5)
+        if case .valid(_, let info) = account.validationState {
+            #expect(info?.usage == 25.5)
         } else {
             Issue.record("Valid key should enter .valid state")
         }
 
         // 401 maps to invalid token without deleting previously saved token
         AISubtitleHTTPStub.respond = { _ in (401, "{}") }
-        await account.verifyAndSave(candidateToken: "bad-key")
+        await account.verifyAndSave(providerID: .openRouter, candidateToken: "bad-key")
         if case .invalid(let msg) = account.validationState {
             #expect(msg.contains("无效"))
         } else {
             Issue.record("401 should fail validation")
         }
 
-        try account.deleteToken()
-        #expect(!account.isConfigured && account.keyInfo == nil && account.validationState == .idle)
+        // Custom OpenAI-compatible validation via /models and fallback chat probe on 404
+        account.selectProvider(.customOpenAI)
+        #expect(account.activeProviderID == .customOpenAI)
+        #expect(!account.isActiveConfigured)
+
+        AISubtitleHTTPStub.respond = { request in
+            #expect(request.url?.absoluteString == "https://relay.example.com/v1/models")
+            return (404, "{}")
+        }
+        await account.verifyAndSave(
+            providerID: .customOpenAI,
+            baseURLString: "https://relay.example.com/v1/",
+            candidateToken: "sk-relay-1"
+        )
+        if case .needsChatProbe = account.validationState {} else {
+            Issue.record("404 on /models should enter .needsChatProbe")
+        }
+
+        AISubtitleHTTPStub.respond = { request in
+            #expect(request.url?.absoluteString == "https://relay.example.com/v1/chat/completions")
+            #expect(request.httpMethod == "POST")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer sk-relay-1")
+            return (200, #"{"choices":[{"message":{"content":"ok"}}]}"#)
+        }
+        await account.probeChatCompletion(
+            baseURLString: "https://relay.example.com/v1/",
+            candidateToken: "sk-relay-1",
+            modelID: "deepseek-chat"
+        )
+        #expect(account.isActiveConfigured)
+        #expect(account.customBaseURLString == "https://relay.example.com/v1")
+        let customEndpoint = try account.resolvedActiveEndpoint()
+        #expect(customEndpoint.profile.id == .customOpenAI)
+        #expect(customEndpoint.apiKey == "sk-relay-1")
+        // OpenRouter key stays intact in its own slot
+        #expect(account.isConfigured(for: .openRouter))
+
+        // Persistence across restart restores customOpenAI active provider & URL
+        let restored = AIProviderAccountStore(
+            credentialStore: credentialStore,
+            session: session,
+            configURL: configURL
+        )
+        #expect(restored.activeProviderID == .customOpenAI)
+        #expect(restored.customBaseURLString == "https://relay.example.com/v1")
+        #expect(restored.isActiveConfigured)
+
+        try account.deleteToken(for: .openRouter)
+        #expect(!account.isConfigured(for: .openRouter) && account.keyInfo == nil)
+        try account.deleteToken(for: .customOpenAI)
+        #expect(!account.isActiveConfigured && account.validationState == .idle)
+    }
+
+    @Test func aiProviderAccountStoreCustomModelsProbeAndRefreshEdgeCases() async throws {
+        defer { AISubtitleHTTPStub.reset() }
+        let root = try Self.makeTempDir("account-edge")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configURL = root.appendingPathComponent("provider-config.json")
+
+        let keychain = InMemoryKeychain()
+        let credentialStore = AICredentialStore(
+            service: "wisimi.account-edge.\(UUID().uuidString)",
+            operations: keychain.operations
+        )
+        defer {
+            try? credentialStore.delete(for: .openRouter)
+            try? credentialStore.delete(for: .customOpenAI)
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AISubtitleHTTPStub.self]
+        let session = URLSession(configuration: config)
+        let account = AIProviderAccountStore(
+            credentialStore: credentialStore,
+            session: session,
+            configURL: configURL
+        )
+
+        // Unlimited / free-tier AIProviderKeyInfo formatting + refreshKeyInfoIfConfigured
+        AISubtitleHTTPStub.respond = { _ in
+            (200, #"{"data":{"label":null,"limit":null,"limit_remaining":null,"limit_reset":null,"usage":null,"is_free_tier":true}}"#)
+        }
+        await account.verifyAndSave(providerID: .openRouter, candidateToken: "sk-or-free")
+        #expect(account.keyInfo?.summaryText.contains("无限额") == true)
+        #expect(account.keyInfo?.summaryText.contains("免费层") == true)
+
+        AISubtitleHTTPStub.respond = { _ in
+            (200, #"{"data":{"label":"k","limit":50,"limit_remaining":40.0,"limit_reset":null,"usage":10.0,"is_free_tier":false}}"#)
+        }
+        await account.refreshKeyInfoIfConfigured()
+        #expect(account.keyInfo?.limitRemaining == 40.0)
+        if case .valid(let summary, _) = account.validationState {
+            #expect(summary.contains("40.00"))
+        } else {
+            Issue.record("refreshKeyInfoIfConfigured should update valid summary")
+        }
+
+        // Custom OpenAI /models 200 with model list & non-JSON body
+        account.selectProvider(.customOpenAI)
+        AISubtitleHTTPStub.respond = { _ in (200, #"{"data":[{"id":"gpt-4o"},{"id":"deepseek-chat"}]}"#) }
+        await account.verifyAndSave(
+            providerID: .customOpenAI,
+            baseURLString: "https://api.example.com/v1",
+            candidateToken: "sk-custom-1"
+        )
+        if case .valid(let summary, _) = account.validationState {
+            #expect(summary.contains("2 个模型"))
+        } else {
+            Issue.record("200 /models with data should report model count")
+        }
+
+        AISubtitleHTTPStub.respond = { _ in (200, "ok") }
+        await account.verifyAndSave(providerID: .customOpenAI, baseURLString: "https://api.example.com/v1", candidateToken: nil)
+        if case .valid(let summary, _) = account.validationState {
+            #expect(summary == "连接成功")
+        } else {
+            Issue.record("200 /models without JSON envelope should still succeed")
+        }
+
+        // Custom OpenAI 401, 500, and timeout errors
+        AISubtitleHTTPStub.respond = { _ in (401, "{}") }
+        await account.verifyAndSave(providerID: .customOpenAI, baseURLString: "https://api.example.com/v1", candidateToken: "bad")
+        if case .invalid(let msg) = account.validationState { #expect(msg.contains("无效")) } else { Issue.record("Expected invalid on 401") }
+
+        AISubtitleHTTPStub.respond = { _ in (500, "{}") }
+        await account.verifyAndSave(providerID: .customOpenAI, baseURLString: "https://api.example.com/v1", candidateToken: "bad")
+        if case .invalid(let msg) = account.validationState { #expect(msg.contains("500")) } else { Issue.record("Expected invalid on 500") }
+
+        AISubtitleHTTPStub.respond = { _ in throw URLError(.timedOut) }
+        await account.verifyAndSave(providerID: .customOpenAI, baseURLString: "https://api.example.com/v1", candidateToken: "bad")
+        if case .invalid(let msg) = account.validationState { #expect(msg.contains("超时")) } else { Issue.record("Expected timeout message") }
+
+        // probeChatCompletion validation & error branches
+        await account.probeChatCompletion(baseURLString: "https://api.example.com/v1", candidateToken: "sk-custom-1", modelID: "  ")
+        if case .invalid(let msg) = account.validationState { #expect(msg.contains("模型")) } else { Issue.record("Expected model ID error") }
+
+        AISubtitleHTTPStub.respond = { _ in (401, "{}") }
+        await account.probeChatCompletion(baseURLString: "https://api.example.com/v1", candidateToken: nil, modelID: "gpt-4o")
+        if case .invalid(let msg) = account.validationState { #expect(msg.contains("无效")) } else { Issue.record("Expected 401 on chat probe") }
+
+        AISubtitleHTTPStub.respond = { _ in (502, "{}") }
+        await account.probeChatCompletion(baseURLString: "https://api.example.com/v1", candidateToken: "sk-custom-1", modelID: "gpt-4o")
+        if case .invalid(let msg) = account.validationState { #expect(msg.contains("502")) } else { Issue.record("Expected 502 on chat probe") }
+
+        account.removeToken(for: .openRouter)
+        #expect(!account.isConfigured(for: .openRouter))
+        account.syncFromKeychain()
+        #expect(account.validationState == .idle)
     }
 
     @Test func openRouterCatalogCachingAndCostEstimation() async throws {
         defer { AISubtitleHTTPStub.reset() }
         let root = try Self.makeTempDir("catalog")
         defer { try? FileManager.default.removeItem(at: root) }
-        let cacheURL = root.appendingPathComponent("models-cache.json")
 
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [AISubtitleHTTPStub.self]
@@ -549,7 +707,7 @@ struct AISubtitleTests {
             return (200, json)
         }
 
-        let service = OpenRouterCatalogService(session: session, cacheURL: cacheURL, ttl: 3600)
+        let service = AIModelCatalogService(session: session, cacheDirectory: root, ttl: 3600)
         let first = await service.loadModels()
         #expect(fetchCount == 1)
         #expect(first.count == 2)
@@ -1063,7 +1221,7 @@ struct AISubtitleTests {
             """
             return (200, json)
         }
-        let catalog = OpenRouterCatalogService(session: session, cacheURL: root.appendingPathComponent("models.json"), ttl: 3600)
+        let catalog = AIModelCatalogService(session: session, cacheDirectory: root.appendingPathComponent("catalog-dir"), ttl: 3600)
         let models = await catalog.loadModels()
         let audioModels = models.filter(\.supportsAudioInput)
         #expect(audioModels.count == 1)
@@ -1416,17 +1574,17 @@ struct AISubtitleTests {
     }
 
     @Test
-    func backgroundOpenRouterTransportCachingCleanupAndRelaunch() async throws {
+    func backgroundAIRequestTransportCachingCleanupAndRelaunch() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("wisimi-bg-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let key1 = BackgroundOpenRouterTransport.scopedTaskKey(prefix: "mm-c0", identifier: "trackA|model1")
-        let key2 = BackgroundOpenRouterTransport.scopedTaskKey(prefix: "mm-c0", identifier: "trackB|model1")
+        let key1 = BackgroundAIRequestTransport.scopedTaskKey(prefix: "mm-c0", identifier: "trackA|model1")
+        let key2 = BackgroundAIRequestTransport.scopedTaskKey(prefix: "mm-c0", identifier: "trackB|model1")
         #expect(key1 != key2)
-        #expect(key1 == BackgroundOpenRouterTransport.scopedTaskKey(prefix: "mm-c0", identifier: "trackA|model1"))
+        #expect(key1 == BackgroundAIRequestTransport.scopedTaskKey(prefix: "mm-c0", identifier: "trackA|model1"))
 
-        let transport = BackgroundOpenRouterTransport(cacheDirectory: root)
+        let transport = BackgroundAIRequestTransport(cacheDirectory: root)
         let orphanReq = root.appendingPathComponent("\(key1).orphan.req.json")
         try Data("{}".utf8).write(to: orphanReq)
 
