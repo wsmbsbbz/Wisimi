@@ -89,12 +89,15 @@ struct AISubtitleSheetContext: Identifiable {
 
 struct AISubtitleSheet: View {
     let context: AISubtitleSheetContext
-    var store: AISubtitleStore = .shared
-    var accountStore: OpenRouterAccountStore = .shared
-    var preferences: AISubtitlePreferences = .shared
+    let store: AISubtitleStore
+    private let accountStoreOverride: AIProviderAccountStore?
+    private let preferencesOverride: AISubtitlePreferences?
     var onSubmitted: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.aiProviderAccountStore) private var envAccountStore
+    @Environment(\.aiSubtitlePreferences) private var envPreferences
+    @Environment(\.aiModelCatalogService) private var catalogService
     @State private var selectedTrackIDs: Set<String>
     @State private var sourceLanguage: AISubtitleLanguage
     @State private var translateToChinese: Bool
@@ -105,33 +108,39 @@ struct AISubtitleSheet: View {
     @State private var isShowingCredentials = false
     @State private var isShowingAdvancedSettings = false
 
+    private var accountStore: AIProviderAccountStore {
+        accountStoreOverride ?? envAccountStore
+    }
+
+    private var preferences: AISubtitlePreferences {
+        preferencesOverride ?? envPreferences
+    }
+
     init(
         context: AISubtitleSheetContext,
-        store: AISubtitleStore? = nil,
-        accountStore: OpenRouterAccountStore? = nil,
+        store: AISubtitleStore,
+        accountStore: AIProviderAccountStore? = nil,
         preferences: AISubtitlePreferences? = nil,
         onSubmitted: (() -> Void)? = nil
     ) {
-        let resolvedStore = store ?? .shared
-        let resolvedAccountStore = accountStore ?? .shared
-        let resolvedPreferences = preferences ?? .shared
         self.context = context
-        self.store = resolvedStore
-        self.accountStore = resolvedAccountStore
-        self.preferences = resolvedPreferences
+        self.store = store
+        self.accountStoreOverride = accountStore
+        self.preferencesOverride = preferences
         self.onSubmitted = onSubmitted
         _selectedTrackIDs = State(initialValue: context.preselectedTrackIDs)
         let isTranslation = context.forcedMode == .translateExistingSubtitle
+        let defaultLang = preferences?.defaultSourceLanguage ?? .japanese
         _sourceLanguage = State(
             initialValue: Self.initialSourceLanguage(
                 isTranslationOnly: isTranslation,
                 candidates: context.candidates,
                 preselectedIDs: context.preselectedTrackIDs,
-                defaultLanguage: resolvedPreferences.defaultSourceLanguage
+                defaultLanguage: defaultLang
             )
         )
-        _translateToChinese = State(initialValue: isTranslation ? true : resolvedPreferences.defaultTranslateToChinese)
-        _serviceMode = State(initialValue: resolvedPreferences.defaultServiceMode)
+        _translateToChinese = State(initialValue: isTranslation ? true : (preferences?.defaultTranslateToChinese ?? true))
+        _serviceMode = State(initialValue: preferences?.defaultServiceMode ?? .onDeviceOffline)
     }
 
     private static func initialSourceLanguage(
@@ -183,7 +192,7 @@ struct AISubtitleSheet: View {
     }
 
     private var needsOpenRouterToken: Bool {
-        usesCloudService && !accountStore.isConfigured
+        usesCloudService && !accountStore.isConfigured(for: .openRouter)
     }
 
     private var shouldConfirmLongPaidTask: Bool {
@@ -339,7 +348,15 @@ struct AISubtitleSheet: View {
             .navigationTitle(isTranslationOnlyMode ? "翻译字幕" : "AI 字幕")
             .navigationBarTitleDisplayMode(.inline)
             .task {
-                modelCatalog = await OpenRouterCatalogService.shared.loadModels()
+                sourceLanguage = Self.initialSourceLanguage(
+                    isTranslationOnly: context.forcedMode == .translateExistingSubtitle,
+                    candidates: context.candidates,
+                    preselectedIDs: context.preselectedTrackIDs,
+                    defaultLanguage: preferences.defaultSourceLanguage
+                )
+                translateToChinese = context.forcedMode == .translateExistingSubtitle ? true : preferences.defaultTranslateToChinese
+                serviceMode = preferences.defaultServiceMode
+                modelCatalog = await catalogService.loadModels()
                 await accountStore.refreshKeyInfoIfConfigured()
             }
             .navigationDestination(isPresented: $isShowingCredentials) {

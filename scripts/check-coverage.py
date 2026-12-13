@@ -19,7 +19,8 @@ REQUIRED_APP_MODULES = (
     "WorkDetailPageState.swift",
     "KeychainItem.swift",
     "AINarrationSettings.swift",
-    "OpenRouterTokenStore.swift",
+    "AICredentialStore.swift",
+    "AIProviderAccountStore.swift",
     "AISubtitlePreferences.swift",
     "PlaybackSnapshotStore.swift",
     "PlaybackState.swift",
@@ -33,6 +34,7 @@ REQUIRED_APP_MODULES = (
 
 REQUIRED_CORE_PACKAGE_MODULES = (
     "AIModelCatalog.swift",
+    "AIModelCatalogService.swift",
     "AIProviderModels.swift",
     "AISubtitleError.swift",
     "AISubtitleModels.swift",
@@ -42,7 +44,6 @@ REQUIRED_CORE_PACKAGE_MODULES = (
     "HybridSubtitleAligner.swift",
     "HybridSubtitleAligner+Alignment.swift",
     "JapanesePhoneticTokenizer.swift",
-    "OpenRouterCatalogService.swift",
     "PlaybackQueueModels.swift",
     "PlayerTimelineIndex.swift",
     "SileroVADEngine.swift",

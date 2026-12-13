@@ -4,16 +4,16 @@ import os
 import OSLog
 import WisimiCore
 
-nonisolated protocol OpenRouterRequestTransport: Sendable {
+nonisolated protocol AIRequestTransport: Sendable {
     func send(_ request: URLRequest, taskKey: String) async throws -> (Data, URLResponse)
     func clearCachedResponse(for taskKey: String) async
 }
 
-extension OpenRouterRequestTransport {
+extension AIRequestTransport {
     func clearCachedResponse(for taskKey: String) async {}
 }
 
-nonisolated struct DirectOpenRouterTransport: OpenRouterRequestTransport {
+nonisolated struct DirectAIRequestTransport: AIRequestTransport {
     let session: URLSession
 
     func send(_ request: URLRequest, taskKey: String) async throws -> (Data, URLResponse) {
@@ -21,11 +21,11 @@ nonisolated struct DirectOpenRouterTransport: OpenRouterRequestTransport {
     }
 }
 
-nonisolated final class BackgroundOpenRouterTransport: NSObject, OpenRouterRequestTransport, URLSessionDataDelegate, Sendable {
-    static let sessionIdentifier = "\(Bundle.main.bundleIdentifier ?? "com.wsmbsbbz.wisimi").aiSubtitle.openRouter"
-    static let shared = BackgroundOpenRouterTransport()
+nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTransport, URLSessionDataDelegate, Sendable {
+    static let sessionIdentifier = "\(Bundle.main.bundleIdentifier ?? "com.wsmbsbbz.wisimi").aiSubtitle.cloud"
+    static let shared = BackgroundAIRequestTransport()
 
-    private static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "OpenRouterBackgroundTransport")
+    private static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "BackgroundAIRequestTransport")
 
     private struct CachedResponsePayload: Codable {
         let statusCode: Int
@@ -102,7 +102,7 @@ nonisolated final class BackgroundOpenRouterTransport: NSObject, OpenRouterReque
 
     func send(_ request: URLRequest, taskKey: String) async throws -> (Data, URLResponse) {
         if let cached = loadCachedResponse(for: taskKey, fallbackURL: request.url) {
-            Self.logger.debug("Reused persisted background OpenRouter response for \(taskKey, privacy: .public)")
+            Self.logger.debug("Reused persisted background AI response for \(taskKey, privacy: .public)")
             return cached
         }
 
@@ -113,9 +113,10 @@ nonisolated final class BackgroundOpenRouterTransport: NSObject, OpenRouterReque
         let bodyData = request.httpBody ?? Data()
         try bodyData.write(to: reqFileURL, options: .atomic)
 
-        var strippedRequest = request
-        strippedRequest.httpBody = nil
-        strippedRequest.httpBodyStream = nil
+        var mutableRequest = request
+        mutableRequest.httpBody = nil
+        mutableRequest.httpBodyStream = nil
+        let strippedRequest = mutableRequest
 
         let activeSession = getOrCreateSession()
         return try await withTaskCancellationHandler {
@@ -265,7 +266,7 @@ nonisolated final class BackgroundOpenRouterTransport: NSObject, OpenRouterReque
     private func saveCachedResponse(data: Data, response: HTTPURLResponse, for taskKey: String) {
         let payload = CachedResponsePayload(
             statusCode: response.statusCode,
-            urlString: response.url?.absoluteString ?? OpenRouterMultimodalSubtitleEngine.endpoint.absoluteString,
+            urlString: response.url?.absoluteString ?? "",
             bodyBase64: data.base64EncodedString()
         )
         do {
@@ -283,7 +284,7 @@ nonisolated final class BackgroundOpenRouterTransport: NSObject, OpenRouterReque
             let raw = try Data(contentsOf: url)
             let payload = try JSONDecoder().decode(CachedResponsePayload.self, from: raw)
             guard let body = Data(base64Encoded: payload.bodyBase64),
-                  let responseURL = URL(string: payload.urlString) ?? fallbackURL,
+                  let responseURL = (payload.urlString.isEmpty ? nil : URL(string: payload.urlString)) ?? fallbackURL,
                   let response = HTTPURLResponse(
                       url: responseURL,
                       statusCode: payload.statusCode,

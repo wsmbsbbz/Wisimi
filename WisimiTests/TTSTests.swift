@@ -2,6 +2,7 @@ import Foundation
 import Security
 import Testing
 @testable import Wisimi
+import WisimiCore
 
 @Suite("TTS, Settings, and Keychain", .serialized)
 @MainActor
@@ -304,15 +305,22 @@ struct TTSTests {
         #expect(restored.configuration == settings.configuration && restored.isEnabled && restored.volume == 0)
 
         let keychain = InMemoryKeychain()
-        let tokenStore = OpenRouterTokenStore(
+        let credentialStore = AICredentialStore(
             service: "wisimi.refactor-token.\(UUID().uuidString)",
             operations: keychain.operations
         )
-        defer { try? tokenStore.delete() }
+        defer { try? credentialStore.delete(for: .openRouter) }
         let http = URLSessionConfiguration.ephemeral
         http.protocolClasses = [HTTPStub.self]
         let session = URLSession(configuration: http)
-        let accountStore = OpenRouterAccountStore(tokenStore: tokenStore, session: session)
+        let configURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisimi-tts-account-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: configURL) }
+        let accountStore = AIProviderAccountStore(
+            credentialStore: credentialStore,
+            session: session,
+            configURL: configURL
+        )
         let connection = AINarrationSettings(
             defaults: defaults,
             accountStore: accountStore,
@@ -324,9 +332,9 @@ struct TTSTests {
         connection.model = .edge
         HTTPStub.respond = { _ in (200, "") }
         HTTPStub.payload = Data(#"{"data":{"label":"test","limit":10,"limit_remaining":10,"usage":0,"is_free_tier":false}}"#.utf8)
-        await accountStore.verifyAndSave(candidateToken: " test ")
+        await accountStore.verifyAndSave(providerID: .openRouter, candidateToken: " test ")
         #expect(connection.isOpenRouterConfigured && connection.model == .minimaxTurbo)
-        #expect(try tokenStore.load() == "test")
+        #expect(try credentialStore.load(for: .openRouter) == "test")
 
         HTTPStub.respond = { _ in (200, "") }
         HTTPStub.payload = try Data(contentsOf: TestFixtures.silenceMP3URL)
@@ -338,7 +346,7 @@ struct TTSTests {
         await connection.testVoicePreview()
         if case .failure = connection.voicePreviewState {} else { Issue.record("Invalid credentials must fail voice preview") }
 
-        try accountStore.deleteToken()
+        try accountStore.deleteToken(for: .openRouter)
         #expect(!connection.isOpenRouterConfigured && connection.model == .edge && connection.voicePreviewState == .idle)
     }
 
@@ -397,27 +405,34 @@ struct TTSTests {
         #expect(try restricted.load() == Data("retained".utf8))
     }
 
-    @Test func openRouterTokenStore() throws {
+    @Test func aiCredentialStore() throws {
         let keychain = InMemoryKeychain()
-        let basic = OpenRouterTokenStore(
-            service: "wisimi.openrouter.self-check.\(UUID().uuidString)",
+        let basic = AICredentialStore(
+            service: "wisimi.ai.self-check.\(UUID().uuidString)",
             operations: keychain.operations
         )
-        defer { try? basic.delete() }
-        #expect(basic.isConfigured == false)
-        try basic.save("self-check-first")
-        #expect(basic.isConfigured)
-        try basic.save("self-check-replaced")
-        #expect(basic.isConfigured)
-        try basic.delete()
-        #expect(basic.isConfigured == false)
+        defer {
+            try? basic.delete(for: .openRouter)
+            try? basic.delete(for: .customOpenAI)
+        }
+        #expect(!basic.isConfigured(for: .openRouter))
+        try basic.save("self-check-first", for: .openRouter)
+        try basic.save("relay-secret", for: .customOpenAI)
+        #expect(basic.isConfigured(for: .openRouter))
+        #expect(basic.isConfigured(for: .customOpenAI))
+        try basic.save("self-check-replaced", for: .openRouter)
+        #expect(try basic.load(for: .openRouter) == "self-check-replaced")
+        #expect(try basic.load(for: .customOpenAI) == "relay-secret")
+        try basic.delete(for: .openRouter)
+        #expect(!basic.isConfigured(for: .openRouter))
+        #expect(basic.isConfigured(for: .customOpenAI))
 
         let service = "wisimi.refactor-token-errors.\(UUID().uuidString)"
-        let token = OpenRouterTokenStore(service: service, operations: keychain.operations)
-        defer { try? token.delete() }
+        let token = AICredentialStore(service: service, operations: keychain.operations)
+        defer { try? token.delete(for: .openRouter) }
         var storedAccessibility: CFString?
         var storedValue: Data? = Data("existing-token".utf8)
-        let background = OpenRouterTokenStore(
+        let background = AICredentialStore(
             service: service,
             operations: KeychainOperations(
                 read: { _ in (errSecSuccess, storedValue) },
@@ -434,28 +449,34 @@ struct TTSTests {
         #expect(storedAccessibility == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
         #expect(storedValue == Data("existing-token".utf8))
 
-        let blockedStore = OpenRouterAccountStore(tokenStore: OpenRouterTokenStore(operations: KeychainOperations(
-            read: { _ in (errSecInteractionNotAllowed, nil) },
-            update: { _, _ in errSecInteractionNotAllowed },
-            add: { _ in errSecInteractionNotAllowed },
-            delete: { _ in errSecInteractionNotAllowed }
-        )))
+        let blockedConfigURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisimi-blocked-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: blockedConfigURL) }
+        let blockedStore = AIProviderAccountStore(
+            credentialStore: AICredentialStore(operations: KeychainOperations(
+                read: { _ in (errSecInteractionNotAllowed, nil) },
+                update: { _, _ in errSecInteractionNotAllowed },
+                add: { _ in errSecInteractionNotAllowed },
+                delete: { _ in errSecInteractionNotAllowed }
+            )),
+            configURL: blockedConfigURL
+        )
         let blockedSettings = AINarrationSettings(accountStore: blockedStore)
         do {
             _ = try blockedSettings.openRouterToken()
             Issue.record("Locked Keychain must not be treated as missing token")
-        } catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
+        } catch let error as AICredentialStoreError { #expect(error.errorDescription != nil) }
         do {
-            try token.save("  ")
+            try token.save("  ", for: .openRouter)
             Issue.record("Empty token must fail")
-        } catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
+        } catch let error as AICredentialStoreError { #expect(error.errorDescription != nil) }
 
-        let raw = KeychainItem(service: service, account: "api-token", synchronizable: false, operations: keychain.operations)
+        let raw = KeychainItem(service: service, account: AIProviderID.openRouter.rawValue, synchronizable: false, operations: keychain.operations)
         try raw.save(Data([0xff]))
         do {
-            _ = try token.load()
+            _ = try token.load(for: .openRouter)
             Issue.record("Malformed stored token must fail")
-        } catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
+        } catch let error as AICredentialStoreError { #expect(error.errorDescription != nil) }
 
         let failure = KeychainOperations(
             read: { _ in (errSecAuthFailed, nil) },
@@ -463,18 +484,18 @@ struct TTSTests {
             add: { _ in errSecAuthFailed },
             delete: { _ in errSecAuthFailed }
         )
-        let failed = OpenRouterTokenStore(service: service, operations: failure)
+        let failed = AICredentialStore(service: service, operations: failure)
         do {
-            _ = try failed.load()
+            _ = try failed.load(for: .openRouter)
             Issue.record("Load error must be mapped")
-        } catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
+        } catch let error as AICredentialStoreError { #expect(error.errorDescription != nil) }
         do {
-            try failed.save("test")
+            try failed.save("test", for: .openRouter)
             Issue.record("Save error must be mapped")
-        } catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
+        } catch let error as AICredentialStoreError { #expect(error.errorDescription != nil) }
         do {
-            try failed.delete()
+            try failed.delete(for: .openRouter)
             Issue.record("Delete error must be mapped")
-        } catch let error as OpenRouterTokenStoreError { #expect(error.errorDescription != nil) }
+        } catch let error as AICredentialStoreError { #expect(error.errorDescription != nil) }
     }
 }

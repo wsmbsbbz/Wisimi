@@ -239,26 +239,26 @@ nonisolated struct AppleTranslationEngine: SubtitleTranslating {
 
 nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendable {
     private static let endpoint = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
-    private let transport: any OpenRouterRequestTransport
+    private let transport: any AIRequestTransport
     private let tokenProvider: @Sendable () async throws -> String?
     private let defaultOptions: AITranslationOptions
     private let batchSize = 25
 
     init(
         session: URLSession? = nil,
-        transport: (any OpenRouterRequestTransport)? = nil,
+        transport: (any AIRequestTransport)? = nil,
         model: String = AITranslationOptions.default.modelID,
         tokenProvider: (@Sendable () async throws -> String?)? = nil
     ) {
         if let transport {
             self.transport = transport
         } else if let session {
-            self.transport = DirectOpenRouterTransport(session: session)
+            self.transport = DirectAIRequestTransport(session: session)
         } else {
-            self.transport = BackgroundOpenRouterTransport.shared
+            self.transport = BackgroundAIRequestTransport.shared
         }
         self.defaultOptions = AITranslationOptions(modelID: model)
-        self.tokenProvider = tokenProvider ?? { try await MainActor.run { try OpenRouterAccountStore.shared.token() } }
+        self.tokenProvider = tokenProvider ?? { try await MainActor.run { try AIProviderAccountStore.shared.token(for: .openRouter) } }
     }
 
     func translate(
@@ -324,7 +324,7 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendab
             options: options,
             credential: credential
         )
-        let taskKey = BackgroundOpenRouterTransport.scopedTaskKey(
+        let taskKey = BackgroundAIRequestTransport.scopedTaskKey(
             prefix: "tr-\(batch.first.map { Int(($0.start * 100).rounded()) } ?? 0)",
             identifier: "\(options.modelID)|\(batch.map(\.originalText).joined(separator: "\n"))"
         )

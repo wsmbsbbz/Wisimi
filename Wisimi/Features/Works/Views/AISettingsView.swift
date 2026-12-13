@@ -3,9 +3,10 @@ import WisimiCore
 
 struct AISettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.aiProviderAccountStore) private var accountStore
+    @Environment(\.aiSubtitlePreferences) private var preferences
+    @Environment(\.aiModelCatalogService) private var catalogService
     let narrationSettings: AINarrationSettings
-    @State private var accountStore = OpenRouterAccountStore.shared
-    @State private var preferences = AISubtitlePreferences.shared
     @State private var modelCatalog: [AIModelInfo] = []
     @State private var path: [AISettingsRoute]
 
@@ -37,7 +38,7 @@ struct AISettingsSheet: View {
             .navigationTitle("AI 设置")
             .navigationBarTitleDisplayMode(.inline)
             .task {
-                modelCatalog = await OpenRouterCatalogService.shared.loadModels()
+                modelCatalog = await catalogService.loadModels()
                 await accountStore.refreshKeyInfoIfConfigured()
             }
             .toolbar {
@@ -57,7 +58,7 @@ struct AISettingsSheet: View {
 
 private struct AINarrationSettingsSection: View {
     @Bindable var settings: AINarrationSettings
-    var accountStore: OpenRouterAccountStore
+    var accountStore: AIProviderAccountStore
     @State private var isVoicePreviewConfirmationPresented = false
 
     var body: some View {
@@ -111,7 +112,7 @@ private struct AINarrationSettingsSection: View {
                     .accessibilityValue(settings.inlineEffectPreset.displayName)
                 }
 
-                if settings.model.provider == .openRouter && accountStore.isConfigured {
+                if settings.model.provider == .openRouter && accountStore.isConfigured(for: .openRouter) {
                     Button {
                         isVoicePreviewConfirmationPresented = true
                     } label: {
@@ -132,7 +133,7 @@ private struct AINarrationSettingsSection: View {
             } header: {
                 Text("音色与表达")
             } footer: {
-                if settings.model.provider == .openRouter && !accountStore.isConfigured {
+                if settings.model.provider == .openRouter && !accountStore.isConfigured(for: .openRouter) {
                     Text("尚未配置 OpenRouter API Key，播放时将使用 Edge TTS。")
                 } else {
                     Text(capabilityText)
@@ -259,26 +260,26 @@ private struct AISubtitleSettingsSection: View {
 }
 
 private struct OpenRouterCredentialSummarySection: View {
-    var accountStore: OpenRouterAccountStore
+    var accountStore: AIProviderAccountStore
 
     var body: some View {
         Section {
             NavigationLink(value: AISettingsRoute.openRouterCredentials) {
                 HStack(spacing: 12) {
                     Label("OpenRouter 凭据",
-                          systemImage: accountStore.isConfigured ? "checkmark.shield" : "exclamationmark.shield")
+                          systemImage: accountStore.isConfigured(for: .openRouter) ? "checkmark.shield" : "exclamationmark.shield")
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    Text(accountStore.isConfigured ? "已配置" : "未配置")
+                    Text(accountStore.isConfigured(for: .openRouter) ? "已配置" : "未配置")
                         .lineLimit(1)
-                        .foregroundStyle(accountStore.isConfigured ? .green : .secondary)
+                        .foregroundStyle(accountStore.isConfigured(for: .openRouter) ? .green : .secondary)
                 }
             }
             .accessibilityLabel("OpenRouter 凭据")
-            .accessibilityValue(accountStore.isConfigured ? "已配置" : "未配置")
+            .accessibilityValue(accountStore.isConfigured(for: .openRouter) ? "已配置" : "未配置")
             .accessibilityHint("打开凭据管理")
         } footer: {
-            if let summary = accountStore.keyInfo?.summaryText, accountStore.isConfigured {
+            if let summary = accountStore.keyInfo?.summaryText, accountStore.isConfigured(for: .openRouter) {
                 Text("\(summary)，只保存在本机 Keychain，可随时验证或替换。")
             } else {
                 Text("API Key 仅保存在本机 Keychain，统一用于 AI 字幕听译、翻译与付费语音旁白。")
@@ -294,7 +295,7 @@ private enum AISettingsRoute: Hashable {
 struct OpenRouterCredentialsView: View {
     private static let keysConsoleURL = URL(string: "https://openrouter.ai/settings/keys")!
 
-    var accountStore: OpenRouterAccountStore = .shared
+    var accountStore: AIProviderAccountStore
     var onConfigured: (() -> Void)?
 
     @State private var tokenDraft = ""
@@ -305,7 +306,7 @@ struct OpenRouterCredentialsView: View {
 
     var body: some View {
         Form {
-            if accountStore.isConfigured {
+            if accountStore.isConfigured(for: .openRouter) {
                 configuredSections
             } else {
                 onboardingSections
@@ -330,7 +331,7 @@ struct OpenRouterCredentialsView: View {
         }
         .confirmationDialog("删除 OpenRouter API Key？", isPresented: $isDeleteConfirmationPresented, titleVisibility: .visible) {
             Button("删除 API Key", role: .destructive) {
-                try? accountStore.deleteToken()
+                accountStore.removeToken(for: .openRouter)
                 tokenDraft = ""
                 isReplacingKeyExpanded = false
             }
@@ -446,7 +447,7 @@ struct OpenRouterCredentialsView: View {
         let candidate = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !candidate.isEmpty else { return }
         Task {
-            await accountStore.verifyAndSave(candidateToken: candidate)
+            await accountStore.verifyAndSave(providerID: .openRouter, candidateToken: candidate)
             if case .valid = accountStore.validationState {
                 tokenDraft = ""
                 isReplacingKeyExpanded = false
@@ -457,7 +458,7 @@ struct OpenRouterCredentialsView: View {
     private func refreshExistingKey() {
         isTokenFocused = false
         Task {
-            await accountStore.verifyAndSave(candidateToken: nil)
+            await accountStore.verifyAndSave(providerID: .openRouter, candidateToken: nil)
         }
     }
 }
@@ -530,7 +531,7 @@ private struct CredentialStepRow<Accessory: View>: View {
 }
 
 private struct OpenRouterKeyValidationRow: View {
-    let state: OpenRouterAccountValidationState
+    let state: AIProviderValidationState
 
     var body: some View {
         switch state {
@@ -541,10 +542,10 @@ private struct OpenRouterKeyValidationRow: View {
                 ProgressView()
                 Text("正在免费验证 OpenRouter API Key…")
             }
-        case .valid(let info):
-            Label("验证成功：\(info.summaryText)", systemImage: "checkmark.circle.fill")
+        case .valid(let summary, _):
+            Label("验证成功：\(summary)", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
-        case .invalid(let message):
+        case .needsChatProbe(let message), .invalid(let message):
             Label(message, systemImage: "xmark.circle.fill")
                 .foregroundStyle(.red)
         }
