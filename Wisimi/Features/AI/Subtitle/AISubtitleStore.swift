@@ -21,13 +21,14 @@ final class AISubtitleStore {
     @ObservationIgnored let appleTranscriber: any AudioTranscriptionProviding
     @ObservationIgnored let multimodalEngine: any MultimodalSubtitleProviding
     @ObservationIgnored let appleTranslator: any SubtitleTranslating
-    @ObservationIgnored let openRouterTranslator: any SubtitleTranslating
+    @ObservationIgnored let cloudTranslator: any SubtitleTranslating
     @ObservationIgnored let backgroundExecutor: any AISubtitleBackgroundExecuting
     @ObservationIgnored let queueURL: URL
     @ObservationIgnored let library: LocalWorkLibrary?
     @ObservationIgnored let preferences: AISubtitlePreferences?
     @ObservationIgnored let isAppBackgroundedProvider: @MainActor () -> Bool
     @ObservationIgnored let networkReadinessProvider: @Sendable () async -> Bool
+    @ObservationIgnored let activeProviderIDProvider: @MainActor () -> AIProviderID
     @ObservationIgnored var processingTask: Task<Void, Never>?
     @ObservationIgnored var resumeReadinessTask: Task<Void, Never>?
     @ObservationIgnored var activeRunID: UUID?
@@ -37,22 +38,23 @@ final class AISubtitleStore {
     init(
         storage: AISubtitleStorage = .shared,
         transcriber: any AudioTranscriptionProviding = AppleSpeechTranscriber(),
-        multimodalEngine: any MultimodalSubtitleProviding = OpenRouterMultimodalSubtitleEngine(),
+        multimodalEngine: any MultimodalSubtitleProviding = CloudMultimodalSubtitleEngine(),
         appleTranslator: any SubtitleTranslating = AppleTranslationEngine(),
-        openRouterTranslator: any SubtitleTranslating = OpenRouterTranslationEngine(),
+        cloudTranslator: any SubtitleTranslating = CloudTranslationEngine(),
         backgroundExecutor: (any AISubtitleBackgroundExecuting)? = nil,
         queueURL: URL? = nil,
         library: LocalWorkLibrary? = nil,
         preferences: AISubtitlePreferences? = nil,
         isAppBackgroundedProvider: (@MainActor () -> Bool)? = nil,
         networkReadinessProvider: (@Sendable () async -> Bool)? = nil,
+        activeProviderIDProvider: (@MainActor () -> AIProviderID)? = nil,
         onSubtitleUpdated: ((UUID, String) -> Void)? = nil
     ) {
         self.storage = storage
         self.appleTranscriber = transcriber
         self.multimodalEngine = multimodalEngine
         self.appleTranslator = appleTranslator
-        self.openRouterTranslator = openRouterTranslator
+        self.cloudTranslator = cloudTranslator
         self.backgroundExecutor = backgroundExecutor ?? IOSAISubtitleBackgroundExecutor()
         let defaultQueueURL = URL.applicationSupportDirectory.appendingPathComponent("AISubtitleQueue.json")
         self.queueURL = queueURL ?? defaultQueueURL
@@ -64,6 +66,7 @@ final class AISubtitleStore {
         self.networkReadinessProvider = networkReadinessProvider ?? {
             await AISubtitleNetworkSession.waitForNetworkReadiness(timeout: .seconds(3))
         }
+        self.activeProviderIDProvider = activeProviderIDProvider ?? { AIProviderAccountStore.shared.activeProviderID }
         self.onSubtitleUpdated = onSubtitleUpdated
         loadPersistedQueue()
     }
@@ -162,7 +165,7 @@ final class AISubtitleStore {
             id: jobID,
             in: &jobs,
             overrideMultimodalOptions: updatedMultimodalOptions,
-            defaultCloudMultimodalOptions: preferences?.multimodalOptions
+            defaultCloudMultimodalOptions: preferences?.multimodalOptions(for: activeProviderIDProvider())
         ) else { return }
         persistQueue()
         startProcessingIfNeeded()
@@ -237,7 +240,7 @@ final class AISubtitleStore {
     func resumeSystemSuspended() -> Int {
         let resumedCount = AISubtitleQueueReducer.resumeSystemSuspended(
             in: &jobs,
-            defaultCloudMultimodalOptions: preferences?.multimodalOptions
+            defaultCloudMultimodalOptions: preferences?.multimodalOptions(for: activeProviderIDProvider())
         )
         if resumedCount > 0 {
             persistQueue()
@@ -251,7 +254,7 @@ final class AISubtitleStore {
             in: &jobs,
             localWorkID: localWorkID,
             overrideMultimodalOptions: updatedMultimodalOptions,
-            defaultCloudMultimodalOptions: preferences?.multimodalOptions
+            defaultCloudMultimodalOptions: preferences?.multimodalOptions(for: activeProviderIDProvider())
         )
         if changed {
             persistQueue()
@@ -264,7 +267,7 @@ final class AISubtitleStore {
             in: &jobs,
             localWorkID: localWorkID,
             overrideMultimodalOptions: updatedMultimodalOptions,
-            defaultCloudMultimodalOptions: preferences?.multimodalOptions
+            defaultCloudMultimodalOptions: preferences?.multimodalOptions(for: activeProviderIDProvider())
         )
         if changed {
             persistQueue()

@@ -10,18 +10,18 @@ final class TTSCoordinator {
     }
 
     private let edge: any TTSProviderSynthesizing
-    private let openRouter: any TTSProviderSynthesizing
+    private let cloudProvider: any TTSProviderSynthesizing
     private let cacheDirectory: URL?
-    private var session = OpenRouterPlaybackSession()
+    private var session = TTSCircuitBreaker()
     private var generation = UUID()
     private var notices: Set<String> = []
     private var jobs: [String: Task<Audio, Error>] = [:]
     private var results: [String: Result<Audio, Error>] = [:]
 
     init(edge: (any TTSProviderSynthesizing)? = nil,
-         openRouter: (any TTSProviderSynthesizing)? = nil, cacheDirectory: URL? = nil) {
+         cloudProvider: (any TTSProviderSynthesizing)? = nil, cacheDirectory: URL? = nil) {
         self.edge = edge ?? EdgeTTSProvider()
-        self.openRouter = openRouter ?? OpenRouterTTSClient()
+        self.cloudProvider = cloudProvider ?? OpenRouterTTSClient()
         self.cacheDirectory = cacheDirectory
     }
 
@@ -98,12 +98,12 @@ final class TTSCoordinator {
         if credential?.isEmpty != false {
             message = TTSSynthesisError.missingCredential.localizedDescription
         } else if session.isCircuitOpen {
-            message = "OpenRouter 已在本次播放中暂停，旁白将使用 Edge TTS"
+            message = "付费语音旁白已在本次播放中暂停，旁白将使用 Edge TTS"
         } else {
             var failure = TTSSynthesisError.transport
-            for attempt in 0..<OpenRouterRetryPolicy.maximumAttempts {
+            for attempt in 0..<TTSRetryPolicy.maximumAttempts {
                 do {
-                    let url = try await generate(request, using: openRouter, credential: credential, generation: id)
+                    let url = try await generate(request, using: cloudProvider, credential: credential, generation: id)
                     session.recordSuccess()
                     return Audio(url: url, notice: nil)
                 } catch is CancellationError {
@@ -111,12 +111,12 @@ final class TTSCoordinator {
                 } catch {
                     try checkActive(id)
                     failure = (error as? TTSSynthesisError) ?? .transport
-                    guard failure.isTransient, attempt + 1 < OpenRouterRetryPolicy.maximumAttempts else { break }
+                    guard failure.isTransient, attempt + 1 < TTSRetryPolicy.maximumAttempts else { break }
                 }
             }
             session.recordFailure(failure)
             message = failure.isTransient && session.isCircuitOpen
-                ? "OpenRouter 连续失败，已在本次播放中暂停并使用 Edge TTS"
+                ? "付费语音旁白连续失败，已在本次播放中暂停并使用 Edge TTS"
                 : failure.localizedDescription
         }
         let fallback = edgeRequest(for: request)

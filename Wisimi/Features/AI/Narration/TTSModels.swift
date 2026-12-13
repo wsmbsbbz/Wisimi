@@ -336,7 +336,7 @@ enum TTSSynthesisError: LocalizedError, Equatable {
     }
 }
 
-struct OpenRouterPlaybackSession {
+struct TTSCircuitBreaker {
     private(set) var consecutiveTransientFailures = 0
     private(set) var isCircuitOpen = false
 
@@ -361,6 +361,6 @@ struct OpenRouterPlaybackSession {
     }
 }
 
-enum OpenRouterRetryPolicy {
+enum TTSRetryPolicy {
     static let maximumAttempts = 2
 }

@@ -45,7 +45,7 @@ struct TTSTests {
         TTSCache.removeIfInvalid(at: invalidAudio)
         #expect(!FileManager.default.fileExists(atPath: invalidAudio.path))
 
-        var session = OpenRouterPlaybackSession()
+        var session = TTSCircuitBreaker()
         session.recordFailure(.rateLimited)
         session.recordFailure(.timeout)
         #expect(!session.isCircuitOpen)
@@ -55,7 +55,7 @@ struct TTSTests {
         #expect(!session.isCircuitOpen && session.consecutiveTransientFailures == 0)
         session.recordFailure(.invalidCredential)
         #expect(session.isCircuitOpen)
-        #expect(OpenRouterRetryPolicy.maximumAttempts == 2)
+        #expect(TTSRetryPolicy.maximumAttempts == 2)
     }
 
     @Test func edgeOnlineTTSAndSignature() {
@@ -154,7 +154,7 @@ struct TTSTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let edge = SpeechStub(), paid = SpeechStub()
-        let synthesis = TTSCoordinator(edge: edge, openRouter: paid, cacheDirectory: directory)
+        let synthesis = TTSCoordinator(edge: edge, cloudProvider: paid, cacheDirectory: directory)
         func request(_ text: String, model: TTSModelID = .minimaxTurbo) -> TTSSynthesisRequest {
             TTSSynthesisRequest(model: model, voiceID: model.defaultVoiceID, text: text, speechRate: 1, expression: .automatic)
         }
@@ -333,7 +333,7 @@ struct TTSTests {
         HTTPStub.respond = { _ in (200, "") }
         HTTPStub.payload = Data(#"{"data":{"label":"test","limit":10,"limit_remaining":10,"usage":0,"is_free_tier":false}}"#.utf8)
         await accountStore.verifyAndSave(providerID: .openRouter, candidateToken: " test ")
-        #expect(connection.isOpenRouterConfigured && connection.model == .minimaxTurbo)
+        #expect(connection.isPaidTTSAvailable && connection.model == .minimaxTurbo)
         #expect(try credentialStore.load(for: .openRouter) == "test")
 
         HTTPStub.respond = { _ in (200, "") }
@@ -341,13 +341,39 @@ struct TTSTests {
         await connection.testVoicePreview()
         if case .success = connection.voicePreviewState {} else { Issue.record("Valid audio must pass voice preview") }
 
+        // Switching to customOpenAI disables paid TTS, falls back to Edge, and never hits OpenRouter TTS
+        HTTPStub.respond = { _ in (200, #"{"data":[{"id":"gpt-4o"}]}"#) }
+        HTTPStub.payload = nil
+        await accountStore.verifyAndSave(
+            providerID: .customOpenAI,
+            baseURLString: "https://relay.example.com/v1",
+            candidateToken: "sk-custom-tts-guard"
+        )
+        #expect(!connection.isPaidTTSAvailable)
+        #expect(connection.model == .edge)
+        #expect(try connection.paidTTSToken() == nil)
+        HTTPStub.respond = { request in
+            Issue.record("Custom OpenAI provider must never send TTS requests: \(request.url?.absoluteString ?? "")")
+            return (500, "")
+        }
+        await connection.testVoicePreview()
+        if case .failure(let msg) = connection.voicePreviewState {
+            #expect(msg.contains("Edge TTS"))
+        } else {
+            Issue.record("Voice preview under customOpenAI should fail before network")
+        }
+
+        // Switch back to OpenRouter restores paid TTS availability
+        accountStore.selectProvider(.openRouter)
+        #expect(connection.isPaidTTSAvailable && connection.model == .minimaxTurbo)
+
         HTTPStub.payload = nil
         HTTPStub.respond = { _ in (401, "") }
         await connection.testVoicePreview()
         if case .failure = connection.voicePreviewState {} else { Issue.record("Invalid credentials must fail voice preview") }
 
         try accountStore.deleteToken(for: .openRouter)
-        #expect(!connection.isOpenRouterConfigured && connection.model == .edge && connection.voicePreviewState == .idle)
+        #expect(!connection.isPaidTTSAvailable && connection.model == .edge && connection.voicePreviewState == .idle)
     }
 
     @Test(.tags(.deviceSmoke))
@@ -463,7 +489,7 @@ struct TTSTests {
         )
         let blockedSettings = AINarrationSettings(accountStore: blockedStore)
         do {
-            _ = try blockedSettings.openRouterToken()
+            _ = try blockedSettings.paidTTSToken()
             Issue.record("Locked Keychain must not be treated as missing token")
         } catch let error as AICredentialStoreError { #expect(error.errorDescription != nil) }
         do {

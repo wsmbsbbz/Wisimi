@@ -50,7 +50,7 @@ extension WorkAudioPlayer {
         lastNarrationID = narrationID
         lastNarrationWindow = subtitle.start ..< max(subtitle.start, cutoff)
         stopNarration(clearLast: false)
-        let cached = synthesis.cachedAudio(for: synthesisRequest, hasCredential: narrationSettings.isOpenRouterConfigured)
+        let cached = synthesis.cachedAudio(for: synthesisRequest, hasCredential: narrationSettings.isPaidTTSAvailable)
         setNarrationState(cached != nil ? .enabled : .preparing)
         narrationTask = Task { [weak self] in
             guard let self else { return }
@@ -105,7 +105,7 @@ extension WorkAudioPlayer {
         guard !text.isEmpty else { return }
 
         let synthesisRequest = narrationSettings.synthesisRequest(text: text)
-        if synthesis.cachedAudio(for: synthesisRequest, hasCredential: narrationSettings.isOpenRouterConfigured) != nil {
+        if synthesis.cachedAudio(for: synthesisRequest, hasCredential: narrationSettings.isPaidTTSAvailable) != nil {
             return
         }
         guard prefetchTasks[subtitle.id] == nil, !failedPrefetchIDs.contains(subtitle.id) else { return }
@@ -179,7 +179,7 @@ extension WorkAudioPlayer {
         prefetchUpcomingNarration()
     }
 
-    func resetOpenRouterSession() {
+    func resetNarrationSession() {
         synthesis.reset()
     }
 
@@ -189,7 +189,7 @@ extension WorkAudioPlayer {
     }
 
     func synthesizeWithFallback(_ request: TTSSynthesisRequest) async throws -> TTSCoordinator.Audio {
-        let credential = request.model == .edge ? nil : try narrationSettings.openRouterToken()
+        let credential = request.model == .edge ? nil : try narrationSettings.paidTTSToken()
         return try await synthesis.audio(for: request, credential: credential)
     }
 }

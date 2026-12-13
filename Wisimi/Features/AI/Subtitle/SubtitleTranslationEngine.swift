@@ -237,10 +237,9 @@ nonisolated struct AppleTranslationEngine: SubtitleTranslating {
     }
 }
 
-nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendable {
-    private static let endpoint = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
+nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
     private let transport: any AIRequestTransport
-    private let tokenProvider: @Sendable () async throws -> String?
+    private let endpointProvider: @Sendable () async throws -> AIResolvedEndpoint
     private let defaultOptions: AITranslationOptions
     private let batchSize = 25
 
@@ -248,7 +247,7 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendab
         session: URLSession? = nil,
         transport: (any AIRequestTransport)? = nil,
         model: String = AITranslationOptions.default.modelID,
-        tokenProvider: (@Sendable () async throws -> String?)? = nil
+        endpointProvider: (@Sendable () async throws -> AIResolvedEndpoint)? = nil
     ) {
         if let transport {
             self.transport = transport
@@ -258,7 +257,9 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendab
             self.transport = BackgroundAIRequestTransport.shared
         }
         self.defaultOptions = AITranslationOptions(modelID: model)
-        self.tokenProvider = tokenProvider ?? { try await MainActor.run { try AIProviderAccountStore.shared.token(for: .openRouter) } }
+        self.endpointProvider = endpointProvider ?? {
+            try await MainActor.run { try AIProviderAccountStore.shared.resolvedActiveEndpoint() }
+        }
     }
 
     func translate(
@@ -270,9 +271,7 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendab
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> TranslationBatchResult {
         guard !lines.isEmpty else { return TranslationBatchResult(lines: [], degradedCount: 0) }
-        guard let credential = try await tokenProvider(), !credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw AISubtitleError.cloudCredentialMissing
-        }
+        let endpoint = try await endpointProvider()
         let effectiveOptions = options.modelID.isEmpty ? defaultOptions : options
 
         return try await SubtitleTranslationBatchRunner.run(
@@ -292,7 +291,7 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendab
                 contextLines: contextLines,
                 sourceLanguage: sourceLanguage,
                 options: effectiveOptions,
-                credential: credential
+                endpoint: endpoint
             )
             var batchLines: [SubtitleLine] = []
             batchLines.reserveCapacity(batch.count)
@@ -315,18 +314,18 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendab
         contextLines: [String],
         sourceLanguage: AISubtitleLanguage,
         options: AITranslationOptions,
-        credential: String
+        endpoint: AIResolvedEndpoint
     ) async throws -> [Int: String] {
         let request = try Self.makeRequest(
             batch: batch,
             contextLines: contextLines,
             sourceLanguage: sourceLanguage,
             options: options,
-            credential: credential
+            endpoint: endpoint
         )
         let taskKey = BackgroundAIRequestTransport.scopedTaskKey(
             prefix: "tr-\(batch.first.map { Int(($0.start * 100).rounded()) } ?? 0)",
-            identifier: "\(options.modelID)|\(batch.map(\.originalText).joined(separator: "\n"))"
+            identifier: "\(endpoint.profile.cacheScopeKey)|\(options.modelID)|\(batch.map(\.originalText).joined(separator: "\n"))"
         )
         let data: Data
         let response: URLResponse
@@ -379,7 +378,7 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendab
         contextLines: [String],
         sourceLanguage: AISubtitleLanguage,
         options: AITranslationOptions = .default,
-        credential: String
+        endpoint: AIResolvedEndpoint
     ) throws -> URLRequest {
         let indexedItems = batch.enumerated().map { TranslationInputItem(i: $0.offset, text: $0.element.originalText) }
         let payloadObject = TranslationPromptPayload(
@@ -397,7 +396,9 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendab
         Return ONLY a valid JSON array of objects with schema [{"i": <Int>, "t": "<Simplified Chinese>"}], with no markdown fences or extra commentary.
         """
 
-        let providerRouting = options.providerSort.apiValue.map { ChatCompletionRequest.ProviderRouting(sort: $0) }
+        let providerRouting: ChatCompletionRequest.ProviderRouting? = endpoint.profile.capabilities.supportsProviderRoutingSort
+            ? options.providerSort.apiValue.map { ChatCompletionRequest.ProviderRouting(sort: $0) }
+            : nil
         let body = ChatCompletionRequest(
             model: options.modelID,
             temperature: options.temperature,
@@ -408,10 +409,10 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendab
             provider: providerRouting
         )
 
-        var request = URLRequest(url: endpoint)
+        var request = URLRequest(url: endpoint.profile.chatCompletionsURL)
         request.httpMethod = "POST"
         request.timeoutInterval = 90
-        request.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(endpoint.apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
         return request
