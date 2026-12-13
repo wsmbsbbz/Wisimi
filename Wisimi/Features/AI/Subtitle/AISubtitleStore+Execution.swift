@@ -93,7 +93,7 @@ extension AISubtitleStore {
 
             switch initial.mode {
             case .transcribeAudio where initial.asrEngine == .cloudAI:
-                let lines = try await executeOpenRouterTranscription(job: initial, audioURL: resolvedURLs.audioURL)
+                let lines = try await executeCloudTranscription(job: initial, audioURL: resolvedURLs.audioURL)
                 result = (lines, 0)
 
             case .transcribeAudio, .translateExistingSubtitle:
@@ -165,7 +165,7 @@ extension AISubtitleStore {
         }
     }
 
-    private func executeOpenRouterTranscription(job: AISubtitleJob, audioURL: URL?) async throws -> [SubtitleLine] {
+    private func executeCloudTranscription(job: AISubtitleJob, audioURL: URL?) async throws -> [SubtitleLine] {
         guard let audioURL else {
             throw AISubtitleError.missingAudioFile
         }
@@ -178,9 +178,9 @@ extension AISubtitleStore {
             $0.stageDetail = nil
         }
         if let checkpoint {
-            Self.logger.debug("OpenRouter 听译续传（\(job.trackTitle, privacy: .public)）：chunk \(checkpoint.completedChunkCount + 1)/\(checkpoint.totalChunkCount)")
+            Self.logger.debug("云端听译续传（\(job.trackTitle, privacy: .public)）：chunk \(checkpoint.completedChunkCount + 1)/\(checkpoint.totalChunkCount)")
         } else {
-            Self.logger.debug("OpenRouter 听译开始（\(job.trackTitle, privacy: .public)）")
+            Self.logger.debug("云端听译开始（\(job.trackTitle, privacy: .public)）")
         }
         syncBackgroundProgress()
         let workContext = AISubtitleWorkContext(workTitle: job.workTitle, trackTitle: job.trackTitle)
@@ -324,7 +324,7 @@ extension AISubtitleStore {
         }
         syncBackgroundProgress()
         let engine: any SubtitleTranslating = job.translationEngine == .cloudAI
-            ? openRouterTranslator
+            ? cloudTranslator
             : appleTranslator
         let result = try await engine.translate(
             sourceLines,

@@ -98,9 +98,11 @@ struct AISubtitleTests {
         config.protocolClasses = [AISubtitleHTTPStub.self]
         let session = URLSession(configuration: config)
 
-        let engine = OpenRouterTranslationEngine(
+        let engine = CloudTranslationEngine(
             session: session,
-            tokenProvider: { "test-openrouter-key" }
+            endpointProvider: {
+                try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "test-openrouter-key")
+            }
         )
 
         // 1. Normal JSON response wrapped in markdown code fences
@@ -216,7 +218,7 @@ struct AISubtitleTests {
             storage: storage,
             transcriber: transcriber,
             appleTranslator: translator,
-            openRouterTranslator: translator,
+            cloudTranslator: translator,
             queueURL: queueURL,
             library: library,
             onSubtitleUpdated: { updatedEvents.append(($0, $1)) }
@@ -273,7 +275,7 @@ struct AISubtitleTests {
             storage: storage,
             transcriber: countingTranscriber,
             appleTranslator: translator,
-            openRouterTranslator: translator,
+            cloudTranslator: translator,
             queueURL: queueURL,
             library: library
         )
@@ -305,7 +307,7 @@ struct AISubtitleTests {
             storage: storage,
             transcriber: countingTranscriber,
             appleTranslator: failingTranslator,
-            openRouterTranslator: failingTranslator,
+            cloudTranslator: failingTranslator,
             queueURL: root.appendingPathComponent("AISubtitleQueueRetry.json"),
             library: library
         )
@@ -353,7 +355,7 @@ struct AISubtitleTests {
             storage: storage,
             transcriber: freshTranscriber,
             appleTranslator: translator,
-            openRouterTranslator: translator,
+            cloudTranslator: translator,
             queueURL: queueURL,
             library: library
         )
@@ -756,9 +758,19 @@ struct AISubtitleTests {
         #expect(prefs.temperature == 0.7)
         prefs.providerSort = .price
 
+        // Per-provider customOpenAI model IDs stay isolated from OpenRouter presets
+        #expect(prefs.effectiveTranslationModelID(for: .customOpenAI) == AISubtitlePreferences.defaultCustomOpenAITranslationModelID)
+        #expect(prefs.effectiveMultimodalModelID(for: .customOpenAI) == AISubtitlePreferences.defaultCustomOpenAIMultimodalModelID)
+        prefs.applySelectedModelSlug("gpt-4o-mini", for: .customOpenAI)
+        prefs.applySelectedMultimodalModelSlug("gpt-4o-audio-preview", for: .customOpenAI)
+
         let restored = AISubtitlePreferences(defaults: defaults)
         #expect(restored.defaultTranslationEngine == .cloudAI)
         #expect(restored.effectiveTranslationModelID == "meta-llama/llama-3.3-70b-instruct")
+        #expect(restored.effectiveTranslationModelID(for: .customOpenAI) == "gpt-4o-mini")
+        #expect(restored.effectiveMultimodalModelID(for: .customOpenAI) == "gpt-4o-audio-preview")
+        #expect(restored.translationOptions(for: .customOpenAI).providerID == .customOpenAI)
+        #expect(restored.multimodalOptions(for: .customOpenAI).providerID == .customOpenAI)
         #expect(restored.temperature == 0.7)
         #expect(restored.providerSort == .price)
 
@@ -784,20 +796,23 @@ struct AISubtitleTests {
         }
     }
 
-    @Test func openRouterTranslationRequestIncludesOptions() throws {
+    @Test func cloudTranslationRequestRespectsCapabilities() throws {
         let options = AITranslationOptions(
             modelID: "qwen/qwen-plus",
             style: .gentleASMR,
             temperature: 0.45,
             providerSort: .price
         )
-        let request = try OpenRouterTranslationEngine.makeRequest(
+        let openRouterEndpoint = try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "sk-or-test")
+        let request = try CloudTranslationEngine.makeRequest(
             batch: [SubtitleLine(start: 0, end: 2, text: "おやすみ")],
             contextLines: [],
             sourceLanguage: .japanese,
             options: options,
-            credential: "sk-test"
+            endpoint: openRouterEndpoint
         )
+        #expect(request.url?.absoluteString == "https://openrouter.ai/api/v1/chat/completions")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer sk-or-test")
         let body = try #require(request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
         #expect(body["model"] as? String == "qwen/qwen-plus")
         #expect(abs((body["temperature"] as? Double ?? 0) - 0.45) < 0.001)
@@ -806,6 +821,20 @@ struct AISubtitleTests {
         let messages = body["messages"] as? [[String: Any]]
         let sys = messages?.first?["content"] as? String ?? ""
         #expect(sys.contains("whispered ASMR"))
+
+        let customProfile = try AIProviderProfile.customOpenAI(baseURLString: "https://relay.example.com/v1")
+        let customEndpoint = try AIResolvedEndpoint(profile: customProfile, apiKey: "sk-relay")
+        let customRequest = try CloudTranslationEngine.makeRequest(
+            batch: [SubtitleLine(start: 0, end: 2, text: "おやすみ")],
+            contextLines: [],
+            sourceLanguage: .japanese,
+            options: options,
+            endpoint: customEndpoint
+        )
+        #expect(customRequest.url?.absoluteString == "https://relay.example.com/v1/chat/completions")
+        #expect(customRequest.value(forHTTPHeaderField: "Authorization") == "Bearer sk-relay")
+        let customBody = try #require(customRequest.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+        #expect(customBody["provider"] == nil)
     }
 
     @Test func pullBasedPCMSequenceDeliversAllFramesWithoutDropping() async throws {
@@ -990,7 +1019,7 @@ struct AISubtitleTests {
             RawMultimodalCue(start: 1.0, end: 5.0, orig: "一句目", zh: "第一句"),
             RawMultimodalCue(start: 3.0, end: 7.0, orig: "二句目", zh: "第二句")
         ]
-        let normalizedCues = OpenRouterMultimodalSubtitleEngine.normalizeChunkCues(overlappingCues, chunk: dummyChunk)
+        let normalizedCues = OpenAICompatibleAudioWireAdapter.normalizeChunkCues(overlappingCues, chunk: dummyChunk)
         #expect(normalizedCues.count == 2)
         #expect(abs(normalizedCues[1].start - 103.0) < 0.01)
         #expect(normalizedCues[0].end <= normalizedCues[1].start + 0.001)
@@ -1070,9 +1099,11 @@ struct AISubtitleTests {
             }
         }
 
-        let engine = OpenRouterMultimodalSubtitleEngine(
+        let engine = CloudMultimodalSubtitleEngine(
             session: session,
-            tokenProvider: { "sk-or-test" },
+            endpointProvider: {
+                try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "sk-or-test")
+            },
             scanWindows: { _ in ScannedAudioPlan(windows: windows, totalDuration: 53.5, vadSegments: fullVAD) },
             encodeChunk: { _, window, total in
                 EncodedAudioChunk(
@@ -1161,45 +1192,45 @@ struct AISubtitleTests {
     @Test func openRouterMultimodalProtocolEdgeCases() throws {
         let reversedBraces = Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"} {"}}]}"#.utf8)
         do {
-            _ = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+            _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
                 data: reversedBraces,
                 chunkDuration: 10,
                 expectTranslation: false
             )
             Issue.record("Reversed braces should fail JSON decoding without crashing")
         } catch {
-            let description = OpenRouterMultimodalSubtitleEngine.describeParseError(error, chunkIndex: 1, totalChunks: 1)
+            let description = OpenAICompatibleAudioWireAdapter.describeParseError(error, chunkIndex: 1, totalChunks: 1)
             #expect(description == "模型返回 JSON 解析失败")
         }
 
         let blockedWithBoolCode = Data(#"{"choices":[{"finish_reason":"content_filter","error":{"code":true,"message":123},"message":{"content":""}}]}"#.utf8)
         do {
-            _ = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+            _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
                 data: blockedWithBoolCode,
                 chunkDuration: 10,
                 expectTranslation: true
             )
             Issue.record("content_filter should throw blocked error even with non-string error fields")
         } catch {
-            let description = OpenRouterMultimodalSubtitleEngine.describeParseError(error, chunkIndex: 1, totalChunks: 1)
+            let description = OpenAICompatibleAudioWireAdapter.describeParseError(error, chunkIndex: 1, totalChunks: 1)
             #expect(description.contains("安全策略拦截"))
         }
 
         let nullPartContent = Data(#"{"choices":[{"finish_reason":"stop","message":{"content":[null]}}]}"#.utf8)
         do {
-            _ = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+            _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
                 data: nullPartContent,
                 chunkDuration: 10,
                 expectTranslation: false
             )
             Issue.record("[null] content should report malformedResponse")
         } catch {
-            let description = OpenRouterMultimodalSubtitleEngine.describeParseError(error, chunkIndex: 1, totalChunks: 1)
+            let description = OpenAICompatibleAudioWireAdapter.describeParseError(error, chunkIndex: 1, totalChunks: 1)
             #expect(description == "模型返回内容为空或格式异常")
         }
 
         let nonStringErrorBody = Data(#"{"error":{"message":{"nested":1}}}"#.utf8)
-        #expect(OpenRouterMultimodalSubtitleEngine.extractAPIErrorMessage(from: nonStringErrorBody) == nil)
+        #expect(OpenAICompatibleAudioWireAdapter.extractAPIErrorMessage(from: nonStringErrorBody) == nil)
     }
 
     @Test func multimodalCatalogPreferencesAndStoreSinglePassDispatch() async throws {
@@ -1264,7 +1295,7 @@ struct AISubtitleTests {
             transcriber: appleStub,
             multimodalEngine: multimodalStub,
             appleTranslator: translatorStub,
-            openRouterTranslator: translatorStub,
+            cloudTranslator: translatorStub,
             queueURL: root.appendingPathComponent("queue.json"),
             library: library
         )
@@ -1323,10 +1354,11 @@ struct AISubtitleTests {
             transcriber: appleStub,
             multimodalEngine: multimodalStub,
             appleTranslator: translatorStub,
-            openRouterTranslator: translatorStub,
+            cloudTranslator: translatorStub,
             queueURL: retryQueueURL,
             library: library,
-            preferences: retryPrefs
+            preferences: retryPrefs,
+            activeProviderIDProvider: { .openRouter }
         )
         #expect(retryStore.jobs.first?.progress == 0.52)
         retryStore.retryFailed(localWorkID: imported.id)
@@ -1377,7 +1409,9 @@ struct AISubtitleTests {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [AISubtitleHTTPStub.self]
         let session = URLSession(configuration: config)
-        let engine = OpenRouterTranslationEngine(session: session) { "sk-or-test" }
+        let engine = CloudTranslationEngine(session: session) {
+            try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "sk-or-test")
+        }
 
         let lines = (0..<30).map { i in
             SubtitleLine(start: Double(i), end: Double(i) + 0.8, text: "line-\(i)")
@@ -1484,7 +1518,7 @@ struct AISubtitleTests {
             storage: AISubtitleStorage(directory: libraryDir),
             transcriber: gatedTranscriber,
             appleTranslator: translator,
-            openRouterTranslator: translator,
+            cloudTranslator: translator,
             backgroundExecutor: bgStub,
             queueURL: queueURL,
             library: library,
@@ -1537,7 +1571,7 @@ struct AISubtitleTests {
             transcriber: StubTranscriber(lines: []),
             multimodalEngine: failingCloudEngine,
             appleTranslator: translator,
-            openRouterTranslator: translator,
+            cloudTranslator: translator,
             backgroundExecutor: bgStub,
             queueURL: root.appendingPathComponent("cloud-bg-queue.json"),
             library: library,
@@ -1641,7 +1675,7 @@ struct AISubtitleTests {
         options.providerSort = .price
 
         for language in AISubtitleLanguage.allCases {
-            let prompt = OpenRouterMultimodalSubtitleEngine.buildUserPrompt(
+            let prompt = OpenAICompatibleAudioWireAdapter.buildUserPrompt(
                 chunk: chunk,
                 language: language,
                 translateToChinese: language != .chinese,
@@ -1655,29 +1689,50 @@ struct AISubtitleTests {
             #expect(!prompt.isEmpty)
         }
 
-        let request = try OpenRouterMultimodalSubtitleEngine.makeRequest(
+        let openRouterEndpoint = try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "sk-or-test")
+        let adapter = AIWireAdapterFactory.multimodalAdapter(for: .openRouter)
+        let request = try adapter.makeRequest(
             chunk: chunk,
             language: .english,
             translateToChinese: false,
             options: options,
             context: AISubtitleWorkContext(workTitle: "Work", trackTitle: "Track"),
             previousCues: [],
-            credential: "sk-or-test"
+            endpoint: openRouterEndpoint
         )
         let body = try #require(request.httpBody)
         let payload = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
         #expect((payload["provider"] as? [String: Any])?["sort"] as? String == "price")
+        #expect((payload["reasoning"] as? [String: Any])?["effort"] as? String == "minimal")
+
+        let customProfile = try AIProviderProfile.customOpenAI(baseURLString: "https://relay.example.com/v1")
+        let customEndpoint = try AIResolvedEndpoint(profile: customProfile, apiKey: "sk-relay")
+        let customAdapter = AIWireAdapterFactory.multimodalAdapter(for: customProfile.wireProtocol)
+        let customRequest = try customAdapter.makeRequest(
+            chunk: chunk,
+            language: .english,
+            translateToChinese: false,
+            options: options,
+            context: AISubtitleWorkContext(workTitle: "Work", trackTitle: "Track"),
+            previousCues: [],
+            endpoint: customEndpoint
+        )
+        #expect(customRequest.url?.absoluteString == "https://relay.example.com/v1/chat/completions")
+        #expect(customRequest.value(forHTTPHeaderField: "Authorization") == "Bearer sk-relay")
+        let customPayload = try #require(customRequest.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+        #expect(customPayload["provider"] == nil)
+        #expect(customPayload["reasoning"] == nil)
 
         // Empty choices -> malformedResponse
         do {
-            _ = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+            _ = try adapter.parseResponse(
                 data: Data(#"{"choices":[]}"#.utf8),
                 chunkDuration: 20,
                 expectTranslation: true
             )
             Issue.record("Expected malformedResponse")
         } catch {
-            #expect(OpenRouterMultimodalSubtitleEngine.describeParseError(error, chunkIndex: 0, totalChunks: 1).contains("为空"))
+            #expect(adapter.describeParseError(error, chunkIndex: 0, totalChunks: 1).contains("为空"))
         }
 
         // Content filter with native reason, provider, and numeric error code
@@ -1695,20 +1750,20 @@ struct AISubtitleTests {
         }
         """
         do {
-            _ = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+            _ = try adapter.parseResponse(
                 data: Data(blockedJSON.utf8),
                 chunkDuration: 20,
                 expectTranslation: true
             )
             Issue.record("Expected blocked error")
         } catch {
-            let description = OpenRouterMultimodalSubtitleEngine.describeParseError(error, chunkIndex: 0, totalChunks: 1)
+            let description = adapter.describeParseError(error, chunkIndex: 0, totalChunks: 1)
             #expect(description.contains("SAFETY") && description.contains("Google") && description.contains("429"))
         }
 
         // Empty content string -> malformedResponse
         do {
-            _ = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+            _ = try adapter.parseResponse(
                 data: Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"   "}}]}"#.utf8),
                 chunkDuration: 20,
                 expectTranslation: false
@@ -1733,14 +1788,14 @@ struct AISubtitleTests {
           ]
         }
         """
-        let parsed = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+        let parsed = try adapter.parseResponse(
             data: Data(fencedJSON.utf8),
             chunkDuration: 20,
             expectTranslation: true
         )
         #expect(parsed.count == 2)
 
-        let normalized = OpenRouterMultimodalSubtitleEngine.normalizeChunkCues(parsed, chunk: chunk)
+        let normalized = OpenAICompatibleAudioWireAdapter.normalizeChunkCues(parsed, chunk: chunk)
         #expect(normalized.count == 2)
         #expect(normalized[0].start == 10.0)
         #expect(normalized[0].end <= normalized[1].start)
@@ -1752,21 +1807,93 @@ struct AISubtitleTests {
             finishReason: "stop"
         )
         do {
-            _ = try OpenRouterMultimodalSubtitleEngine.parseResponse(
+            _ = try adapter.parseResponse(
                 data: Data(zhRefusalJSON.utf8),
                 chunkDuration: 20,
                 expectTranslation: true
             )
             Issue.record("Expected blocked error on zh refusal")
         } catch {
-            #expect(OpenRouterMultimodalSubtitleEngine.describeParseError(error, chunkIndex: 0, totalChunks: 1).contains("拒答"))
+            #expect(adapter.describeParseError(error, chunkIndex: 0, totalChunks: 1).contains("拒答"))
         }
 
         // extractAPIErrorMessage + generic JSON decode error description
-        #expect(OpenRouterMultimodalSubtitleEngine.extractAPIErrorMessage(from: Data(#"{"error":{"message":"Quota exceeded"}}"#.utf8)) == "Quota exceeded")
-        #expect(OpenRouterMultimodalSubtitleEngine.extractAPIErrorMessage(from: Data(#"{"error":{"message":""}}"#.utf8)) == nil)
-        #expect(OpenRouterMultimodalSubtitleEngine.extractAPIErrorMessage(from: Data("{".utf8)) == nil)
-        #expect(OpenRouterMultimodalSubtitleEngine.describeParseError(URLError(.cannotDecodeContentData), chunkIndex: 0, totalChunks: 1).contains("JSON"))
+        #expect(adapter.extractAPIErrorMessage(from: Data(#"{"error":{"message":"Quota exceeded"}}"#.utf8)) == "Quota exceeded")
+        #expect(adapter.extractAPIErrorMessage(from: Data(#"{"error":{"message":""}}"#.utf8)) == nil)
+        #expect(adapter.extractAPIErrorMessage(from: Data("{".utf8)) == nil)
+        #expect(adapter.describeParseError(URLError(.cannotDecodeContentData), chunkIndex: 0, totalChunks: 1).contains("JSON"))
+    }
+
+    @Test func cloudMultimodalEngineScopesTaskKeyPerEndpoint() async throws {
+        let root = try Self.makeTempDir("scope-key")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let dummyAudio = root.appendingPathComponent("track.wav")
+        try Data([0x52, 0x49, 0x46, 0x46]).write(to: dummyAudio)
+
+        let recorder = RecordingAIRequestTransport(
+            responseJSON: try Self.chatCompletionJSON(
+                content: #"{"cues":[{"start":0.2,"end":1.8,"orig":"おはよう","zh":"早安"}]}"#,
+                finishReason: "stop"
+            )
+        )
+        let customProfile = try AIProviderProfile.customOpenAI(baseURLString: "https://relay.example.com/v1")
+        let endpoints: [AIResolvedEndpoint] = [
+            try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "sk-or"),
+            try AIResolvedEndpoint(profile: customProfile, apiKey: "sk-relay")
+        ]
+        let cursor = EndpointBox(endpoints: endpoints)
+
+        let engine = CloudMultimodalSubtitleEngine(
+            transport: recorder,
+            endpointProvider: { await cursor.next() },
+            scanWindows: { _ in
+                ScannedAudioPlan(
+                    windows: [PlannedAudioWindow(index: 0, startOffset: 0, duration: 10, overlapLeadSeconds: 0, speechIntervals: [])],
+                    totalDuration: 10,
+                    vadSegments: []
+                )
+            },
+            encodeChunk: { _, window, total in
+                EncodedAudioChunk(
+                    index: window.index,
+                    totalCount: total,
+                    startOffset: window.startOffset,
+                    duration: window.duration,
+                    overlapLeadSeconds: window.overlapLeadSeconds,
+                    m4aData: Data([0x01, 0x02]),
+                    speechIntervals: []
+                )
+            },
+            extractWordTokens: { _, _ in [] },
+            shouldExtractWordTokens: { false }
+        )
+
+        let opts = AIMultimodalSubtitleOptions(modelID: "gemini-2.5-flash")
+        let ctx = AISubtitleWorkContext(workTitle: "W", trackTitle: "T")
+        _ = try await engine.generateSubtitles(
+            audioURL: dummyAudio,
+            language: .japanese,
+            translateToChinese: true,
+            options: opts,
+            context: ctx,
+            checkpoint: nil,
+            onCheckpoint: { _ in },
+            onProgress: { _ in }
+        )
+        _ = try await engine.generateSubtitles(
+            audioURL: dummyAudio,
+            language: .japanese,
+            translateToChinese: true,
+            options: opts,
+            context: ctx,
+            checkpoint: nil,
+            onCheckpoint: { _ in },
+            onProgress: { _ in }
+        )
+
+        let recordedKeys = await recorder.taskKeys
+        #expect(recordedKeys.count == 2)
+        #expect(recordedKeys[0] != recordedKeys[1])
     }
 }
 
@@ -2010,5 +2137,36 @@ private actor FailingMultimodalStub: MultimodalSubtitleProviding {
         }
         onProgress(1.0)
         return successLines
+    }
+}
+
+private actor RecordingAIRequestTransport: AIRequestTransport {
+    private let responseJSON: String
+    private(set) var taskKeys: [String] = []
+
+    init(responseJSON: String) {
+        self.responseJSON = responseJSON
+    }
+
+    func send(_ request: URLRequest, taskKey: String) async throws -> (Data, URLResponse) {
+        taskKeys.append(taskKey)
+        let url = request.url ?? URL(fileURLWithPath: "/")
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
+        return (Data(responseJSON.utf8), response)
+    }
+}
+
+private actor EndpointBox {
+    private let endpoints: [AIResolvedEndpoint]
+    private var index = 0
+
+    init(endpoints: [AIResolvedEndpoint]) {
+        self.endpoints = endpoints
+    }
+
+    func next() -> AIResolvedEndpoint {
+        let item = endpoints[min(index, endpoints.count - 1)]
+        index += 1
+        return item
     }
 }

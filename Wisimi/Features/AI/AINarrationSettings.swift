@@ -61,7 +61,9 @@ final class AINarrationSettings {
     private(set) var credentialRevision = 0
     var runtimeNotice: String?
 
-    var isOpenRouterConfigured: Bool { accountStore.isConfigured(for: .openRouter) }
+    var isPaidTTSAvailable: Bool {
+        accountStore.activeProfile.capabilities.supportsOpenRouterTTS && accountStore.isActiveConfigured
+    }
 
     private static let enabledKey = "TTSMixSettings.isMixEnabled"
     private static let volumeKey = "TTSMixSettings.volume"
@@ -144,14 +146,21 @@ final class AINarrationSettings {
         configuration.request(text: text)
     }
 
-    func openRouterToken() throws -> String? {
-        try accountStore.token(for: .openRouter)
+    func paidTTSToken() throws -> String? {
+        guard accountStore.activeProfile.capabilities.supportsOpenRouterTTS else {
+            return nil
+        }
+        return try accountStore.token(for: .openRouter)
     }
 
     func testVoicePreview() async {
+        guard accountStore.activeProfile.capabilities.supportsOpenRouterTTS else {
+            voicePreviewState = .failure("当前服务商暂不支持付费语音旁白，将使用免费 Edge TTS")
+            return
+        }
         let token: String?
         do {
-            token = try openRouterToken()
+            token = try paidTTSToken()
         } catch {
             voicePreviewState = .failure(error.localizedDescription)
             return
@@ -188,11 +197,15 @@ final class AINarrationSettings {
     }
 
     private func handleCredentialChange() {
-        if accountStore.isConfigured(for: .openRouter) {
+        if isPaidTTSAvailable {
             if model == .edge {
                 model = .minimaxTurbo
             }
             runtimeNotice = nil
+        } else if !accountStore.activeProfile.capabilities.supportsOpenRouterTTS {
+            model = .edge
+            voicePreviewState = .idle
+            runtimeNotice = "当前服务商不支持付费旁白，已切换到 Edge TTS"
         } else {
             model = .edge
             voicePreviewState = .idle

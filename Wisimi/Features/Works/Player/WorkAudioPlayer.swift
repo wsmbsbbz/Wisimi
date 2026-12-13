@@ -183,7 +183,7 @@ final class WorkAudioPlayer {
         }
         currentIndex = index
         applyCurrentQueueItemContext()
-        resetOpenRouterSession()
+        resetNarrationSession()
         loadCurrent(siblings: siblings, autoPlay: true)
     }
 
@@ -475,7 +475,7 @@ final class WorkAudioPlayer {
             case .configuration:
                 self.reloadNarrationConfiguration()
             case .credential:
-                self.resetOpenRouterSession()
+                self.resetNarrationSession()
                 self.reloadNarrationConfiguration()
             }
         }

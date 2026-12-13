@@ -1,7 +1,95 @@
 import Foundation
 import WisimiCore
 
-nonisolated extension OpenRouterMultimodalSubtitleEngine {
+nonisolated protocol MultimodalAudioWireAdapter: Sendable {
+    func makeRequest(
+        chunk: EncodedAudioChunk,
+        language: AISubtitleLanguage,
+        translateToChinese: Bool,
+        options: AIMultimodalSubtitleOptions,
+        context: AISubtitleWorkContext,
+        previousCues: [SubtitleLine],
+        endpoint: AIResolvedEndpoint
+    ) throws -> URLRequest
+
+    func parseResponse(
+        data: Data,
+        chunkDuration: TimeInterval,
+        expectTranslation: Bool
+    ) throws -> [RawMultimodalCue]
+
+    func extractAPIErrorMessage(from data: Data) -> String?
+    func describeParseError(_ error: Error, chunkIndex: Int, totalChunks: Int) -> String
+}
+
+nonisolated enum AIWireAdapterFactory {
+    static func multimodalAdapter(for wireProtocol: AIWireProtocol) -> any MultimodalAudioWireAdapter {
+        switch wireProtocol {
+        case .openRouter, .openAICompatible:
+            OpenAICompatibleAudioWireAdapter()
+        }
+    }
+}
+
+nonisolated struct OpenAICompatibleAudioWireAdapter: MultimodalAudioWireAdapter {
+    static let systemPrompt = """
+    You are an expert ASMR and audio drama subtitle transcriber and translator.
+    Listen carefully to the provided audio clip and produce accurate, natural, well-paced subtitle cues.
+
+    Rules:
+    1. Transcription accuracy: Transcribe spoken dialogue faithfully in the original language. Preserve character names, honorifics, and tone.
+    2. ASMR hygiene (anti-pollution):
+       - Filter out incidental breaths, mic rubbing, background SFX, and repetitive filler sounds.
+       - Only include brief parenthetical atmosphere tags such as （吐息）, （轻笑）, （喘息） at clear pauses or emotional/speaker transitions—never spam them.
+       - Translate in-dialogue onomatopoeia idiomatically into natural, sensory-appropriate Simplified Chinese (e.g. くるくる → 轻轻打转, カリカリ → 轻刮, どろーっと → 粘稠地), avoiding awkward phonetic transliteration.
+    3. Subtitle pacing for mobile screens:
+       - Split natural clauses and breath pauses into concise 1-2 line cues (roughly 6-24 CJK characters or 1.5-5.5 seconds per cue).
+       - Never merge multiple sentences or long monologues into one giant block.
+    4. Timestamps:
+       - Output `start` and `end` in seconds relative to the start of THIS audio clip (0.0 to clip duration).
+       - Timestamps must be strictly monotonic (`start < end`, next `start >= previous start`) and closely aligned to when each line is actually spoken. Do NOT skip the end of the clip.
+    5. Style & fidelity:
+       - Apply the requested Chinese translation style while staying faithful to the speaker's actual tone, intimacy, and character voice heard in the audio.
+       - Transcribe and translate all spoken dialogue faithfully as instructed without omitting lines.
+    6. Output strictly valid JSON matching the required schema with no extra commentary.
+    """
+
+    func makeRequest(
+        chunk: EncodedAudioChunk,
+        language: AISubtitleLanguage,
+        translateToChinese: Bool,
+        options: AIMultimodalSubtitleOptions,
+        context: AISubtitleWorkContext,
+        previousCues: [SubtitleLine],
+        endpoint: AIResolvedEndpoint
+    ) throws -> URLRequest {
+        try Self.makeRequest(
+            chunk: chunk,
+            language: language,
+            translateToChinese: translateToChinese,
+            options: options,
+            context: context,
+            previousCues: previousCues,
+            endpoint: endpoint
+        )
+    }
+
+    func parseResponse(
+        data: Data,
+        chunkDuration: TimeInterval,
+        expectTranslation: Bool
+    ) throws -> [RawMultimodalCue] {
+        try Self.parseResponse(data: data, chunkDuration: chunkDuration, expectTranslation: expectTranslation)
+    }
+
+    func extractAPIErrorMessage(from data: Data) -> String? {
+        Self.extractAPIErrorMessage(from: data)
+    }
+
+    func describeParseError(_ error: Error, chunkIndex: Int, totalChunks: Int) -> String {
+        Self.describeParseError(error, chunkIndex: chunkIndex, totalChunks: totalChunks)
+    }
+
     static func makeRequest(
         chunk: EncodedAudioChunk,
         language: AISubtitleLanguage,
@@ -9,7 +97,7 @@ nonisolated extension OpenRouterMultimodalSubtitleEngine {
         options: AIMultimodalSubtitleOptions,
         context: AISubtitleWorkContext,
         previousCues: [SubtitleLine],
-        credential: String
+        endpoint: AIResolvedEndpoint
     ) throws -> URLRequest {
         let userText = buildUserPrompt(
             chunk: chunk,
@@ -49,17 +137,18 @@ nonisolated extension OpenRouterMultimodalSubtitleEngine {
             ]
         ]
 
-        if let effort = options.resolvedReasoningEffort {
+        let capabilities = endpoint.profile.capabilities
+        if capabilities.supportsOpenRouterReasoning, let effort = options.resolvedReasoningEffort {
             payload["reasoning"] = ["effort": effort]
         }
-        if let sort = options.providerSort.apiValue {
+        if capabilities.supportsProviderRoutingSort, let sort = options.providerSort.apiValue {
             payload["provider"] = ["sort": sort]
         }
 
-        var request = URLRequest(url: endpoint)
+        var request = URLRequest(url: endpoint.profile.chatCompletionsURL)
         request.httpMethod = "POST"
         request.timeoutInterval = 180
-        request.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(endpoint.apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         return request

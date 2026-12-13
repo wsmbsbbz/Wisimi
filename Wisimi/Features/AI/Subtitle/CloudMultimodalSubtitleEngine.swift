@@ -23,37 +23,14 @@ nonisolated protocol MultimodalSubtitleProviding: Sendable {
     ) async throws -> [SubtitleLine]
 }
 
-nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitleProviding, Sendable {
+nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProviding, Sendable {
     typealias ChunkScanner = @Sendable (URL) async throws -> ScannedAudioPlan
     typealias ChunkEncoder = @Sendable (URL, PlannedAudioWindow, Int) async throws -> EncodedAudioChunk
     typealias WordTokenExtractor = @Sendable (URL, AISubtitleLanguage) async throws -> [WordLevelSpeechToken]
 
-    static let systemPrompt = """
-    You are an expert ASMR and audio drama subtitle transcriber and translator.
-    Listen carefully to the provided audio clip and produce accurate, natural, well-paced subtitle cues.
-
-    Rules:
-    1. Transcription accuracy: Transcribe spoken dialogue faithfully in the original language. Preserve character names, honorifics, and tone.
-    2. ASMR hygiene (anti-pollution):
-       - Filter out incidental breaths, mic rubbing, background SFX, and repetitive filler sounds.
-       - Only include brief parenthetical atmosphere tags such as （吐息）, （轻笑）, （喘息） at clear pauses or emotional/speaker transitions—never spam them.
-       - Translate in-dialogue onomatopoeia idiomatically into natural, sensory-appropriate Simplified Chinese (e.g. くるくる → 轻轻打转, カリカリ → 轻刮, どろーっと → 粘稠地), avoiding awkward phonetic transliteration.
-    3. Subtitle pacing for mobile screens:
-       - Split natural clauses and breath pauses into concise 1-2 line cues (roughly 6-24 CJK characters or 1.5-5.5 seconds per cue).
-       - Never merge multiple sentences or long monologues into one giant block.
-    4. Timestamps:
-       - Output `start` and `end` in seconds relative to the start of THIS audio clip (0.0 to clip duration).
-       - Timestamps must be strictly monotonic (`start < end`, next `start >= previous start`) and closely aligned to when each line is actually spoken. Do NOT skip the end of the clip.
-    5. Style & fidelity:
-       - Apply the requested Chinese translation style while staying faithful to the speaker's actual tone, intimacy, and character voice heard in the audio.
-       - Transcribe and translate all spoken dialogue faithfully as instructed without omitting lines.
-    6. Output strictly valid JSON matching the required schema with no extra commentary.
-    """
-
-    static let endpoint = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
-
     private let transport: any AIRequestTransport
-    private let tokenProvider: @Sendable () async throws -> String?
+    private let endpointProvider: @Sendable () async throws -> AIResolvedEndpoint
+    private let adapterFactory: @Sendable (AIWireProtocol) -> any MultimodalAudioWireAdapter
     private let scanWindows: ChunkScanner
     private let encodeChunk: ChunkEncoder
     private let extractWordTokens: WordTokenExtractor
@@ -62,7 +39,8 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
     init(
         session: URLSession? = nil,
         transport: (any AIRequestTransport)? = nil,
-        tokenProvider: (@Sendable () async throws -> String?)? = nil,
+        endpointProvider: (@Sendable () async throws -> AIResolvedEndpoint)? = nil,
+        adapterFactory: (@Sendable (AIWireProtocol) -> any MultimodalAudioWireAdapter)? = nil,
         scanWindows: ChunkScanner? = nil,
         encodeChunk: ChunkEncoder? = nil,
         extractWordTokens: WordTokenExtractor? = nil,
@@ -75,7 +53,12 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         } else {
             self.transport = BackgroundAIRequestTransport.shared
         }
-        self.tokenProvider = tokenProvider ?? { try await MainActor.run { try AIProviderAccountStore.shared.token(for: .openRouter) } }
+        self.endpointProvider = endpointProvider ?? {
+            try await MainActor.run { try AIProviderAccountStore.shared.resolvedActiveEndpoint() }
+        }
+        self.adapterFactory = adapterFactory ?? { wireProtocol in
+            AIWireAdapterFactory.multimodalAdapter(for: wireProtocol)
+        }
         self.scanWindows = scanWindows ?? { url in
             try await AcousticChunker.scanAudioWindows(from: url)
         }
@@ -103,10 +86,8 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         guard FileManager.default.fileExists(atPath: audioURL.path) else {
             throw AISubtitleError.missingAudioFile
         }
-        guard let credential = try await tokenProvider(),
-              !credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw AISubtitleError.cloudCredentialMissing
-        }
+        let endpoint = try await endpointProvider()
+        let wireAdapter = adapterFactory(endpoint.profile.wireProtocol)
 
         let effectiveOptions = options.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? AIMultimodalSubtitleOptions.default
@@ -149,22 +130,23 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
             try Task.checkCancellation()
 
             let previousTail = Array(accumulated.suffix(3))
-            let request = try Self.makeRequest(
+            let request = try wireAdapter.makeRequest(
                 chunk: chunk,
                 language: language,
                 translateToChinese: translateToChinese,
                 options: effectiveOptions,
                 context: context,
                 previousCues: previousTail,
-                credential: credential
+                endpoint: endpoint
             )
 
             let taskKey = BackgroundAIRequestTransport.scopedTaskKey(
                 prefix: "mm-c\(index)",
-                identifier: "\(audioURL.path)|\(effectiveOptions.modelID)|\(translateToChinese)|\(windows.count)"
+                identifier: "\(endpoint.profile.cacheScopeKey)|\(audioURL.path)|\(effectiveOptions.modelID)|\(translateToChinese)|\(windows.count)"
             )
             let rawLines = try await performRequest(
                 request,
+                wireAdapter: wireAdapter,
                 taskKey: taskKey,
                 chunkIndex: index + 1,
                 totalChunks: windows.count,
@@ -174,7 +156,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
                 translateToChinese: translateToChinese
             )
 
-            let normalized = Self.normalizeChunkCues(rawLines, chunk: chunk)
+            let normalized = OpenAICompatibleAudioWireAdapter.normalizeChunkCues(rawLines, chunk: chunk)
             let vadAligned = HybridSubtitleAligner.dpVADAlignChunk(
                 normalized,
                 vadIntervals: chunk.speechIntervals,
@@ -233,6 +215,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
 
     private func performRequest(
         _ request: URLRequest,
+        wireAdapter: any MultimodalAudioWireAdapter,
         taskKey: String,
         chunkIndex: Int,
         totalChunks: Int,
@@ -289,7 +272,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
             throw AISubtitleError.cloudRateLimited
         default:
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) body=\(Self.responsePreview(data))")
-            let message = Self.extractAPIErrorMessage(from: data) ?? "HTTP \(http.statusCode)"
+            let message = wireAdapter.extractAPIErrorMessage(from: data) ?? "HTTP \(http.statusCode)"
             throw AISubtitleError.multimodalChunkFailed(
                 chunkIndex: chunkIndex,
                 totalChunks: totalChunks,
@@ -299,7 +282,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
 
         await transport.clearCachedResponse(for: taskKey)
         do {
-            let cues = try Self.parseResponse(data: data, chunkDuration: chunkDuration, expectTranslation: translateToChinese)
+            let cues = try wireAdapter.parseResponse(data: data, chunkDuration: chunkDuration, expectTranslation: translateToChinese)
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) cues=\(cues.count)")
             return cues
         } catch let error as AISubtitleError {
@@ -310,7 +293,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
             throw AISubtitleError.multimodalChunkFailed(
                 chunkIndex: chunkIndex,
                 totalChunks: totalChunks,
-                reason: Self.describeParseError(error, chunkIndex: chunkIndex, totalChunks: totalChunks)
+                reason: wireAdapter.describeParseError(error, chunkIndex: chunkIndex, totalChunks: totalChunks)
             )
         }
     }

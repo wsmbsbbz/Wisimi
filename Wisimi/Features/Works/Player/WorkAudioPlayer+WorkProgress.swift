@@ -92,7 +92,7 @@ extension WorkAudioPlayer {
             )
         }
         replaceQueue(items, currentIndex: context.index, syncContext: true)
-        resetOpenRouterSession()
+        resetNarrationSession()
         loadCurrent(siblings: context.siblings, autoPlay: true, resumePosition: progress.position)
         return true
     }

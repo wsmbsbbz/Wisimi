@@ -57,7 +57,7 @@ extension WorkAudioPlayer {
         player.replaceCurrentItem(with: item)
         stopNarration(clearLast: true)
         cancelPrefetchTasks()
-        resetOpenRouterSession()
+        resetNarrationSession()
         setNarrationState(narrationSettings.isEnabled ? .enabled : .off)
 
         let clampedResume = PlayerTimelineIndex.clampedResumePosition(resumePosition, trackDuration: track.duration)

@@ -92,7 +92,7 @@ extension WorkAudioPlayer {
         if sleepTimer == .endOfTrack { setSleepTimer(.off) }
         flushCurrentWorkProgress()
         replaceQueue(queueItems, currentIndex: index, syncContext: true)
-        resetOpenRouterSession()
+        resetNarrationSession()
         loadCurrent(siblings: siblings, autoPlay: true)
     }
 
@@ -122,7 +122,7 @@ extension WorkAudioPlayer {
                 return
             }
             replaceQueue(updated, currentIndex: min(removeIndex, updated.count - 1), syncContext: true)
-            resetOpenRouterSession()
+            resetNarrationSession()
             loadCurrent(siblings: siblings, autoPlay: playbackState.wantsPlayback)
             return
         }
@@ -204,7 +204,7 @@ extension WorkAudioPlayer {
         if sleepTimer == .endOfTrack { setSleepTimer(.off) }
         flushCurrentWorkProgress()
         replaceQueue(items, currentIndex: 0, syncContext: true)
-        resetOpenRouterSession()
+        resetNarrationSession()
         loadCurrent(siblings: siblings, autoPlay: true)
     }
 }

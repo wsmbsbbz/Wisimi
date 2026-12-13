@@ -29,7 +29,7 @@ REQUIRED_APP_MODULES = (
     "WorksPageState.swift",
     "LocalWorkModels.swift",
     "DLsiteMetadataClient.swift",
-    "OpenRouterMultimodalProtocol.swift",
+    "MultimodalAudioWireAdapter.swift",
 )
 
 REQUIRED_CORE_PACKAGE_MODULES = (
