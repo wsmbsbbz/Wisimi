@@ -135,7 +135,7 @@ struct AISubtitleTests {
 
         // 3. Fatal 401 propagates credential error
         AISubtitleHTTPStub.respond = { _ in (401, "{}") }
-        await #expect(throws: AISubtitleError.openRouterInvalidCredential) {
+        await #expect(throws: AISubtitleError.cloudInvalidCredential) {
             _ = try await engine.translate(sample, sourceLanguage: .japanese) { _ in }
         }
     }
@@ -584,9 +584,9 @@ struct AISubtitleTests {
         #expect(prefs.effectiveTranslationModelID == "deepseek/deepseek-chat")
         #expect(prefs.temperature == 0.2)
 
-        prefs.defaultServiceMode = .cloudOpenRouter
-        #expect(prefs.defaultASREngine == .openRouter)
-        #expect(prefs.defaultTranslationEngine == .openRouter)
+        prefs.defaultServiceMode = .cloudAI
+        #expect(prefs.defaultASREngine == .cloudAI)
+        #expect(prefs.defaultTranslationEngine == .cloudAI)
         prefs.applySelectedModelSlug("anthropic/claude-3.5-sonnet")
         #expect(prefs.translationModelPreset == .claudeSonnet)
 
@@ -599,13 +599,13 @@ struct AISubtitleTests {
         prefs.providerSort = .price
 
         let restored = AISubtitlePreferences(defaults: defaults)
-        #expect(restored.defaultTranslationEngine == .openRouter)
+        #expect(restored.defaultTranslationEngine == .cloudAI)
         #expect(restored.effectiveTranslationModelID == "meta-llama/llama-3.3-70b-instruct")
         #expect(restored.temperature == 0.7)
         #expect(restored.providerSort == .price)
 
         let catalog = [
-            OpenRouterModelInfo(
+            AIModelInfo(
                 id: "deepseek/deepseek-chat",
                 name: "DeepSeek Chat",
                 contextLength: 128_000,
@@ -1077,14 +1077,14 @@ struct AISubtitleTests {
         let prefs = AISubtitlePreferences(defaults: defaults)
         #expect(prefs.defaultASREngine == .appleOffline)
         #expect(prefs.effectiveMultimodalModelID == "google/gemini-3.8-flash")
-        prefs.defaultASREngine = .openRouter
+        prefs.defaultASREngine = .cloudAI
         prefs.applySelectedMultimodalModelSlug("google/gemini-4-hydrogen")
         let restored = AISubtitlePreferences(defaults: defaults)
-        #expect(restored.defaultASREngine == .openRouter)
+        #expect(restored.defaultASREngine == .cloudAI)
         #expect(restored.multimodalModelPreset == .gemini4Hydrogen)
         #expect(restored.effectiveMultimodalModelID == "google/gemini-4-hydrogen")
 
-        // AISubtitleStore dispatches .openRouter jobs to multimodalEngine in single pass (zero calls to appleTranscriber/translator)
+        // AISubtitleStore dispatches .cloudAI jobs to multimodalEngine in single pass (zero calls to appleTranscriber/translator)
         let importInput = root.appendingPathComponent("input/作品", isDirectory: true)
         try FileManager.default.createDirectory(at: importInput, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: importInput.appendingPathComponent("01.mp3"))
@@ -1114,7 +1114,7 @@ struct AISubtitleTests {
             items: [AISubtitleRequestItem(localWorkID: imported.id, workTitle: imported.title, track: track, existingSubtitleURL: nil, mode: .transcribeAudio)],
             sourceLanguage: .japanese,
             translateToChinese: true,
-            asrEngine: .openRouter,
+            asrEngine: .cloudAI,
             multimodalOptions: AIMultimodalSubtitleOptions(modelID: "google/gemini-4-hydrogen"),
             translationEngine: .appleOffline
         )
@@ -1146,7 +1146,7 @@ struct AISubtitleTests {
             mode: .transcribeAudio,
             sourceLanguage: .japanese,
             translateToChinese: true,
-            asrEngine: .openRouter,
+            asrEngine: .cloudAI,
             multimodalOptions: AIMultimodalSubtitleOptions(modelID: "google/gemini-3.8-flash"),
             translationEngine: .appleOffline,
             status: .failed,
@@ -1197,7 +1197,7 @@ struct AISubtitleTests {
             mode: .transcribeAudio,
             sourceLanguage: .japanese,
             translateToChinese: true,
-            asrEngine: .openRouter,
+            asrEngine: .cloudAI,
             translationEngine: .appleOffline,
             status: .translating,
             progress: 0.45,
@@ -1255,7 +1255,7 @@ struct AISubtitleTests {
             )
             Issue.record("Expected batch 2 HTTP 429 error")
         } catch let error as AISubtitleError {
-            #expect(error == .openRouterRateLimited)
+            #expect(error == .cloudRateLimited)
         }
 
         let savedCheckpoints = await recorded.items
@@ -1394,8 +1394,8 @@ struct AISubtitleTests {
             items: [AISubtitleRequestItem(localWorkID: imported.id, workTitle: imported.title, track: track1, existingSubtitleURL: nil, mode: .transcribeAudio)],
             sourceLanguage: .japanese,
             translateToChinese: true,
-            asrEngine: .openRouter,
-            translationEngine: .openRouter
+            asrEngine: .cloudAI,
+            translationEngine: .cloudAI
         )
         try await waitUntil { cloudStore.jobs.first?.status == .paused && cloudStore.jobs.first?.pauseReason == .systemSuspended }
         #expect(cloudStore.jobs.first?.errorMessage == nil)

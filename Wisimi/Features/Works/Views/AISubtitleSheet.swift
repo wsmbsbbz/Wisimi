@@ -99,7 +99,7 @@ struct AISubtitleSheet: View {
     @State private var sourceLanguage: AISubtitleLanguage
     @State private var translateToChinese: Bool
     @State private var serviceMode: AISubtitleServiceMode
-    @State private var modelCatalog: [OpenRouterModelInfo] = []
+    @State private var modelCatalog: [AIModelInfo] = []
     @State private var isConfirmingLongPaidTask = false
     @State private var isSubmitting = false
     @State private var isShowingCredentials = false
@@ -179,7 +179,7 @@ struct AISubtitleSheet: View {
     }
 
     private var usesCloudService: Bool {
-        serviceMode == .cloudOpenRouter
+        serviceMode == .cloudAI
     }
 
     private var needsOpenRouterToken: Bool {
@@ -267,7 +267,7 @@ struct AISubtitleSheet: View {
                             mode: mode,
                             isTranslationOnly: isTranslationOnlyMode,
                             isSelected: serviceMode == mode,
-                            estimatedCost: mode == .cloudOpenRouter ? estimatedCostDescription : nil
+                            estimatedCost: mode == .cloudAI ? estimatedCostDescription : nil
                         ) {
                             serviceMode = mode
                         }

@@ -48,13 +48,15 @@ public enum AIMultimodalAudioModelPreset: String, CaseIterable, Codable, Sendabl
 }
 
 public struct AIMultimodalSubtitleOptions: Codable, Equatable, Sendable {
+    public var providerID: AIProviderID
     public var modelID: String
     public var style: AITranslationStylePreset
     public var temperature: Double
-    public var providerSort: OpenRouterProviderSort
+    public var providerSort: AIProviderRoutingSort
     public var reasoningEffort: String?
 
     public static let `default` = AIMultimodalSubtitleOptions(
+        providerID: .openRouter,
         modelID: AIMultimodalAudioModelPreset.gemini38Flash.rawValue,
         style: .gentleASMR,
         temperature: 0.2,
@@ -71,13 +73,15 @@ public struct AIMultimodalSubtitleOptions: Codable, Equatable, Sendable {
     }
 
     public init(
+        providerID: AIProviderID = .openRouter,
         modelID: String,
         style: AITranslationStylePreset = .gentleASMR,
         temperature: Double = 0.2,
-        providerSort: OpenRouterProviderSort = .automatic,
+        providerSort: AIProviderRoutingSort = .automatic,
         reasoningEffort: String? = nil
     ) {
         let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.providerID = providerID
         self.modelID = trimmed.isEmpty ? AIMultimodalAudioModelPreset.gemini38Flash.rawValue : trimmed
         self.style = style
         self.temperature = min(max(temperature, 0.1), 0.7)
@@ -162,7 +166,7 @@ public enum AITranslationStylePreset: String, CaseIterable, Codable, Sendable, I
     }
 }
 
-public enum OpenRouterProviderSort: String, CaseIterable, Codable, Sendable, Identifiable {
+public enum AIProviderRoutingSort: String, CaseIterable, Codable, Sendable, Identifiable {
     case automatic
     case price
     case throughput
@@ -187,12 +191,14 @@ public enum OpenRouterProviderSort: String, CaseIterable, Codable, Sendable, Ide
 }
 
 public struct AITranslationOptions: Codable, Equatable, Sendable {
+    public var providerID: AIProviderID
     public var modelID: String
     public var style: AITranslationStylePreset
     public var temperature: Double
-    public var providerSort: OpenRouterProviderSort
+    public var providerSort: AIProviderRoutingSort
 
     public static let `default` = AITranslationOptions(
+        providerID: .openRouter,
         modelID: AITranslationModelPreset.deepseekChat.rawValue,
         style: .naturalSpoken,
         temperature: 0.2,
@@ -200,12 +206,14 @@ public struct AITranslationOptions: Codable, Equatable, Sendable {
     )
 
     public init(
+        providerID: AIProviderID = .openRouter,
         modelID: String,
         style: AITranslationStylePreset = .naturalSpoken,
         temperature: Double = 0.2,
-        providerSort: OpenRouterProviderSort = .automatic
+        providerSort: AIProviderRoutingSort = .automatic
     ) {
         let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.providerID = providerID
         self.modelID = trimmed.isEmpty ? AITranslationModelPreset.deepseekChat.rawValue : trimmed
         self.style = style
         self.temperature = min(max(temperature, 0.1), 0.7)
@@ -214,13 +222,13 @@ public struct AITranslationOptions: Codable, Equatable, Sendable {
 }
 
 public enum AIModelAvailability: Equatable, Sendable {
-    case available(OpenRouterModelInfo)
+    case available(AIModelInfo)
     case notFoundInCatalog
     case unknown
 }
 
 public enum AIModelCatalog {
-    public static func resolveStatus(slug: String, in catalog: [OpenRouterModelInfo]) -> AIModelAvailability {
+    public static func resolveStatus(slug: String, in catalog: [AIModelInfo]) -> AIModelAvailability {
         guard !catalog.isEmpty else { return .unknown }
         let normalized = slug.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return .notFoundInCatalog }
@@ -233,7 +241,7 @@ public enum AIModelCatalog {
     public static func estimatedMultimodalCostText(
         slug: String,
         durationSeconds: TimeInterval,
-        in catalog: [OpenRouterModelInfo]
+        in catalog: [AIModelInfo]
     ) -> String? {
         guard case .available(let info) = resolveStatus(slug: slug, in: catalog),
               let usd = info.estimatedMultimodalCostUSD(forDurationSeconds: durationSeconds) else {
@@ -245,7 +253,7 @@ public enum AIModelCatalog {
     public static func estimatedCostText(
         slug: String,
         durationSeconds: TimeInterval,
-        in catalog: [OpenRouterModelInfo]
+        in catalog: [AIModelInfo]
     ) -> String? {
         guard case .available(let info) = resolveStatus(slug: slug, in: catalog),
               let usd = info.estimatedTranslationCostUSD(forDurationSeconds: durationSeconds) else {

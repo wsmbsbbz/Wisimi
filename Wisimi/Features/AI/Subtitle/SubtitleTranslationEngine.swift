@@ -271,14 +271,14 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendab
     ) async throws -> TranslationBatchResult {
         guard !lines.isEmpty else { return TranslationBatchResult(lines: [], degradedCount: 0) }
         guard let credential = try await tokenProvider(), !credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw AISubtitleError.openRouterTokenMissing
+            throw AISubtitleError.cloudCredentialMissing
         }
         let effectiveOptions = options.modelID.isEmpty ? defaultOptions : options
 
         return try await SubtitleTranslationBatchRunner.run(
             lines: lines,
             batchSize: batchSize,
-            engine: .openRouter,
+            engine: .cloudAI,
             sourceLanguage: sourceLanguage,
             checkpoint: checkpoint,
             onCheckpoint: onCheckpoint,
@@ -349,13 +349,13 @@ nonisolated final class OpenRouterTranslationEngine: SubtitleTranslating, Sendab
         case 200..<300:
             break
         case 401:
-            throw AISubtitleError.openRouterInvalidCredential
+            throw AISubtitleError.cloudInvalidCredential
         case 402:
-            throw AISubtitleError.openRouterInsufficientCredit
+            throw AISubtitleError.cloudInsufficientCredit
         case 404:
             throw AISubtitleError.translationFailed("所选模型不可用或已下线（HTTP 404）")
         case 429:
-            throw AISubtitleError.openRouterRateLimited
+            throw AISubtitleError.cloudRateLimited
         default:
             throw AISubtitleError.translationFailed("HTTP \(http.statusCode)")
         }

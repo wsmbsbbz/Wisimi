@@ -33,6 +33,7 @@ REQUIRED_APP_MODULES = (
 
 REQUIRED_CORE_PACKAGE_MODULES = (
     "AIModelCatalog.swift",
+    "AIProviderModels.swift",
     "AISubtitleError.swift",
     "AISubtitleModels.swift",
     "AISubtitleQueueState.swift",

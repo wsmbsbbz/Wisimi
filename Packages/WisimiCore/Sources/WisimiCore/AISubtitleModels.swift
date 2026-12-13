@@ -68,63 +68,63 @@ public enum AISubtitleLanguage: String, CaseIterable, Codable, Sendable, Identif
 }
 
 public enum AISubtitleServiceMode: String, CaseIterable, Codable, Sendable, Identifiable {
-    case cloudOpenRouter
+    case cloudAI
     case onDeviceOffline
 
     public var id: String { rawValue }
 
     public init(asrEngine: AISubtitleASREngineKind) {
         switch asrEngine {
-        case .openRouter: self = .cloudOpenRouter
+        case .cloudAI: self = .cloudAI
         case .appleOffline: self = .onDeviceOffline
         }
     }
 
     public init(translationEngine: AISubtitleTranslationEngineKind) {
         switch translationEngine {
-        case .openRouter: self = .cloudOpenRouter
+        case .cloudAI: self = .cloudAI
         case .appleOffline: self = .onDeviceOffline
         }
     }
 
     public var displayTitle: String {
         switch self {
-        case .cloudOpenRouter: "云端 AI（推荐）"
+        case .cloudAI: "云端 AI（推荐）"
         case .onDeviceOffline: "本地离线（免费）"
         }
     }
 
     public var subtitleDescription: String {
         switch self {
-        case .cloudOpenRouter: "听写与中文润色一次完成，拟声词与语气更自然"
+        case .cloudAI: "听写与中文润色一次完成，拟声词与语气更自然"
         case .onDeviceOffline: "使用系统离线语音识别与翻译，无需 API Key"
         }
     }
 
     public var translationTitle: String {
         switch self {
-        case .cloudOpenRouter: "云端 AI 润色（推荐）"
+        case .cloudAI: "云端 AI 润色（推荐）"
         case .onDeviceOffline: "本地离线翻译（免费）"
         }
     }
 
     public var translationDescription: String {
         switch self {
-        case .cloudOpenRouter: "结合上下文与风格润色为自然中文双语"
+        case .cloudAI: "结合上下文与风格润色为自然中文双语"
         case .onDeviceOffline: "使用系统离线语言包翻译，无需 API Key"
         }
     }
 
     public var asrEngine: AISubtitleASREngineKind {
         switch self {
-        case .cloudOpenRouter: .openRouter
+        case .cloudAI: .cloudAI
         case .onDeviceOffline: .appleOffline
         }
     }
 
     public var translationEngine: AISubtitleTranslationEngineKind {
         switch self {
-        case .cloudOpenRouter: .openRouter
+        case .cloudAI: .cloudAI
         case .onDeviceOffline: .appleOffline
         }
     }
@@ -179,28 +179,28 @@ public enum AISubtitleJobDisplayState: Equatable, Sendable {
 
 public enum AISubtitleASREngineKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case appleOffline
-    case openRouter
+    case cloudAI
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
         case .appleOffline: "系统离线识别（免费）"
-        case .openRouter: "OpenRouter 云端听译（推荐）"
+        case .cloudAI: "云端 AI 听译（推荐）"
         }
     }
 }
 
 public enum AISubtitleTranslationEngineKind: String, CaseIterable, Codable, Sendable, Identifiable {
     case appleOffline
-    case openRouter
+    case cloudAI
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
         case .appleOffline: "系统离线翻译（免费）"
-        case .openRouter: "OpenRouter AI 润色"
+        case .cloudAI: "云端 AI 润色"
         }
     }
 }
@@ -440,7 +440,7 @@ public struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
         case .preparing:
             return .running(phase: .preparing, progress: progress)
         case .transcribing:
-            let isSinglePassBilingual = asrEngine == .openRouter && translateToChinese && !sourceLanguage.isChinese
+            let isSinglePassBilingual = asrEngine == .cloudAI && translateToChinese && !sourceLanguage.isChinese
             return .running(
                 phase: .transcribing(isSinglePassBilingual: isSinglePassBilingual),
                 progress: progress
