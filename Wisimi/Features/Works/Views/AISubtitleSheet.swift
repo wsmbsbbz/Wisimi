@@ -107,6 +107,7 @@ struct AISubtitleSheet: View {
     @State private var isSubmitting = false
     @State private var isShowingCredentials = false
     @State private var isShowingAdvancedSettings = false
+    @State private var hasInitializedDefaults = false
 
     private var accountStore: AIProviderAccountStore {
         accountStoreOverride ?? envAccountStore
@@ -191,8 +192,8 @@ struct AISubtitleSheet: View {
         serviceMode == .cloudAI
     }
 
-    private var needsOpenRouterToken: Bool {
-        usesCloudService && !accountStore.isConfigured(for: .openRouter)
+    private var needsCloudToken: Bool {
+        usesCloudService && !accountStore.isActiveConfigured
     }
 
     private var shouldConfirmLongPaidTask: Bool {
@@ -201,16 +202,17 @@ struct AISubtitleSheet: View {
     }
 
     private var estimatedCostDescription: String? {
-        guard totalDuration > 0 else { return nil }
+        guard totalDuration > 0, accountStore.activeProfile.capabilities.supportsRichModelCatalog else { return nil }
+        let providerID = accountStore.activeProviderID
         if isTranslationOnlyMode {
             return AIModelCatalog.estimatedCostText(
-                slug: preferences.effectiveTranslationModelID,
+                slug: preferences.effectiveTranslationModelID(for: providerID),
                 durationSeconds: totalDuration,
                 in: modelCatalog
             )
         }
         return AIModelCatalog.estimatedMultimodalCostText(
-            slug: preferences.effectiveMultimodalModelID,
+            slug: preferences.effectiveMultimodalModelID(for: providerID),
             durationSeconds: totalDuration,
             in: modelCatalog
         )
@@ -219,10 +221,11 @@ struct AISubtitleSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if needsOpenRouterToken {
+                if needsCloudToken {
                     Section {
                         VStack(alignment: .leading, spacing: 10) {
-                            Label("云端 AI 需要配置 OpenRouter API Key", systemImage: "exclamationmark.triangle.fill")
+                            Label("云端 AI 需要配置 \(accountStore.activeProfile.displayName) API Key",
+                                  systemImage: "exclamationmark.triangle.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.orange)
 
@@ -314,11 +317,11 @@ struct AISubtitleSheet: View {
                 }
 
                 Section {
-                    if needsOpenRouterToken {
+                    if needsCloudToken {
                         Button {
                             isShowingCredentials = true
                         } label: {
-                            Text("去配置 OpenRouter Key")
+                            Text("去配置 \(accountStore.activeProfile.displayName) Key")
                                 .frame(maxWidth: .infinity)
                                 .fontWeight(.semibold)
                         }
@@ -347,25 +350,35 @@ struct AISubtitleSheet: View {
             }
             .navigationTitle(isTranslationOnlyMode ? "翻译字幕" : "AI 字幕")
             .navigationBarTitleDisplayMode(.inline)
-            .task {
-                sourceLanguage = Self.initialSourceLanguage(
-                    isTranslationOnly: context.forcedMode == .translateExistingSubtitle,
-                    candidates: context.candidates,
-                    preselectedIDs: context.preselectedTrackIDs,
-                    defaultLanguage: preferences.defaultSourceLanguage
+            .task(id: "\(accountStore.activeProviderID.rawValue)|\(accountStore.credentialRevision)") {
+                if !hasInitializedDefaults {
+                    hasInitializedDefaults = true
+                    sourceLanguage = Self.initialSourceLanguage(
+                        isTranslationOnly: context.forcedMode == .translateExistingSubtitle,
+                        candidates: context.candidates,
+                        preselectedIDs: context.preselectedTrackIDs,
+                        defaultLanguage: preferences.defaultSourceLanguage
+                    )
+                    translateToChinese = context.forcedMode == .translateExistingSubtitle ? true : preferences.defaultTranslateToChinese
+                    serviceMode = preferences.defaultServiceMode
+                }
+                modelCatalog = await catalogService.loadModels(
+                    for: accountStore.activeProfile,
+                    apiKey: accountStore.activeAPIKeyOrNil()
                 )
-                translateToChinese = context.forcedMode == .translateExistingSubtitle ? true : preferences.defaultTranslateToChinese
-                serviceMode = preferences.defaultServiceMode
-                modelCatalog = await catalogService.loadModels()
                 await accountStore.refreshKeyInfoIfConfigured()
             }
             .navigationDestination(isPresented: $isShowingCredentials) {
-                OpenRouterCredentialsView(accountStore: accountStore) {
+                AIProviderCredentialsView(accountStore: accountStore) {
                     isShowingCredentials = false
                 }
             }
             .navigationDestination(isPresented: $isShowingAdvancedSettings) {
-                AISubtitleAdvancedSettingsView(preferences: preferences, catalog: modelCatalog)
+                AISubtitleAdvancedSettingsView(
+                    preferences: preferences,
+                    catalog: modelCatalog,
+                    accountStore: accountStore
+                )
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -377,15 +390,16 @@ struct AISubtitleSheet: View {
                     }
                 }
             }
-            .alert("确认批量使用 OpenRouter？", isPresented: $isConfirmingLongPaidTask) {
+            .alert("确认批量使用 \(accountStore.activeProfile.displayName)？", isPresented: $isConfirmingLongPaidTask) {
                 Button("取消", role: .cancel) {}
                 Button("继续生成") { submitAndDismiss() }
             } message: {
+                let providerID = accountStore.activeProviderID
                 let modelID = isTranslationOnlyMode
-                    ? preferences.effectiveTranslationModelID
-                    : preferences.effectiveMultimodalModelID
+                    ? preferences.effectiveTranslationModelID(for: providerID)
+                    : preferences.effectiveMultimodalModelID(for: providerID)
                 let modeLabel = isTranslationOnlyMode ? "翻译" : "云端听译"
-                Text("本次共选中 \(selectedCandidates.count) 项（约 \(totalDuration.formattedDuration)），将通过你的 OpenRouter 账户调用 \(modeLabel)（\(modelID)）。")
+                Text("本次共选中 \(selectedCandidates.count) 项（约 \(totalDuration.formattedDuration)），将通过你的 \(accountStore.activeProfile.displayName) 账户调用 \(modeLabel)（\(modelID)）。")
             }
         }
     }
@@ -470,14 +484,15 @@ struct AISubtitleSheet: View {
                 mode: effectiveMode(for: candidate)
             )
         }
+        let providerID = accountStore.activeProviderID
         store.enqueue(
             items: items,
             sourceLanguage: sourceLanguage,
             translateToChinese: isTranslationOnlyMode ? true : translateToChinese,
             asrEngine: serviceMode.asrEngine,
-            multimodalOptions: preferences.multimodalOptions,
+            multimodalOptions: preferences.multimodalOptions(for: providerID),
             translationEngine: serviceMode.translationEngine,
-            translationOptions: preferences.translationOptions
+            translationOptions: preferences.translationOptions(for: providerID)
         )
         onSubmitted?()
         dismiss()

@@ -143,6 +143,15 @@ final class AIProviderAccountStore {
         try credentialStore.load(for: providerID ?? activeProviderID)
     }
 
+    func activeAPIKeyOrNil() -> String? {
+        do {
+            return try token(for: activeProviderID)
+        } catch {
+            Self.logger.debug("Read active API key failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
     func resolvedActiveEndpoint() throws -> AIResolvedEndpoint {
         try resolvedEndpoint(for: activeProviderID)
     }
