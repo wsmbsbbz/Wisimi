@@ -30,7 +30,7 @@ struct AISubtitleQueueStateTests {
             translateToChinese: true,
             asrEngine: asrEngine,
             multimodalOptions: .default,
-            translationEngine: .openRouter,
+            translationEngine: .cloudAI,
             translationOptions: .default,
             status: status,
             pauseReason: pauseReason,
@@ -150,7 +150,7 @@ struct AISubtitleQueueStateTests {
                     localWorkID: workIDs[prng.nextInt(in: 0...(workIDs.count - 1))],
                     status: status,
                     pauseReason: reason,
-                    asrEngine: prng.nextBool() ? .appleOffline : .openRouter,
+                    asrEngine: prng.nextBool() ? .appleOffline : .cloudAI,
                     hasIntermediate: prng.nextBool(),
                     progress: prng.nextDouble(in: 0...1),
                     degradedCueCount: prng.nextInt(in: 0...4)
@@ -226,7 +226,7 @@ struct AISubtitleQueueStateTests {
                     #expect(changed == expectedAny)
                     for idx in jobs.indices where before[idx].localWorkID == workID && before[idx].status == .failed {
                         #expect(jobs[idx].status == .queued)
-                        if before[idx].asrEngine != .openRouter {
+                        if before[idx].asrEngine != .cloudAI {
                             #expect(jobs[idx].progress == (before[idx].hasIntermediateTranscript ? 0.5 : 0))
                         }
                     }
@@ -301,8 +301,8 @@ struct AISubtitleQueueStateTests {
                 mode: .transcribeAudio,
                 sourceLanguage: .japanese,
                 translateToChinese: true,
-                asrEngine: .openRouter,
-                translationEngine: .openRouter,
+                asrEngine: .cloudAI,
+                translationEngine: .cloudAI,
                 status: .transcribing,
                 progress: 0.45,
                 stageDetail: "chunk",

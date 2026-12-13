@@ -97,16 +97,16 @@ private struct OpenRouterModelCatalogBrowser: View {
     let searchPrompt: String
     let selectedSlug: String
     let mode: OpenRouterCatalogBrowserMode
-    let loadCached: () async -> [OpenRouterModelInfo]
-    let loadRemote: (Bool) async -> [OpenRouterModelInfo]
-    let onSelect: (OpenRouterModelInfo) -> Void
+    let loadCached: () async -> [AIModelInfo]
+    let loadRemote: (Bool) async -> [AIModelInfo]
+    let onSelect: (AIModelInfo) -> Void
 
-    @State private var models: [OpenRouterModelInfo] = []
+    @State private var models: [AIModelInfo] = []
     @State private var searchText = ""
     @State private var isLoading = false
 
-    private var filteredModels: [OpenRouterModelInfo] {
-        let base: [OpenRouterModelInfo]
+    private var filteredModels: [AIModelInfo] {
+        let base: [AIModelInfo]
         switch mode {
         case .textChat:
             base = models.filter(\.supportsTextChat)
@@ -217,7 +217,7 @@ private struct OpenRouterModelCatalogBrowser: View {
 
 struct AISubtitleAdvancedSettingsView: View {
     @Bindable var preferences: AISubtitlePreferences
-    let catalog: [OpenRouterModelInfo]
+    let catalog: [AIModelInfo]
 
     private var multimodalAvailability: AIModelAvailability {
         AIModelCatalog.resolveStatus(slug: preferences.effectiveMultimodalModelID, in: catalog)
@@ -316,7 +316,7 @@ struct AISubtitleAdvancedSettingsView: View {
                 }
 
                 Picker("路由偏好", selection: $preferences.providerSort) {
-                    ForEach(OpenRouterProviderSort.allCases) { item in
+                    ForEach(AIProviderRoutingSort.allCases) { item in
                         Text(item.displayName).tag(item)
                     }
                 }
@@ -334,7 +334,7 @@ struct AISubtitleAdvancedSettingsView: View {
 private struct OpenRouterModelStatusRows: View {
     let subtitle: String
     let availability: AIModelAvailability
-    let hourlyPriceHint: (OpenRouterModelInfo) -> String?
+    let hourlyPriceHint: (AIModelInfo) -> String?
     let estimatedCostText: () -> String?
 
     var body: some View {

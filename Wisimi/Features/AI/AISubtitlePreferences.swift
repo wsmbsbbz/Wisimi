@@ -68,7 +68,7 @@ final class AISubtitlePreferences {
         }
     }
 
-    var providerSort: OpenRouterProviderSort {
+    var providerSort: AIProviderRoutingSort {
         didSet { defaults.set(providerSort.rawValue, forKey: Keys.providerSort) }
     }
 
@@ -101,7 +101,7 @@ final class AISubtitlePreferences {
             self.temperature = Self.clampedTemperature(defaults.double(forKey: Keys.temperature))
         }
         self.providerSort = defaults.string(forKey: Keys.providerSort)
-            .flatMap(OpenRouterProviderSort.init(rawValue:)) ?? .automatic
+            .flatMap(AIProviderRoutingSort.init(rawValue:)) ?? .automatic
     }
 
     var defaultServiceMode: AISubtitleServiceMode {

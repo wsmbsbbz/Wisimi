@@ -1,6 +1,6 @@
 import Foundation
 
-public struct OpenRouterModelInfo: Codable, Identifiable, Equatable, Sendable {
+public struct AIModelInfo: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let contextLength: Int?
@@ -119,7 +119,7 @@ public actor OpenRouterCatalogService {
         self.ttl = ttl
     }
 
-    public func cachedModels() -> [OpenRouterModelInfo] {
+    public func cachedModels() -> [AIModelInfo] {
         if let memoryCache {
             return memoryCache.models
         }
@@ -130,7 +130,7 @@ public actor OpenRouterCatalogService {
         return []
     }
 
-    public func loadModels(forceRefresh: Bool = false) async -> [OpenRouterModelInfo] {
+    public func loadModels(forceRefresh: Bool = false) async -> [AIModelInfo] {
         if !forceRefresh {
             let current = memoryCache ?? loadDiskCache(from: cacheURL)
             if let current {
@@ -157,7 +157,7 @@ public actor OpenRouterCatalogService {
         }
     }
 
-    private func fetchRemoteModels(from endpoint: URL) async throws -> [OpenRouterModelInfo] {
+    private func fetchRemoteModels(from endpoint: URL) async throws -> [AIModelInfo] {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "GET"
         request.timeoutInterval = 25
@@ -168,7 +168,7 @@ public actor OpenRouterCatalogService {
         }
         let decoded = try JSONDecoder().decode(OpenRouterModelsEnvelope.self, from: data)
         return decoded.data.map { item in
-            OpenRouterModelInfo(
+            AIModelInfo(
                 id: item.id,
                 name: item.name ?? item.id,
                 contextLength: item.contextLength,
@@ -201,7 +201,7 @@ public actor OpenRouterCatalogService {
 
 private struct CachedCatalog: Codable, Sendable {
     let fetchedAt: Date
-    let models: [OpenRouterModelInfo]
+    let models: [AIModelInfo]
 }
 
 private struct OpenRouterModelsEnvelope: Decodable {

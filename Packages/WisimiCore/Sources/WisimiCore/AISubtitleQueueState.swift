@@ -196,14 +196,14 @@ public enum AISubtitleQueueReducer {
         id: UUID,
         in jobs: inout [AISubtitleJob],
         overrideMultimodalOptions: AIMultimodalSubtitleOptions? = nil,
-        defaultOpenRouterOptions: AIMultimodalSubtitleOptions? = nil
+        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions? = nil
     ) -> Bool {
         guard let index = jobs.firstIndex(where: { $0.id == id }),
               jobs[index].status == .paused || jobs[index].status == .failed else { return false }
         refreshOptionsForResume(
             &jobs[index],
             override: overrideMultimodalOptions,
-            defaultOpenRouterOptions: defaultOpenRouterOptions
+            defaultCloudMultimodalOptions: defaultCloudMultimodalOptions
         )
         jobs[index].status = .queued
         jobs[index].pauseReason = nil
@@ -213,12 +213,12 @@ public enum AISubtitleQueueReducer {
 
     public static func resumeSystemSuspended(
         in jobs: inout [AISubtitleJob],
-        defaultOpenRouterOptions: AIMultimodalSubtitleOptions? = nil
+        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions? = nil
     ) -> Int {
         var resumedCount = 0
         for index in jobs.indices
             where jobs[index].status == .paused && jobs[index].pauseReason == .systemSuspended {
-            refreshOptionsForResume(&jobs[index], override: nil, defaultOpenRouterOptions: defaultOpenRouterOptions)
+            refreshOptionsForResume(&jobs[index], override: nil, defaultCloudMultimodalOptions: defaultCloudMultimodalOptions)
             jobs[index].status = .queued
             jobs[index].pauseReason = nil
             jobs[index].errorMessage = nil
@@ -231,7 +231,7 @@ public enum AISubtitleQueueReducer {
         in jobs: inout [AISubtitleJob],
         localWorkID: UUID? = nil,
         overrideMultimodalOptions: AIMultimodalSubtitleOptions? = nil,
-        defaultOpenRouterOptions: AIMultimodalSubtitleOptions? = nil
+        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions? = nil
     ) -> Bool {
         var changed = false
         for index in jobs.indices
@@ -240,7 +240,7 @@ public enum AISubtitleQueueReducer {
             refreshOptionsForResume(
                 &jobs[index],
                 override: overrideMultimodalOptions,
-                defaultOpenRouterOptions: defaultOpenRouterOptions
+                defaultCloudMultimodalOptions: defaultCloudMultimodalOptions
             )
             jobs[index].status = .queued
             jobs[index].pauseReason = nil
@@ -254,7 +254,7 @@ public enum AISubtitleQueueReducer {
         in jobs: inout [AISubtitleJob],
         localWorkID: UUID? = nil,
         overrideMultimodalOptions: AIMultimodalSubtitleOptions? = nil,
-        defaultOpenRouterOptions: AIMultimodalSubtitleOptions? = nil
+        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions? = nil
     ) -> Bool {
         var changed = false
         for index in jobs.indices
@@ -262,12 +262,12 @@ public enum AISubtitleQueueReducer {
             refreshOptionsForResume(
                 &jobs[index],
                 override: overrideMultimodalOptions,
-                defaultOpenRouterOptions: defaultOpenRouterOptions
+                defaultCloudMultimodalOptions: defaultCloudMultimodalOptions
             )
             jobs[index].status = .queued
             jobs[index].pauseReason = nil
             jobs[index].errorMessage = nil
-            if jobs[index].asrEngine != .openRouter {
+            if jobs[index].asrEngine != .cloudAI {
                 jobs[index].progress = jobs[index].hasIntermediateTranscript ? 0.5 : 0
             }
             changed = true
@@ -292,12 +292,12 @@ public enum AISubtitleQueueReducer {
     private static func refreshOptionsForResume(
         _ job: inout AISubtitleJob,
         override: AIMultimodalSubtitleOptions?,
-        defaultOpenRouterOptions: AIMultimodalSubtitleOptions?
+        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions?
     ) {
         if let override {
             job.multimodalOptions = override
-        } else if job.asrEngine == .openRouter, let defaultOpenRouterOptions {
-            job.multimodalOptions = defaultOpenRouterOptions
+        } else if job.asrEngine == .cloudAI, let defaultCloudMultimodalOptions {
+            job.multimodalOptions = defaultCloudMultimodalOptions
         }
     }
 }

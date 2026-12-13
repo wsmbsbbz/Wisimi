@@ -162,7 +162,7 @@ final class AISubtitleStore {
             id: jobID,
             in: &jobs,
             overrideMultimodalOptions: updatedMultimodalOptions,
-            defaultOpenRouterOptions: preferences?.multimodalOptions
+            defaultCloudMultimodalOptions: preferences?.multimodalOptions
         ) else { return }
         persistQueue()
         startProcessingIfNeeded()
@@ -237,7 +237,7 @@ final class AISubtitleStore {
     func resumeSystemSuspended() -> Int {
         let resumedCount = AISubtitleQueueReducer.resumeSystemSuspended(
             in: &jobs,
-            defaultOpenRouterOptions: preferences?.multimodalOptions
+            defaultCloudMultimodalOptions: preferences?.multimodalOptions
         )
         if resumedCount > 0 {
             persistQueue()
@@ -251,7 +251,7 @@ final class AISubtitleStore {
             in: &jobs,
             localWorkID: localWorkID,
             overrideMultimodalOptions: updatedMultimodalOptions,
-            defaultOpenRouterOptions: preferences?.multimodalOptions
+            defaultCloudMultimodalOptions: preferences?.multimodalOptions
         )
         if changed {
             persistQueue()
@@ -264,7 +264,7 @@ final class AISubtitleStore {
             in: &jobs,
             localWorkID: localWorkID,
             overrideMultimodalOptions: updatedMultimodalOptions,
-            defaultOpenRouterOptions: preferences?.multimodalOptions
+            defaultCloudMultimodalOptions: preferences?.multimodalOptions
         )
         if changed {
             persistQueue()

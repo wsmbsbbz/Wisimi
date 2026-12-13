@@ -13,10 +13,10 @@ public enum AISubtitleError: LocalizedError, Equatable, Sendable {
     case missingExistingSubtitle
     case existingSubtitleUnreadable
     case translationLanguagePackMissing(String)
-    case openRouterTokenMissing
-    case openRouterInvalidCredential
-    case openRouterInsufficientCredit
-    case openRouterRateLimited
+    case cloudCredentialMissing
+    case cloudInvalidCredential
+    case cloudInsufficientCredit
+    case cloudRateLimited
     case translationFailed(String)
     case multimodalChunkFailed(chunkIndex: Int, totalChunks: Int, reason: String)
     case transientNetworkInterrupted(String)
@@ -42,15 +42,15 @@ public enum AISubtitleError: LocalizedError, Equatable, Sendable {
         case .existingSubtitleUnreadable:
             "原配字幕文件无法解析。"
         case .translationLanguagePackMissing(let name):
-            "系统离线「\(name) → 中文」语言包尚未下载，请在系统「设置 > App > 翻译」中下载，或改用 OpenRouter AI 润色。"
-        case .openRouterTokenMissing:
-            "尚未配置 OpenRouter API Key，请先在「AI 设置」中配置或改用系统离线翻译。"
-        case .openRouterInvalidCredential:
-            "OpenRouter API Key 无效，请在「AI 设置」中重新配置。"
-        case .openRouterInsufficientCredit:
-            "OpenRouter 账户额度不足，请充值或改用系统离线翻译。"
-        case .openRouterRateLimited:
-            "OpenRouter 请求过于频繁，请稍后重试。"
+            "系统离线「\(name) → 中文」语言包尚未下载，请在系统「设置 > App > 翻译」中下载，或改用云端 AI 润色。"
+        case .cloudCredentialMissing:
+            "尚未配置云端 AI API Key，请先在「AI 设置」中配置或改用系统离线翻译。"
+        case .cloudInvalidCredential:
+            "云端 AI API Key 无效，请在「AI 设置」中重新配置。"
+        case .cloudInsufficientCredit:
+            "云端 AI 账户额度不足，请充值或改用系统离线翻译。"
+        case .cloudRateLimited:
+            "云端 AI 请求过于频繁，请稍后重试。"
         case .translationFailed(let detail):
             "字幕翻译失败：\(detail)"
         case .multimodalChunkFailed(let chunkIndex, let totalChunks, let reason):

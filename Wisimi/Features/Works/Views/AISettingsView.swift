@@ -6,7 +6,7 @@ struct AISettingsSheet: View {
     let narrationSettings: AINarrationSettings
     @State private var accountStore = OpenRouterAccountStore.shared
     @State private var preferences = AISubtitlePreferences.shared
-    @State private var modelCatalog: [OpenRouterModelInfo] = []
+    @State private var modelCatalog: [AIModelInfo] = []
     @State private var path: [AISettingsRoute]
 
     init(narrationSettings: AINarrationSettings) {
@@ -219,7 +219,7 @@ private struct NarrationValueSliderRow: View {
 
 private struct AISubtitleSettingsSection: View {
     @Bindable var preferences: AISubtitlePreferences
-    let catalog: [OpenRouterModelInfo]
+    let catalog: [AIModelInfo]
 
     var body: some View {
         Section {
@@ -237,7 +237,7 @@ private struct AISubtitleSettingsSection: View {
 
             Toggle("默认生成中文双语", isOn: $preferences.defaultTranslateToChinese)
 
-            if preferences.defaultServiceMode == .cloudOpenRouter {
+            if preferences.defaultServiceMode == .cloudAI {
                 Picker("译文风格", selection: $preferences.translationStyle) {
                     ForEach(AITranslationStylePreset.allCases) { item in
                         Text(item.displayName).tag(item)

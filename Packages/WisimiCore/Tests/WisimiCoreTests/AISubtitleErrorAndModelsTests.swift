@@ -39,10 +39,10 @@ struct AISubtitleErrorAndModelsTests {
             .missingExistingSubtitle,
             .existingSubtitleUnreadable,
             .translationLanguagePackMissing("日本語"),
-            .openRouterTokenMissing,
-            .openRouterInvalidCredential,
-            .openRouterInsufficientCredit,
-            .openRouterRateLimited,
+            .cloudCredentialMissing,
+            .cloudInvalidCredential,
+            .cloudInsufficientCredit,
+            .cloudRateLimited,
             .translationFailed("timeout"),
             .multimodalChunkFailed(chunkIndex: 1, totalChunks: 3, reason: "502")
         ]
@@ -173,10 +173,10 @@ struct AISubtitleErrorAndModelsTests {
             totalCount: 6,
             translatedLines: [SubtitleLine(start: 0, end: 1, originalText: "ja", translatedText: "zh")],
             degradedCount: 1,
-            engine: .openRouter,
+            engine: .cloudAI,
             sourceLanguage: .japanese
         )
-        #expect(translationCheckpoint.resumableState(totalCount: 6, engine: .openRouter, sourceLanguage: .japanese)?.degradedCount == 1)
+        #expect(translationCheckpoint.resumableState(totalCount: 6, engine: .cloudAI, sourceLanguage: .japanese)?.degradedCount == 1)
         #expect(translationCheckpoint.resumableState(totalCount: 6, engine: .appleOffline, sourceLanguage: .japanese) == nil)
 
         let legacyJSON = """
@@ -190,7 +190,7 @@ struct AISubtitleErrorAndModelsTests {
           "mode": "transcribeAudio",
           "sourceLanguage": "japanese",
           "translateToChinese": true,
-          "translationEngine": "openRouter",
+          "translationEngine": "cloudAI",
           "status": "paused",
           "pauseReason": "systemSuspended",
           "progress": 0.42,
@@ -217,10 +217,10 @@ struct AISubtitleErrorAndModelsTests {
         decodedJob.status = .completed
         #expect(decodedJob.statusLine == "已完成")
 
-        #expect(AISubtitleServiceMode(asrEngine: .openRouter) == .cloudOpenRouter)
+        #expect(AISubtitleServiceMode(asrEngine: .cloudAI) == .cloudAI)
         #expect(AISubtitleServiceMode(translationEngine: .appleOffline) == .onDeviceOffline)
-        #expect(!AISubtitleServiceMode.cloudOpenRouter.displayTitle.isEmpty)
-        #expect(!AISubtitleServiceMode.cloudOpenRouter.subtitleDescription.isEmpty)
+        #expect(!AISubtitleServiceMode.cloudAI.displayTitle.isEmpty)
+        #expect(!AISubtitleServiceMode.cloudAI.subtitleDescription.isEmpty)
         #expect(!AISubtitleServiceMode.onDeviceOffline.translationTitle.isEmpty)
         #expect(!AISubtitleServiceMode.onDeviceOffline.translationDescription.isEmpty)
 

@@ -92,7 +92,7 @@ extension AISubtitleStore {
             let result: (lines: [SubtitleLine], degradedCount: Int)
 
             switch initial.mode {
-            case .transcribeAudio where initial.asrEngine == .openRouter:
+            case .transcribeAudio where initial.asrEngine == .cloudAI:
                 let lines = try await executeOpenRouterTranscription(job: initial, audioURL: resolvedURLs.audioURL)
                 result = (lines, 0)
 
@@ -134,9 +134,9 @@ extension AISubtitleStore {
     private static func usesBackgroundManagedTransport(_ job: AISubtitleJob) -> Bool {
         switch job.mode {
         case .transcribeAudio:
-            return job.asrEngine == .openRouter || (job.status == .translating && job.translationEngine == .openRouter)
+            return job.asrEngine == .cloudAI || (job.status == .translating && job.translationEngine == .cloudAI)
         case .translateExistingSubtitle:
-            return job.translationEngine == .openRouter
+            return job.translationEngine == .cloudAI
         }
     }
 
@@ -151,13 +151,13 @@ extension AISubtitleStore {
              .missingExistingSubtitle,
              .existingSubtitleUnreadable,
              .translationLanguagePackMissing,
-             .openRouterTokenMissing,
-             .openRouterInvalidCredential,
-             .openRouterInsufficientCredit:
+             .cloudCredentialMissing,
+             .cloudInvalidCredential,
+             .cloudInsufficientCredit:
             return true
         case .speechAssetDownloadFailed,
              .transcriptionFailed,
-             .openRouterRateLimited,
+             .cloudRateLimited,
              .translationFailed,
              .multimodalChunkFailed,
              .transientNetworkInterrupted:
@@ -323,7 +323,7 @@ extension AISubtitleStore {
             Self.logger.debug("字幕翻译续传（\(job.trackTitle, privacy: .public)）：\(translationCheckpoint.completedCount)/\(translationCheckpoint.totalCount)")
         }
         syncBackgroundProgress()
-        let engine: any SubtitleTranslating = job.translationEngine == .openRouter
+        let engine: any SubtitleTranslating = job.translationEngine == .cloudAI
             ? openRouterTranslator
             : appleTranslator
         let result = try await engine.translate(

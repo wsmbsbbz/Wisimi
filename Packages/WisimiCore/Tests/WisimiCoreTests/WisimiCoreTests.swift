@@ -62,7 +62,7 @@ struct WisimiCoreTests {
         #expect(AIMultimodalAudioModelPreset.gemini4Hydrogen.defaultReasoningEffort == "low")
         #expect(AIMultimodalSubtitleOptions.default.resolvedReasoningEffort == "minimal")
 
-        let flash = OpenRouterModelInfo(
+        let flash = AIModelInfo(
             id: "google/gemini-3.8-flash",
             name: "Gemini 3.8 Flash",
             contextLength: 1_048_576,

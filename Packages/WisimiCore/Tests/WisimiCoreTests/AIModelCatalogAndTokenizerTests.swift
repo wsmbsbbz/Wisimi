@@ -37,16 +37,16 @@ struct AIModelCatalogAndTokenizerTests {
             #expect(!style.displayName.isEmpty)
             #expect(!style.promptInstruction.isEmpty)
         }
-        #expect(OpenRouterProviderSort.automatic.apiValue == nil)
-        #expect(OpenRouterProviderSort.price.apiValue == "price")
-        #expect(OpenRouterProviderSort.throughput.apiValue == "throughput")
-        #expect(!OpenRouterProviderSort.price.displayName.isEmpty)
+        #expect(AIProviderRoutingSort.automatic.apiValue == nil)
+        #expect(AIProviderRoutingSort.price.apiValue == "price")
+        #expect(AIProviderRoutingSort.throughput.apiValue == "throughput")
+        #expect(!AIProviderRoutingSort.price.displayName.isEmpty)
 
         let transOpts = AITranslationOptions(modelID: " ", temperature: -1.0)
         #expect(transOpts.modelID == AITranslationModelPreset.deepseekChat.rawValue)
         #expect(transOpts.temperature == 0.1)
 
-        let freeModel = OpenRouterModelInfo(
+        let freeModel = AIModelInfo(
             id: "free/audio",
             name: "Free",
             contextLength: 2_000_000,
@@ -57,7 +57,7 @@ struct AIModelCatalogAndTokenizerTests {
             outputModalities: ["text"],
             supportedParameters: []
         )
-        let paidModel = OpenRouterModelInfo(
+        let paidModel = AIModelInfo(
             id: "paid/model",
             name: "Paid",
             contextLength: 128_000,
@@ -68,7 +68,7 @@ struct AIModelCatalogAndTokenizerTests {
             outputModalities: ["text"],
             supportedParameters: []
         )
-        let microModel = OpenRouterModelInfo(
+        let microModel = AIModelInfo(
             id: "micro/model",
             name: "Micro",
             contextLength: 8192,

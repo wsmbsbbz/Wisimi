@@ -105,7 +105,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
         }
         guard let credential = try await tokenProvider(),
               !credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw AISubtitleError.openRouterTokenMissing
+            throw AISubtitleError.cloudCredentialMissing
         }
 
         let effectiveOptions = options.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -273,10 +273,10 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
             break
         case 401:
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=401 body=\(Self.responsePreview(data))")
-            throw AISubtitleError.openRouterInvalidCredential
+            throw AISubtitleError.cloudInvalidCredential
         case 402:
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=402 body=\(Self.responsePreview(data))")
-            throw AISubtitleError.openRouterInsufficientCredit
+            throw AISubtitleError.cloudInsufficientCredit
         case 404:
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=404 body=\(Self.responsePreview(data))")
             throw AISubtitleError.multimodalChunkFailed(
@@ -286,7 +286,7 @@ nonisolated final class OpenRouterMultimodalSubtitleEngine: MultimodalSubtitlePr
             )
         case 429:
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=429 body=\(Self.responsePreview(data))")
-            throw AISubtitleError.openRouterRateLimited
+            throw AISubtitleError.cloudRateLimited
         default:
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) body=\(Self.responsePreview(data))")
             let message = Self.extractAPIErrorMessage(from: data) ?? "HTTP \(http.statusCode)"

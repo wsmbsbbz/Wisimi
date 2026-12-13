@@ -53,7 +53,7 @@ struct OpenRouterCatalogServiceTests {
 
     @Test
     func modelPricingHintsAndCapabilityHelpers() {
-        let freeModel = OpenRouterModelInfo(
+        let freeModel = AIModelInfo(
             id: "free/model",
             name: "Free",
             contextLength: 512,
@@ -71,7 +71,7 @@ struct OpenRouterCatalogServiceTests {
         #expect(freeModel.hourlyTranslationPriceHint == "免费")
         #expect(freeModel.contextLengthText == "512 ctx")
 
-        let microModel = OpenRouterModelInfo(
+        let microModel = AIModelInfo(
             id: "micro/model",
             name: "Micro",
             contextLength: 32_000,
@@ -89,7 +89,7 @@ struct OpenRouterCatalogServiceTests {
         #expect(microModel.hourlyTranslationPriceHint == "约 <$0.001/小时")
         #expect(microModel.contextLengthText == "32K ctx")
 
-        let milliModel = OpenRouterModelInfo(
+        let milliModel = AIModelInfo(
             id: "milli/model",
             name: "Milli",
             contextLength: 2_000_000,
@@ -104,7 +104,7 @@ struct OpenRouterCatalogServiceTests {
         #expect(milliModel.hourlyTranslationPriceHint == "约 $0.002/小时")
         #expect(milliModel.contextLengthText == "2M ctx")
 
-        let unpriced = OpenRouterModelInfo(
+        let unpriced = AIModelInfo(
             id: "unknown/model",
             name: "Unknown",
             contextLength: nil,
