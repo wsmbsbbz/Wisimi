@@ -36,7 +36,7 @@ struct AIModelPickerView: View {
         switch (profile.wireProtocol, mode) {
         case (.openRouter, .textChat): "OpenRouter 文本目录"
         case (.openRouter, .audioMultimodal): "OpenRouter 音频模型目录"
-        case (.openAICompatible, _): "可用模型列表"
+        case (.openAICompatible, _), (.openAIResponses, _): "可用模型列表"
         }
     }
 
@@ -371,7 +371,7 @@ struct AISubtitleAdvancedSettingsView: View {
         } header: {
             Text("音频听译模型")
         } footer: {
-            Text("需要所选中转站支持 input_audio（如 gemini-2.5-flash）；不支持音频输入的端点请改用「本地离线识别 + 云端文本翻译」或直接手填兼容模型。")
+            Text("支持 /v1/chat/completions（input_audio）或 /v1/responses 协议（可在服务商配置中切换接口协议）；不支持音频输入的端点请改用「本地离线识别 + 云端文本翻译」。")
         }
 
         Section {
@@ -396,7 +396,7 @@ struct AISubtitleAdvancedSettingsView: View {
         } header: {
             Text("文本字幕翻译模型")
         } footer: {
-            Text("兼容标准 /v1/chat/completions 文本模型（如 deepseek-chat、qwen-plus、gpt-4o-mini）。")
+            Text("兼容标准 /chat/completions 与 /responses 文本模型（如 deepseek-chat、qwen-plus、gpt-4o-mini）。")
         }
     }
 }

@@ -21,9 +21,22 @@ public enum AIProviderID: String, CaseIterable, Codable, Sendable, Identifiable 
     }
 }
 
-public enum AIWireProtocol: String, Codable, Sendable {
+public enum AIWireProtocol: String, CaseIterable, Codable, Sendable, Identifiable {
     case openRouter
     case openAICompatible
+    case openAIResponses
+
+    public var id: String { rawValue }
+
+    public static let customProtocols: [AIWireProtocol] = [.openAICompatible, .openAIResponses]
+
+    public var displayName: String {
+        switch self {
+        case .openRouter: "OpenRouter"
+        case .openAICompatible: "Chat Completions"
+        case .openAIResponses: "Responses"
+        }
+    }
 }
 
 public struct AIProviderCapabilities: Equatable, Sendable {
@@ -61,7 +74,7 @@ public struct AIProviderCapabilities: Equatable, Sendable {
                 supportsAudioChatInput: true,
                 supportsOpenRouterTTS: true
             )
-        case .openAICompatible:
+        case .openAICompatible, .openAIResponses:
             AIProviderCapabilities(
                 supportsKeyBalanceCheck: false,
                 supportsRichModelCatalog: false,
@@ -126,7 +139,10 @@ public struct AIProviderProfile: Codable, Equatable, Sendable {
         )
     }()
 
-    public static func customOpenAI(baseURLString: String) throws -> AIProviderProfile {
+    public static func customOpenAI(
+        baseURLString: String,
+        wireProtocol: AIWireProtocol = .openAICompatible
+    ) throws -> AIProviderProfile {
         let trimmed = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               var components = URLComponents(string: trimmed),
@@ -144,7 +160,7 @@ public struct AIProviderProfile: Codable, Equatable, Sendable {
         while path.hasSuffix("/") {
             path.removeLast()
         }
-        for suffix in ["/chat/completions", "/models"] where path.lowercased().hasSuffix(suffix) {
+        for suffix in ["/chat/completions", "/responses", "/models"] where path.lowercased().hasSuffix(suffix) {
             path = String(path.dropLast(suffix.count))
             break
         }
@@ -156,16 +172,21 @@ public struct AIProviderProfile: Codable, Equatable, Sendable {
         guard let normalizedURL = components.url else {
             throw AIProviderConfigError.invalidBaseURL
         }
+        let resolvedProtocol: AIWireProtocol = wireProtocol == .openRouter ? .openAICompatible : wireProtocol
         return AIProviderProfile(
             id: .customOpenAI,
             displayName: AIProviderID.customOpenAI.displayName,
-            wireProtocol: .openAICompatible,
+            wireProtocol: resolvedProtocol,
             baseURL: normalizedURL
         )
     }
 
     public var chatCompletionsURL: URL {
         baseURL.appendingPathComponent("chat/completions")
+    }
+
+    public var responsesURL: URL {
+        baseURL.appendingPathComponent("responses")
     }
 
     public var modelsURL: URL {

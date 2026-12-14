@@ -359,18 +359,44 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
             throw AISubtitleError.translationFailed("HTTP \(http.statusCode)")
         }
 
-        let decoded = try JSONDecoder().decode(ChatCompletionResponse.self, from: data)
-        guard let choice = decoded.choices.first else {
-            throw AISubtitleError.translationFailed("返回内容为空")
+        return try Self.parseTranslationResponse(
+            data: data,
+            wireProtocol: endpoint.profile.wireProtocol
+        )
+    }
+
+    static func parseTranslationResponse(
+        data: Data,
+        wireProtocol: AIWireProtocol
+    ) throws -> [Int: String] {
+        let content: String
+        switch wireProtocol {
+        case .openAIResponses:
+            do {
+                content = try OpenAIResponsesWirePayload.extractOutputText(from: data)
+            } catch let failure as MultimodalParseFailure {
+                switch failure {
+                case .blocked(let reason):
+                    throw AISubtitleError.translationFailed("内容策略限制（\(reason)）")
+                case .malformedResponse:
+                    throw AISubtitleError.translationFailed("返回内容为空")
+                }
+            }
+        case .openRouter, .openAICompatible:
+            let decoded = try JSONDecoder().decode(ChatCompletionResponse.self, from: data)
+            guard let choice = decoded.choices.first else {
+                throw AISubtitleError.translationFailed("返回内容为空")
+            }
+            if choice.finishReason == "content_filter" {
+                throw AISubtitleError.translationFailed("内容策略限制")
+            }
+            content = choice.message.content ?? ""
         }
-        if choice.finishReason == "content_filter" {
-            throw AISubtitleError.translationFailed("内容策略限制")
-        }
-        let content = choice.message.content ?? ""
+
         if RefusalDetector.isRefusalText(content) {
             throw AISubtitleError.translationFailed("模型拒绝处理该片段")
         }
-        return try Self.parseTranslatedItems(from: content)
+        return try parseTranslatedItems(from: content)
     }
 
     static func makeRequest(
@@ -396,25 +422,47 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
         Return ONLY a valid JSON array of objects with schema [{"i": <Int>, "t": "<Simplified Chinese>"}], with no markdown fences or extra commentary.
         """
 
-        let providerRouting: ChatCompletionRequest.ProviderRouting? = endpoint.profile.capabilities.supportsProviderRoutingSort
-            ? options.providerSort.apiValue.map { ChatCompletionRequest.ProviderRouting(sort: $0) }
-            : nil
-        let body = ChatCompletionRequest(
-            model: options.modelID,
-            temperature: options.temperature,
-            messages: [
-                .init(role: "system", content: systemPrompt),
-                .init(role: "user", content: payloadJSON)
-            ],
-            provider: providerRouting
-        )
+        let targetURL: URL
+        let httpBody: Data
+        switch endpoint.profile.wireProtocol {
+        case .openAIResponses:
+            let body = ResponsesTranslationRequest(
+                model: options.modelID,
+                instructions: systemPrompt,
+                maxOutputTokens: 4096,
+                input: [
+                    .init(
+                        role: "user",
+                        content: [.init(type: "input_text", text: payloadJSON)]
+                    )
+                ]
+            )
+            targetURL = endpoint.profile.responsesURL
+            httpBody = try JSONEncoder().encode(body)
 
-        var request = URLRequest(url: endpoint.profile.chatCompletionsURL)
+        case .openRouter, .openAICompatible:
+            let providerRouting: ChatCompletionRequest.ProviderRouting? = endpoint.profile.capabilities.supportsProviderRoutingSort
+                ? options.providerSort.apiValue.map { ChatCompletionRequest.ProviderRouting(sort: $0) }
+                : nil
+            let body = ChatCompletionRequest(
+                model: options.modelID,
+                temperature: options.temperature,
+                messages: [
+                    .init(role: "system", content: systemPrompt),
+                    .init(role: "user", content: payloadJSON)
+                ],
+                provider: providerRouting
+            )
+            targetURL = endpoint.profile.chatCompletionsURL
+            httpBody = try JSONEncoder().encode(body)
+        }
+
+        var request = URLRequest(url: targetURL)
         request.httpMethod = "POST"
         request.timeoutInterval = 90
         request.setValue("Bearer \(endpoint.apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
+        request.httpBody = httpBody
         return request
     }
 
@@ -469,6 +517,30 @@ nonisolated private struct ChatCompletionRequest: Encodable {
     let temperature: Double
     let messages: [Message]
     let provider: ProviderRouting?
+}
+
+nonisolated private struct ResponsesTranslationRequest: Encodable {
+    struct InputItem: Encodable {
+        struct ContentPart: Encodable {
+            let type: String
+            let text: String
+        }
+
+        let role: String
+        let content: [ContentPart]
+    }
+
+    let model: String
+    let instructions: String
+    let maxOutputTokens: Int
+    let input: [InputItem]
+
+    enum CodingKeys: String, CodingKey {
+        case model
+        case instructions
+        case maxOutputTokens = "max_output_tokens"
+        case input
+    }
 }
 
 nonisolated private struct ChatCompletionResponse: Decodable {

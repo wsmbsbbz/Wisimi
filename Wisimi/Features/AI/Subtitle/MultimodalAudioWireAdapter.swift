@@ -27,6 +27,8 @@ nonisolated enum AIWireAdapterFactory {
         switch wireProtocol {
         case .openRouter, .openAICompatible:
             OpenAICompatibleAudioWireAdapter()
+        case .openAIResponses:
+            OpenAIResponsesAudioWireAdapter()
         }
     }
 }
@@ -237,6 +239,13 @@ nonisolated struct OpenAICompatibleAudioWireAdapter: MultimodalAudioWireAdapter 
         }
 
         let rawContent = choice.message.contentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try finalizeParsedCues(from: rawContent, expectTranslation: expectTranslation)
+    }
+
+    static func finalizeParsedCues(
+        from rawContent: String,
+        expectTranslation: Bool
+    ) throws -> [RawMultimodalCue] {
         guard !rawContent.isEmpty else {
             throw MultimodalParseFailure.malformedResponse
         }
@@ -301,7 +310,7 @@ nonisolated struct OpenAICompatibleAudioWireAdapter: MultimodalAudioWireAdapter 
         return result
     }
 
-    private static func responseFormatSchema(includeTranslation: Bool) -> [String: Any] {
+    static func subtitleSchemaFormatDefinition(includeTranslation: Bool) -> [String: Any] {
         var itemProperties: [String: Any] = [
             "start": ["type": "number"],
             "end": ["type": "number"],
@@ -314,27 +323,31 @@ nonisolated struct OpenAICompatibleAudioWireAdapter: MultimodalAudioWireAdapter 
         }
 
         return [
-            "type": "json_schema",
-            "json_schema": [
-                "name": includeTranslation ? "bilingual_subtitles" : "original_subtitles",
-                "strict": true,
-                "schema": [
-                    "type": "object",
-                    "properties": [
-                        "cues": [
-                            "type": "array",
-                            "items": [
-                                "type": "object",
-                                "properties": itemProperties,
-                                "required": required,
-                                "additionalProperties": false
-                            ]
+            "name": includeTranslation ? "bilingual_subtitles" : "original_subtitles",
+            "strict": true,
+            "schema": [
+                "type": "object",
+                "properties": [
+                    "cues": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": itemProperties,
+                            "required": required,
+                            "additionalProperties": false
                         ]
-                    ],
-                    "required": ["cues"],
-                    "additionalProperties": false
-                ]
+                    ]
+                ],
+                "required": ["cues"],
+                "additionalProperties": false
             ]
+        ]
+    }
+
+    private static func responseFormatSchema(includeTranslation: Bool) -> [String: Any] {
+        [
+            "type": "json_schema",
+            "json_schema": subtitleSchemaFormatDefinition(includeTranslation: includeTranslation)
         ]
     }
 
@@ -388,7 +401,7 @@ nonisolated struct RawMultimodalCue: Decodable, Sendable {
     let zh: String?
 }
 
-nonisolated private enum MultimodalParseFailure: Error {
+nonisolated enum MultimodalParseFailure: Error {
     case blocked(reason: String)
     case malformedResponse
 }

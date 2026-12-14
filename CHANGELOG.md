@@ -1,5 +1,13 @@
 # 更新记录
 
+## 1.11.0
+
+- 自定义端点支持 OpenAI Responses（`/responses`）协议（`WSM-26`）：在 `WisimiCore` 抽象 `AIWireProtocol.openAIResponses`、`responsesURL` 与 `/responses` 后缀归一化，保持通用中转站协议解耦而不绑定特定服务商。
+- Responses 多模态音频听译与文本翻译：新增 `OpenAIResponsesAudioWireAdapter`（基于 Data URI `input_audio`、`instructions` 与 `json_schema` 严格结构化输出）及 `CloudTranslationEngine` 的 Responses 请求/响应适配；`AIProviderAccountStore` 支持 `customWireProtocol` 持久化、旧配置无损迁移与 `/responses` 最小探针。
+- 服务商协议选择 UI：`AIProviderCredentialsView` 支持为自定义 OpenAI 兼容端点切换 `Chat Completions` 与 `Responses` 协议，完善连接状态展示与模型选择提示文案。
+
+GitHub Release 提供未签名 IPA，需自行签名后侧载。
+
 ## 1.10.0
 
 - 多 AI 服务商与能力抽象架构（`WSM-25`）：将 `WisimiCore` 与应用层从 OpenRouter 单一实现解耦为能力驱动的多服务商架构，首批支持 OpenRouter 与自定义 OpenAI 兼容端点（OpenAI 官方、DeepSeek 及各类 `/v1` 中转站）。
