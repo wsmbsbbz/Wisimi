@@ -153,7 +153,7 @@ public actor AIModelCatalogService {
             }
         }
 
-        if profile.wireProtocol == .openAICompatible {
+        if !profile.capabilities.supportsRichModelCatalog {
             let trimmedKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if trimmedKey.isEmpty {
                 return cachedModels(for: profile)
