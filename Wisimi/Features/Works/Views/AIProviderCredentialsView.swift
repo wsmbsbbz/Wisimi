@@ -14,6 +14,7 @@ struct AIProviderCredentialsView: View {
     var onConfigured: (() -> Void)?
 
     @State private var baseURLDraft = ""
+    @State private var wireProtocolDraft: AIWireProtocol = .openAICompatible
     @State private var tokenDraft = ""
     @State private var probeModelDraft = AISubtitlePreferences.defaultCustomOpenAITranslationModelID
     @State private var pasteNotice: String?
@@ -33,6 +34,7 @@ struct AIProviderCredentialsView: View {
                 accountStore.selectProvider(newValue)
                 if newValue == .customOpenAI && baseURLDraft.isEmpty {
                     baseURLDraft = accountStore.customBaseURLString
+                    wireProtocolDraft = accountStore.customWireProtocol
                 }
             }
         )
@@ -53,7 +55,7 @@ struct AIProviderCredentialsView: View {
             } footer: {
                 Text(accountStore.activeProviderID == .openRouter
                      ? "OpenRouter 支持听译字幕、文本翻译、免费额度查询与付费 AI 语音旁白。"
-                     : "支持 OpenAI 官方、DeepSeek 及各类中转站（/v1）；付费语音旁白将自动回退免费 Edge TTS。")
+                     : "支持 OpenAI 官方、DeepSeek 及各类中转站（/v1），可选 Chat Completions 或 Responses 协议；付费语音旁白将自动回退免费 Edge TTS。")
             }
 
             switch accountStore.activeProviderID {
@@ -89,6 +91,7 @@ struct AIProviderCredentialsView: View {
             if baseURLDraft.isEmpty {
                 baseURLDraft = accountStore.customBaseURLString
             }
+            wireProtocolDraft = accountStore.customWireProtocol
             await accountStore.refreshKeyInfoIfConfigured()
         }
         .confirmationDialog(
@@ -208,6 +211,13 @@ struct AIProviderCredentialsView: View {
                 .font(.subheadline.monospaced())
                 .accessibilityLabel("Base URL")
 
+            Picker("接口协议", selection: $wireProtocolDraft) {
+                ForEach(AIWireProtocol.customProtocols) { wireProtocol in
+                    Text(wireProtocol.displayName).tag(wireProtocol)
+                }
+            }
+            .accessibilityLabel("自定义端点接口协议")
+
             CredentialTokenInputBlock(
                 placeholder: "输入 API Key（sk-...）",
                 accessibilityLabel: "自定义服务商 API Key",
@@ -242,6 +252,13 @@ struct AIProviderCredentialsView: View {
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
+
+            Picker("接口协议", selection: customWireProtocolBinding) {
+                ForEach(AIWireProtocol.customProtocols) { wireProtocol in
+                    Text(wireProtocol.displayName).tag(wireProtocol)
+                }
+            }
+            .accessibilityLabel("自定义端点接口协议")
 
             Button("重新验证 /models", systemImage: "arrow.clockwise") {
                 verifyExistingCustomEndpoint()
@@ -368,6 +385,7 @@ struct AIProviderCredentialsView: View {
             await accountStore.verifyAndSave(
                 providerID: .customOpenAI,
                 baseURLString: baseURLDraft,
+                wireProtocol: wireProtocolDraft,
                 candidateToken: candidate.isEmpty ? nil : candidate
             )
             if case .valid = accountStore.validationState {
@@ -378,12 +396,23 @@ struct AIProviderCredentialsView: View {
         }
     }
 
+    private var customWireProtocolBinding: Binding<AIWireProtocol> {
+        Binding(
+            get: { accountStore.customWireProtocol },
+            set: { newValue in
+                wireProtocolDraft = newValue
+                accountStore.selectCustomWireProtocol(newValue)
+            }
+        )
+    }
+
     private func verifyExistingCustomEndpoint() {
         isTokenFocused = false
         Task {
             await accountStore.verifyAndSave(
                 providerID: .customOpenAI,
                 baseURLString: accountStore.customBaseURLString,
+                wireProtocol: accountStore.customWireProtocol,
                 candidateToken: nil
             )
         }
@@ -399,6 +428,7 @@ struct AIProviderCredentialsView: View {
         Task {
             await accountStore.probeChatCompletion(
                 baseURLString: targetURL,
+                wireProtocol: wireProtocolDraft,
                 candidateToken: candidate.isEmpty ? nil : candidate,
                 modelID: probeModelDraft
             )
