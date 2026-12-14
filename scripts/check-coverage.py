@@ -30,6 +30,7 @@ REQUIRED_APP_MODULES = (
     "LocalWorkModels.swift",
     "DLsiteMetadataClient.swift",
     "MultimodalAudioWireAdapter.swift",
+    "OpenAIResponsesWireAdapter.swift",
 )
 
 REQUIRED_CORE_PACKAGE_MODULES = (
