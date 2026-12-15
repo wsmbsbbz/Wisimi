@@ -81,19 +81,19 @@ struct SubtitleListView: View {
     let openSubtitleSheet: (AISubtitleTaskMode) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var aiSubtitles = AISubtitleStore.shared
-    @State private var scrollPhase: ScrollPhase = .idle
     @State private var isUserScrolling = false
     @State private var lastScrollEndedAt = Date.distantPast
-    @State private var subtitleAutoScrollResumeAt = Date.distantPast
-    @State private var subtitleInteractionToken = 0
-    @State private var hasScrolledAway = false
+    @State private var isFollowingCurrentSubtitle = true
     @State private var returnToCurrentFeedbackToken = 0
     @State private var subtitleFrames: [UUID: CGRect] = [:]
-    @State private var scrollViewportFrame: CGRect = .null
     @State private var emptyActionFrame: CGRect = .null
 
-    private var isInteractingWithScrollView: Bool {
-        isUserScrolling
+    private var showsReturnToCurrentButton: Bool {
+        SubtitleScrollPolicy.shouldShowReturnToCurrentButton(
+            isFollowing: isFollowingCurrentSubtitle,
+            hasCurrentSubtitle: player.currentSubtitleIndex != nil,
+            isSubtitleListEmpty: player.subtitles.isEmpty
+        )
     }
 
     private var localTrackJob: AISubtitleJob? {
@@ -148,10 +148,6 @@ struct SubtitleListView: View {
                         }
                         .id(player.activeSubtitleSource)
                         .transition(.opacity)
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("subtitle-list")) } action: { frame in
-                            scrollViewportFrame = frame.isNull ? .null : frame
-                            refreshScrolledAwayState()
-                        }
                         .mask {
                             VStack(spacing: 0) {
                                 if showsToolbar {
@@ -164,19 +160,18 @@ struct SubtitleListView: View {
                             }
                         }
                         .onScrollPhaseChange { oldPhase, newPhase in
-                            scrollPhase = newPhase
-                            let wasUserScrolling = isUserScrolling
+                            let phase = Self.mapScrollPhase(newPhase)
                             isUserScrolling = SubtitleScrollPolicy.nextIsUserScrolling(
-                                wasUserScrolling: wasUserScrolling,
-                                newPhase: Self.mapScrollPhase(newPhase)
+                                wasUserScrolling: isUserScrolling,
+                                newPhase: phase
+                            )
+                            isFollowingCurrentSubtitle = SubtitleScrollPolicy.nextIsFollowing(
+                                isFollowing: isFollowingCurrentSubtitle,
+                                newPhase: phase
                             )
                             if oldPhase != .idle && newPhase == .idle {
                                 lastScrollEndedAt = Date()
                             }
-                            if isUserScrolling || wasUserScrolling {
-                                delaySubtitleAutoScroll()
-                            }
-                            refreshScrolledAwayState()
                         }
                     }
                 }
@@ -188,7 +183,7 @@ struct SubtitleListView: View {
                         .exclusively(before: SpatialTapGesture())
                         .onEnded { result in
                             guard case .second(let value) = result else { return }
-                            guard !isInteractingWithScrollView,
+                            guard !isUserScrolling,
                                   Date().timeIntervalSince(lastScrollEndedAt) > 0.15,
                                   !emptyActionFrame.contains(value.location),
                                   !subtitleFrames.values.contains(where: { $0.contains(value.location) }) else { return }
@@ -196,10 +191,9 @@ struct SubtitleListView: View {
                         }
                 )
                 .overlay(alignment: .bottom) {
-                    if hasScrolledAway, player.currentSubtitleIndex != nil, !player.subtitles.isEmpty {
+                    if showsReturnToCurrentButton {
                         Button {
-                            hasScrolledAway = false
-                            subtitleAutoScrollResumeAt = .distantPast
+                            isFollowingCurrentSubtitle = true
                             returnToCurrentFeedbackToken += 1
                             scrollToCurrentSubtitle(with: proxy)
                         } label: {
@@ -222,7 +216,7 @@ struct SubtitleListView: View {
                     }
                 }
             }
-            .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 1.0), value: hasScrolledAway)
+            .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 1.0), value: showsReturnToCurrentButton)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: player.activeSubtitleSource)
             .background(.thinMaterial, in: .rect(cornerRadius: 20))
             .overlay {
@@ -231,26 +225,31 @@ struct SubtitleListView: View {
             }
             .clipShape(.rect(cornerRadius: 20))
             .task {
+                isFollowingCurrentSubtitle = true
                 await Task.yield()
                 scrollToCurrentSubtitle(with: proxy, animated: false)
             }
-            .onChange(of: player.activeSubtitleSource) {
+            .onChange(of: player.currentTrack?.id) {
+                isFollowingCurrentSubtitle = true
                 subtitleFrames.removeAll()
-                hasScrolledAway = false
                 isUserScrolling = false
-                subtitleAutoScrollResumeAt = .distantPast
+                Task { @MainActor in
+                    await Task.yield()
+                    scrollToCurrentSubtitle(with: proxy, animated: false)
+                }
+            }
+            .onChange(of: player.activeSubtitleSource) {
+                isFollowingCurrentSubtitle = true
+                subtitleFrames.removeAll()
+                isUserScrolling = false
                 Task { @MainActor in
                     await Task.yield()
                     scrollToCurrentSubtitle(with: proxy, animated: false)
                 }
             }
             .onChange(of: player.currentSubtitleIndex) {
-                refreshScrolledAwayState()
-                guard canAutoScrollToCurrentSubtitle else { return }
+                guard isFollowingCurrentSubtitle else { return }
                 scrollToCurrentSubtitle(with: proxy)
-            }
-            .task(id: subtitleInteractionToken) {
-                await scrollToCurrentSubtitleAfterIdle(with: proxy)
             }
         }
     }
@@ -330,48 +329,6 @@ struct SubtitleListView: View {
         case .animating, .tracking: .animating
         @unknown default: .animating
         }
-    }
-
-    private func refreshScrolledAwayState() {
-        let currentIndex = player.currentSubtitleIndex
-        let currentFrame: CGRect? = if let currentIndex, player.subtitles.indices.contains(currentIndex) {
-            subtitleFrames[player.subtitles[currentIndex].id]
-        } else {
-            nil
-        }
-        let isVisible = SubtitleScrollPolicy.isCurrentSubtitleVisible(
-            rowMinY: currentFrame.map { Double($0.minY) },
-            rowHeight: currentFrame.map { Double($0.height) },
-            viewportMinY: Double(scrollViewportFrame.isNull ? 0 : scrollViewportFrame.minY),
-            viewportHeight: Double(scrollViewportFrame.isNull ? 0 : scrollViewportFrame.height)
-        )
-        hasScrolledAway = SubtitleScrollPolicy.shouldShowReturnToCurrentButton(
-            hasCurrentSubtitle: currentIndex != nil,
-            isSubtitleListEmpty: player.subtitles.isEmpty,
-            isUserScrolling: isUserScrolling,
-            isCurrentSubtitleVisible: isVisible,
-            currentlyShowing: hasScrolledAway
-        )
-    }
-
-    private var canAutoScrollToCurrentSubtitle: Bool {
-        !isInteractingWithScrollView && Date() >= subtitleAutoScrollResumeAt
-    }
-
-    private func delaySubtitleAutoScroll() {
-        subtitleAutoScrollResumeAt = Date().addingTimeInterval(3)
-        subtitleInteractionToken += 1
-    }
-
-    private func scrollToCurrentSubtitleAfterIdle(with proxy: ScrollViewProxy) async {
-        guard subtitleInteractionToken > 0 else { return }
-        let delay = max(subtitleAutoScrollResumeAt.timeIntervalSinceNow, 0)
-        if delay > 0 {
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-        }
-        guard !Task.isCancelled, canAutoScrollToCurrentSubtitle else { return }
-        hasScrolledAway = false
-        scrollToCurrentSubtitle(with: proxy)
     }
 
     private func scrollToCurrentSubtitle(with proxy: ScrollViewProxy, animated: Bool = true) {

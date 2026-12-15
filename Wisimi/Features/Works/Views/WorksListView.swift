@@ -4,11 +4,11 @@ import WisimiCore
 struct WorksListView: View {
     private let client: ASMRClient
     private let source: WorkSource
-    @State private var player: WorkAudioPlayer
-    @State private var auth: AuthSession
-    @State private var narrationSettings: AINarrationSettings
+    private let player: WorkAudioPlayer
+    private let auth: AuthSession
+    private let narrationSettings: AINarrationSettings
+    private let browser: WorksBrowserState
     @State private var path: [WorksRoute] = []
-    @State private var browser: WorksBrowserState
     @State private var showsLocalLibrary = false
     @State private var localRevision = 0
     @State private var localImportTrigger = 0
@@ -33,33 +33,17 @@ struct WorksListView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #endif
 
-    init() {
+    init(runtime: WisimiAppRuntime) {
+        self.client = runtime.client
+        self.source = runtime.source
+        self.player = runtime.player
+        self.auth = runtime.auth
+        self.narrationSettings = runtime.narrationSettings
+        self.browser = runtime.browser
         #if DEBUG
-        let debugConfig = DebugLaunchConfig.current
-        let client = debugConfig.makeClient()
-        #else
-        let client = ASMRClient()
-        #endif
-        let narrationSettings = AINarrationSettings()
-        self.client = client
-        let source = WorkSource(client: client, library: .shared)
-        self.source = source
-        _browser = State(initialValue: WorksBrowserState(client: client, catalog: PlaylistCatalog(client: client)))
-        _narrationSettings = State(initialValue: narrationSettings)
-        let player = WorkAudioPlayer(source: source, narrationSettings: narrationSettings)
-        AISubtitleStore.shared.onSubtitleUpdated = { [weak player] localWorkID, trackID in
-            player?.reloadSubtitlesIfNeeded(localWorkID: localWorkID, trackID: trackID)
-        }
-        AISubtitleStore.shared.isAudioPlaybackActiveProvider = { [weak player] in
-            player?.playbackState.wantsPlayback ?? false
-        }
-        _player = State(initialValue: player)
-        _auth = State(initialValue: AuthSession(client: client))
-        #if DEBUG
-        let debugState = debugConfig.configureInitialState(player: player)
-        _path = State(initialValue: debugState.path)
-        _showsLocalLibrary = State(initialValue: debugState.showsLocalLibrary)
-        _isAISettingsPresented = State(initialValue: debugState.isNarrationSettingsPresented)
+        _path = State(initialValue: runtime.debugInitialState.path)
+        _showsLocalLibrary = State(initialValue: runtime.debugInitialState.showsLocalLibrary)
+        _isAISettingsPresented = State(initialValue: runtime.debugInitialState.isNarrationSettingsPresented)
         #endif
     }
 
@@ -410,5 +394,5 @@ private struct LoginSheet: View {
 }
 
 #Preview {
-    WorksListView()
+    WorksListView(runtime: WisimiAppRuntime())
 }

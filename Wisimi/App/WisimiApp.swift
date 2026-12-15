@@ -1,12 +1,54 @@
 import SwiftUI
 
+@MainActor
+final class WisimiAppRuntime {
+    let client: ASMRClient
+    let source: WorkSource
+    let narrationSettings: AINarrationSettings
+    let browser: WorksBrowserState
+    let player: WorkAudioPlayer
+    let auth: AuthSession
+    #if DEBUG
+    let debugInitialState: DebugLaunchConfig.InitialState
+    #endif
+
+    init() {
+        #if DEBUG
+        let debugConfig = DebugLaunchConfig.current
+        let client = debugConfig.makeClient()
+        #else
+        let client = ASMRClient()
+        #endif
+        let narrationSettings = AINarrationSettings()
+        let source = WorkSource(client: client, library: .shared)
+        let browser = WorksBrowserState(client: client, catalog: PlaylistCatalog(client: client))
+        let player = WorkAudioPlayer(source: source, narrationSettings: narrationSettings)
+        AISubtitleStore.shared.onSubtitleUpdated = { [weak player] localWorkID, trackID in
+            player?.reloadSubtitlesIfNeeded(localWorkID: localWorkID, trackID: trackID)
+        }
+        AISubtitleStore.shared.isAudioPlaybackActiveProvider = { [weak player] in
+            player?.playbackState.wantsPlayback ?? false
+        }
+        self.client = client
+        self.source = source
+        self.narrationSettings = narrationSettings
+        self.browser = browser
+        self.player = player
+        self.auth = AuthSession(client: client)
+        #if DEBUG
+        self.debugInitialState = debugConfig.configureInitialState(player: player)
+        #endif
+    }
+}
+
 @main
 struct WisimiApp: App {
     @UIApplicationDelegateAdaptor(WisimiAppDelegate.self) private var appDelegate
+    @State private var runtime = WisimiAppRuntime()
 
     var body: some Scene {
         WindowGroup {
-            WorksListView()
+            WorksListView(runtime: runtime)
         }
     }
 }

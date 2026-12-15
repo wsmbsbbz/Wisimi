@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.11.1
+
+- 修复摘单耳 AirPods 时偶现两个音频同时播放的问题（`WSM-27`）：将 `WorkAudioPlayer` 等运行时状态收敛至 `WisimiAppRuntime` 单次创建并注入 `WorksListView`，消除 SwiftUI 视图重建遗留的幽灵播放器实例；为 `MPRemoteCommandCenter` 增加独占所有权与 `deinit` 卸载清理及 `togglePlayPauseCommand` 支持；改用 `AVPlayer.rateDidChangeNotification`（`.setRateCalled`）同步外部暂停与停播旁白，并消除系统音频中断和无时长曲尾切歌时的竞争条件。
+- 修复字幕列表「回到当前句」显隐与自动跟随行为（`WSM-28`）：移除 3 秒自动回弹定时器与几何可见性竞态，改为在用户手动滑动字幕列表后立即停止自动跟随并常驻「回到当前句」按钮（点击字幕跳播保持不跟随），仅在点击「回到当前句」、进入字幕页、切换字幕源或切换音轨时恢复自动跟随。
+
+GitHub Release 提供未签名 IPA，需自行签名后侧载。
+
 ## 1.11.0
 
 - 自定义端点支持 OpenAI Responses（`/responses`）协议（`WSM-26`）：在 `WisimiCore` 抽象 `AIWireProtocol.openAIResponses`、`responsesURL` 与 `/responses` 后缀归一化，保持通用中转站协议解耦而不绑定特定服务商。

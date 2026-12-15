@@ -279,15 +279,49 @@ extension WorkAudioPlayer {
         #endif
     }
 
+    func observeRateChanges() {
+        let reasonKey = AVPlayer.rateDidChangeReasonKey
+        rateDidChangeObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayer.rateDidChangeNotification,
+            object: player,
+            queue: .main
+        ) { [weak self] notification in
+            let reason = notification.userInfo?[reasonKey] as? AVPlayer.RateDidChangeReason
+            MainActor.assumeIsolated {
+                guard let self,
+                      reason == .setRateCalled,
+                      self.playbackState == .playing,
+                      !self.isActivatingAudioSession,
+                      !self.isSeekingPlayer,
+                      self.player.rate == 0,
+                      let pausedItem = self.player.currentItem else {
+                    return
+                }
+                Task { @MainActor [weak self, weak pausedItem] in
+                    guard let self,
+                          let pausedItem,
+                          self.player.currentItem === pausedItem,
+                          self.playbackState == .playing,
+                          !self.isActivatingAudioSession,
+                          !self.isSeekingPlayer,
+                          self.player.timeControlStatus == .paused,
+                          self.player.rate == 0 else {
+                        return
+                    }
+                    self.pauseCurrent()
+                }
+            }
+        }
+    }
+
     private func observeItemLifecycle(_ item: AVPlayerItem) {
         endObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification,
             object: item,
             queue: .main
         ) { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor in
-                guard self.player.currentItem === item, self.playbackState.wantsPlayback else { return }
+            MainActor.assumeIsolated {
+                guard let self, self.player.currentItem === item, self.playbackState.wantsPlayback else { return }
                 self.trackDidEnd()
             }
         }
@@ -303,10 +337,9 @@ extension WorkAudioPlayer {
             object: item,
             queue: .main
         ) { [weak self] notification in
-            guard let self else { return }
             let message = (notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.userFacingMessage
-            Task { @MainActor in
-                guard self.player.currentItem === item else { return }
+            MainActor.assumeIsolated {
+                guard let self, self.player.currentItem === item else { return }
                 self.failPlayback(message ?? "媒体播放失败，请重试")
             }
         }
