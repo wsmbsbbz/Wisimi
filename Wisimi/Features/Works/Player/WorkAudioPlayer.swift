@@ -48,6 +48,7 @@ final class WorkAudioPlayer {
     @ObservationIgnored var interruptionObserver: NSObjectProtocol?
     @ObservationIgnored var resumptionObserver: NSObjectProtocol?
     @ObservationIgnored var routeChangeObserver: NSObjectProtocol?
+    @ObservationIgnored var rateDidChangeObserver: NSObjectProtocol?
     @ObservationIgnored var playerStatusCancellable: AnyCancellable?
     @ObservationIgnored var narrationSettingsObserverID: UUID?
     @ObservationIgnored var loadTask: Task<Void, Never>?
@@ -66,6 +67,10 @@ final class WorkAudioPlayer {
     @ObservationIgnored var lastNarrationWindow: Range<TimeInterval>?
     @ObservationIgnored var activeSeekID: UInt64 = 0
     @ObservationIgnored var isSeekingPlayer = false
+    #if os(iOS)
+    static weak var activeRemoteCommandOwner: WorkAudioPlayer?
+    @ObservationIgnored var remoteCommandTargets: [(command: MPRemoteCommand, target: Any)] = []
+    #endif
 
     static let subtitleEndGraceSeconds: TimeInterval = PlayerTimelineIndex.subtitleEndGraceSeconds
 
@@ -97,6 +102,7 @@ final class WorkAudioPlayer {
         configureAudioSession()
         configureRemoteCommands()
         observeAudioSession()
+        observeRateChanges()
         narrationPlayer.volume = Float(narrationSettings.volume)
         narrationState = narrationSettings.isEnabled ? .enabled : .off
         observePlayerAndSettings()
@@ -111,11 +117,21 @@ final class WorkAudioPlayer {
     }
 
     isolated deinit {
+        #if os(iOS)
+        removeRemoteCommands()
+        #endif
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         if let narrationSettingsObserverID {
             narrationSettings.removeChangeObserver(narrationSettingsObserverID)
         }
-        for observer in [endObserver, failureObserver, interruptionObserver, resumptionObserver, routeChangeObserver].compactMap({ $0 }) {
+        for observer in [
+            endObserver,
+            failureObserver,
+            interruptionObserver,
+            resumptionObserver,
+            routeChangeObserver,
+            rateDidChangeObserver
+        ].compactMap({ $0 }) {
             NotificationCenter.default.removeObserver(observer)
         }
         sleepTimerTask?.cancel()

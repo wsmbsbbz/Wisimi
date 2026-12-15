@@ -148,38 +148,18 @@ public enum SubtitleScrollPolicy {
         }
     }
 
-    public static func isCurrentSubtitleVisible(
-        rowMinY: Double?,
-        rowHeight: Double?,
-        viewportMinY: Double,
-        viewportHeight: Double
+    public static func nextIsFollowing(
+        isFollowing: Bool,
+        newPhase: SubtitleScrollPhaseKind
     ) -> Bool {
-        guard viewportHeight.isFinite, viewportHeight > 0, viewportMinY.isFinite else {
-            return true
-        }
-        guard let rowMinY, let rowHeight,
-              rowMinY.isFinite, rowHeight.isFinite, rowHeight > 0 else {
-            return false
-        }
-        let rowMaxY = rowMinY + rowHeight
-        let viewportMaxY = viewportMinY + viewportHeight
-        let overlap = max(0, min(rowMaxY, viewportMaxY) - max(rowMinY, viewportMinY))
-        return overlap >= min(rowHeight * 0.35, 16)
+        newPhase == .interacting ? false : isFollowing
     }
 
     public static func shouldShowReturnToCurrentButton(
+        isFollowing: Bool,
         hasCurrentSubtitle: Bool,
-        isSubtitleListEmpty: Bool,
-        isUserScrolling: Bool,
-        isCurrentSubtitleVisible: Bool,
-        currentlyShowing: Bool
+        isSubtitleListEmpty: Bool
     ) -> Bool {
-        guard hasCurrentSubtitle, !isSubtitleListEmpty else {
-            return false
-        }
-        if isUserScrolling {
-            return !isCurrentSubtitleVisible
-        }
-        return currentlyShowing && !isCurrentSubtitleVisible
+        !isFollowing && hasCurrentSubtitle && !isSubtitleListEmpty
     }
 }

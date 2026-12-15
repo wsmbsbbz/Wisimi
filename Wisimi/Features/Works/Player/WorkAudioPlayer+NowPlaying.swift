@@ -62,43 +62,76 @@ extension WorkAudioPlayer {
 
     func configureRemoteCommands() {
         #if os(iOS)
+        if let previousOwner = Self.activeRemoteCommandOwner, previousOwner !== self {
+            previousOwner.removeRemoteCommands()
+        }
+        removeRemoteCommands()
+        Self.activeRemoteCommandOwner = self
+
         let commands = MPRemoteCommandCenter.shared()
 
-        commands.playCommand.addTarget { [weak self] _ in
+        registerRemoteCommand(commands.playCommand) { [weak self] _ in
             Task { @MainActor in self?.playCurrent() }
             return .success
         }
-        commands.pauseCommand.addTarget { [weak self] _ in
+        registerRemoteCommand(commands.pauseCommand) { [weak self] _ in
             Task { @MainActor in self?.pauseCurrent() }
             return .success
         }
-        commands.nextTrackCommand.addTarget { [weak self] _ in
+        registerRemoteCommand(commands.togglePlayPauseCommand) { [weak self] _ in
+            Task { @MainActor in self?.togglePlayback() }
+            return .success
+        }
+        registerRemoteCommand(commands.nextTrackCommand) { [weak self] _ in
             Task { @MainActor in self?.next() }
             return .success
         }
-        commands.previousTrackCommand.addTarget { [weak self] _ in
+        registerRemoteCommand(commands.previousTrackCommand) { [weak self] _ in
             Task { @MainActor in self?.previous() }
             return .success
         }
-        commands.changePlaybackPositionCommand.addTarget { [weak self] event in
+        registerRemoteCommand(commands.changePlaybackPositionCommand) { [weak self] event in
             guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            Task { @MainActor in self?.seek(to: event.positionTime) }
+            let positionTime = event.positionTime
+            Task { @MainActor in self?.seek(to: positionTime) }
             return .success
         }
         commands.skipBackwardCommand.preferredIntervals = [15]
-        commands.skipBackwardCommand.addTarget { [weak self] event in
+        registerRemoteCommand(commands.skipBackwardCommand) { [weak self] event in
             let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
             Task { @MainActor in self?.skipBackward(seconds: interval) }
             return .success
         }
         commands.skipForwardCommand.preferredIntervals = [15]
-        commands.skipForwardCommand.addTarget { [weak self] event in
+        registerRemoteCommand(commands.skipForwardCommand) { [weak self] event in
             let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
             Task { @MainActor in self?.skipForward(seconds: interval) }
             return .success
         }
         #endif
     }
+
+    func removeRemoteCommands() {
+        #if os(iOS)
+        for (command, target) in remoteCommandTargets {
+            command.removeTarget(target)
+        }
+        remoteCommandTargets.removeAll()
+        if Self.activeRemoteCommandOwner === self {
+            Self.activeRemoteCommandOwner = nil
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    private func registerRemoteCommand(
+        _ command: MPRemoteCommand,
+        handler: @escaping @Sendable (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus
+    ) {
+        let target = command.addTarget(handler: handler)
+        remoteCommandTargets.append((command, target))
+    }
+    #endif
 
     func observeAudioSession() {
         #if os(iOS)
@@ -108,8 +141,8 @@ extension WorkAudioPlayer {
             object: AVAudioSession.sharedInstance(),
             queue: .main
         ) { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor in
+            MainActor.assumeIsolated {
+                guard let self else { return }
                 self.wasPlayingBeforeInterruption = self.playbackState.wantsPlayback
                 self.pauseCurrent(preservingInterruption: true)
             }
@@ -119,12 +152,10 @@ extension WorkAudioPlayer {
             object: AVAudioSession.sharedInstance(),
             queue: .main
         ) { [weak self] notification in
-            guard let self,
-                  let context = notification.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext else {
-                return
-            }
-            let shouldResume = context.recommendation == .shouldResume
-            Task { @MainActor in
+            let shouldResume = (notification.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext)?
+                .recommendation == .shouldResume
+            MainActor.assumeIsolated {
+                guard let self else { return }
                 let resume = shouldResume && self.wasPlayingBeforeInterruption
                 self.wasPlayingBeforeInterruption = false
                 if resume { self.playCurrent() }
@@ -136,12 +167,14 @@ extension WorkAudioPlayer {
             object: AVAudioSession.sharedInstance(),
             queue: .main
         ) { [weak self] notification in
-            guard let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-                  AVAudioSession.RouteChangeReason(rawValue: rawReason) == .oldDeviceUnavailable else { return }
+            let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             let previousRoute = notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
-            guard previousRoute?.outputs.contains(where: \.isDisconnectableAudioOutput) == true else { return }
-            guard let self else { return }
-            Task { @MainActor in self.pauseCurrent() }
+            guard let rawReason,
+                  AVAudioSession.RouteChangeReason(rawValue: rawReason) == .oldDeviceUnavailable,
+                  previousRoute?.outputs.contains(where: \.isDisconnectableAudioOutput) == true else { return }
+            MainActor.assumeIsolated {
+                self?.pauseCurrent()
+            }
         }
         #endif
     }

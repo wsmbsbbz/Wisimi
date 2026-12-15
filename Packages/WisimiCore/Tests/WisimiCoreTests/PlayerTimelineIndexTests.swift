@@ -141,39 +141,34 @@ struct PlayerTimelineIndexTests {
         #expect(!SubtitleScrollPolicy.nextIsUserScrolling(wasUserScrolling: true, newPhase: .idle))
         #expect(!SubtitleScrollPolicy.nextIsUserScrolling(wasUserScrolling: true, newPhase: .animating))
 
-        #expect(SubtitleScrollPolicy.isCurrentSubtitleVisible(rowMinY: nil, rowHeight: nil, viewportMinY: 0, viewportHeight: 0))
-        #expect(!SubtitleScrollPolicy.isCurrentSubtitleVisible(rowMinY: nil, rowHeight: nil, viewportMinY: 0, viewportHeight: 400))
-        #expect(SubtitleScrollPolicy.isCurrentSubtitleVisible(rowMinY: 120, rowHeight: 40, viewportMinY: 0, viewportHeight: 400))
-        #expect(!SubtitleScrollPolicy.isCurrentSubtitleVisible(rowMinY: -50, rowHeight: 40, viewportMinY: 0, viewportHeight: 400))
-        #expect(!SubtitleScrollPolicy.isCurrentSubtitleVisible(rowMinY: 396, rowHeight: 40, viewportMinY: 0, viewportHeight: 400))
+        #expect(!SubtitleScrollPolicy.nextIsFollowing(isFollowing: true, newPhase: .interacting))
+        #expect(!SubtitleScrollPolicy.nextIsFollowing(isFollowing: false, newPhase: .interacting))
+        #expect(SubtitleScrollPolicy.nextIsFollowing(isFollowing: true, newPhase: .decelerating))
+        #expect(!SubtitleScrollPolicy.nextIsFollowing(isFollowing: false, newPhase: .decelerating))
+        #expect(SubtitleScrollPolicy.nextIsFollowing(isFollowing: true, newPhase: .animating))
+        #expect(!SubtitleScrollPolicy.nextIsFollowing(isFollowing: false, newPhase: .animating))
+        #expect(SubtitleScrollPolicy.nextIsFollowing(isFollowing: true, newPhase: .idle))
+        #expect(!SubtitleScrollPolicy.nextIsFollowing(isFollowing: false, newPhase: .idle))
 
         #expect(!SubtitleScrollPolicy.shouldShowReturnToCurrentButton(
+            isFollowing: true,
             hasCurrentSubtitle: true,
-            isSubtitleListEmpty: false,
-            isUserScrolling: false,
-            isCurrentSubtitleVisible: false,
-            currentlyShowing: false
+            isSubtitleListEmpty: false
         ))
         #expect(SubtitleScrollPolicy.shouldShowReturnToCurrentButton(
+            isFollowing: false,
             hasCurrentSubtitle: true,
-            isSubtitleListEmpty: false,
-            isUserScrolling: true,
-            isCurrentSubtitleVisible: false,
-            currentlyShowing: false
+            isSubtitleListEmpty: false
         ))
         #expect(!SubtitleScrollPolicy.shouldShowReturnToCurrentButton(
-            hasCurrentSubtitle: true,
-            isSubtitleListEmpty: false,
-            isUserScrolling: false,
-            isCurrentSubtitleVisible: true,
-            currentlyShowing: true
-        ))
-        #expect(!SubtitleScrollPolicy.shouldShowReturnToCurrentButton(
+            isFollowing: false,
             hasCurrentSubtitle: false,
-            isSubtitleListEmpty: false,
-            isUserScrolling: true,
-            isCurrentSubtitleVisible: false,
-            currentlyShowing: true
+            isSubtitleListEmpty: false
+        ))
+        #expect(!SubtitleScrollPolicy.shouldShowReturnToCurrentButton(
+            isFollowing: false,
+            hasCurrentSubtitle: true,
+            isSubtitleListEmpty: true
         ))
     }
 }

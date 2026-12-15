@@ -471,6 +471,72 @@ struct AudioPlayerIntegrationTests {
         #expect(player.failedPrefetchIDs.isEmpty)
         player.pauseCurrent()
     }
+
+    @Test func remoteCommandOwnershipTransfersAndCleansUp() {
+        let player1 = Self.makePlayer()
+        #expect(WorkAudioPlayer.activeRemoteCommandOwner === player1)
+        #expect(player1.remoteCommandTargets.count == 8)
+
+        let player2 = Self.makePlayer()
+        #expect(WorkAudioPlayer.activeRemoteCommandOwner === player2)
+        #expect(player1.remoteCommandTargets.isEmpty)
+        #expect(player2.remoteCommandTargets.count == 8)
+
+        player2.removeRemoteCommands()
+        #expect(player2.remoteCommandTargets.isEmpty)
+        #expect(WorkAudioPlayer.activeRemoteCommandOwner == nil)
+    }
+
+    @Test func externalPauseSyncsStateAndStopsNarration() async throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
+
+        player.seek(to: 5)
+        try await waitUntil { !player.isSeekingPlayer && player.playbackState == .playing }
+
+        let playbackURL = try #require(player.currentTrack?.playbackURL)
+        player.narrationPlayer.replaceCurrentItem(with: AVPlayerItem(url: playbackURL))
+        #expect(player.narrationPlayer.currentItem != nil)
+
+        player.player.pause()
+        try await waitUntil { player.playbackState == .paused && player.narrationPlayer.currentItem == nil }
+    }
+
+    @Test func externalPausePreservesInterruptionWhenSessionDeactivates() async throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
+
+        player.player.pause()
+        NotificationCenter.default.post(
+            name: AVAudioSession.didBecomeInactiveNotification,
+            object: AVAudioSession.sharedInstance()
+        )
+        try await waitUntil { player.playbackState == .paused }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(player.wasPlayingBeforeInterruption)
+        player.pauseCurrent()
+    }
+
+    @Test func endOfTrackAdvancesEvenWithoutKnownDuration() async throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.setRepeatMode(.sequential)
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
+
+        player.updatePlaybackProgress(duration: 0)
+        let currentItem = try #require(player.player.currentItem)
+        player.player.pause()
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: currentItem)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(player.currentIndex == 1)
+        #expect(player.playbackState.wantsPlayback)
+        player.pauseCurrent()
+    }
 }
 
 private final class StubPrefetchTTSProvider: TTSProviderSynthesizing, @unchecked Sendable {
