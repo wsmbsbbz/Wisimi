@@ -9,7 +9,6 @@ excluded:
   - tmp
   - DerivedData
   - .build
-  - openspec
   - requirement
   - Packages/*/.build
 

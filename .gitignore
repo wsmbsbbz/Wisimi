@@ -32,7 +32,6 @@ doc/
 requirement/
 .codex/
 .claude/
-openspec/
 
 # Logs
 *.log

@@ -16,8 +16,4 @@
 - 合入标准与风险分级见 [REVIEW.md](REVIEW.md)；PR 前应基于独立上下文对照 `REVIEW.md` 完成最多 3 轮收敛预审。
 - 提交/推送前确保 `swiftlint lint --quiet`、`swiftformat Wisimi WisimiTests Packages/WisimiCore/Sources Packages/WisimiCore/Tests --lint` 与 `swift test --package-path Packages/WisimiCore` 通过（运行 `scripts/install-hooks.sh` 安装本地 `pre-commit` 与 `pre-push` hook；PR 前可运行 `make ci` 做完整本地预检）。
 - 覆盖率校验统一维护在 `scripts/check-coverage.py`（禁止在 workflow 中复制内联脚本）。
-
-## OpenSpec
-
-所有 OpenSpec change 的 proposal、design、specs 和 tasks 均应使用中文描述。OpenSpec 语法要求的固定关键字、模型 ID、API 路径、代码标识符及其他不应翻译的技术名称保留原文。
 - If using MobileBuildMCP, use the installed MobileBuildMCP skill before calling MobileBuildMCP tools.
