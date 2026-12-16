@@ -58,6 +58,7 @@ lint:
 	swiftformat Wisimi WisimiTests Packages/WisimiCore/Sources Packages/WisimiCore/Tests --lint
 	$(PYTHON) -m unittest discover -s scripts -p "test_*.py"
 	$(PYTHON) scripts/check-diff-guardrails.py --auto
+	$(PYTHON) scripts/check-pr-risk.py --auto
 
 snap:
 	@set -euo pipefail; \

@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
 from dataclasses import dataclass
+import fnmatch
 import os
 import re
 import subprocess
 import sys
+from typing import Literal
 
 PROD_ROOTS = ("Wisimi/", "Packages/WisimiCore/Sources/")
 VIEW_ROOTS = ("Wisimi/Features/Works/Views/", "Wisimi/Shared/UI/")
@@ -40,15 +43,66 @@ RE_OBSERVABLE_OBJECT = re.compile(r"(\bObservableObject\b|@Published\b|@StateObj
 
 
 @dataclass(frozen=True)
+class StateMachineScope:
+    name: str
+    patterns: tuple[str, ...]
+    excluded_patterns: tuple[str, ...]
+    required_test_roots: tuple[str, ...]
+
+
+APP_TEST_ROOTS = ("WisimiTests/",)
+CORE_TEST_ROOTS = ("Packages/WisimiCore/Tests/", "WisimiTests/")
+CORE_STATE_MACHINE_SCOPES = (
+    StateMachineScope(
+        name="app",
+        patterns=(
+            "Wisimi/Features/Works/State/*.swift",
+            "Wisimi/Features/Works/Player/PlaybackState.swift",
+            "Wisimi/Features/Works/Player/SleepTimer.swift",
+            "Wisimi/Features/Works/Player/SubtitleTrackController.swift",
+            "Wisimi/Features/Works/Player/WorkAudioPlayer*.swift",
+            "Wisimi/Features/Works/Download/DownloadStore*.swift",
+            "Wisimi/Features/AI/Subtitle/AISubtitleStore*.swift",
+            "Wisimi/Features/AI/Subtitle/AISubtitleBackgroundCoordinator.swift",
+            "Wisimi/Features/AI/Subtitle/BackgroundAIRequestTransport.swift",
+            "Wisimi/Features/AI/Narration/TTSCoordinator.swift",
+            "Wisimi/Features/AI/AIProviderAccountStore.swift",
+        ),
+        excluded_patterns=(
+            "*+DebugChecks.swift",
+            "*+DebugFixtures.swift",
+        ),
+        required_test_roots=APP_TEST_ROOTS,
+    ),
+    StateMachineScope(
+        name="WisimiCore",
+        patterns=(
+            "Packages/WisimiCore/Sources/WisimiCore/AISubtitleQueueState.swift",
+            "Packages/WisimiCore/Sources/WisimiCore/DownloadQueueCore.swift",
+            "Packages/WisimiCore/Sources/WisimiCore/PlayerTimelineIndex.swift",
+            "Packages/WisimiCore/Sources/WisimiCore/WorkPlaybackProgress.swift",
+        ),
+        excluded_patterns=(),
+        required_test_roots=CORE_TEST_ROOTS,
+    ),
+)
+
+
+@dataclass(frozen=True)
 class Violation:
     path: str
     line: int
     rule: str
     message: str
     snippet: str
+    severity: Literal["error", "warning"] = "error"
 
     def format(self) -> str:
-        return f"{self.path}:{self.line}: error: [{self.rule}] {self.message}\n  > {self.snippet.strip()}"
+        header = f"{self.path}:{self.line}: {self.severity}: [{self.rule}] {self.message}"
+        snippet = self.snippet.strip()
+        if snippet:
+            return f"{header}\n  > {snippet}"
+        return header
 
 
 @dataclass
@@ -241,8 +295,59 @@ def evaluate_added_line(
     return violations
 
 
-def evaluate_unified_diff(diff_text: str) -> list[Violation]:
+def _matches_path_pattern(path: str, pattern: str) -> bool:
+    if "/" not in pattern:
+        return fnmatch.fnmatchcase(os.path.basename(path), pattern)
+    path_dir, path_name = os.path.split(path)
+    pat_dir, pat_name = os.path.split(pattern)
+    return path_dir == pat_dir and fnmatch.fnmatchcase(path_name, pat_name)
+
+
+def evaluate_state_machine_test_cochange(
+    changed_paths: Iterable[str],
+    severity: Literal["error", "warning"] = "error",
+) -> list[Violation]:
+    unique_paths = sorted({p.strip().removeprefix("./") for p in changed_paths if p.strip()})
     violations: list[Violation] = []
+    for scope in CORE_STATE_MACHINE_SCOPES:
+        triggered = [
+            path
+            for path in unique_paths
+            if any(_matches_path_pattern(path, pattern) for pattern in scope.patterns)
+            and not any(_matches_path_pattern(path, excluded) for excluded in scope.excluded_patterns)
+        ]
+        if not triggered:
+            continue
+        has_matching_test = any(
+            _is_swift_file(path) and path.startswith(scope.required_test_roots) for path in unique_paths
+        )
+        if has_matching_test:
+            continue
+        expected_roots = " 或 ".join(scope.required_test_roots)
+        for path in triggered:
+            violations.append(
+                Violation(
+                    path=path,
+                    line=1,
+                    rule="core-state-machine-tests",
+                    message=(
+                        f"核心状态机变更未附带行为测试（参见 REVIEW.md #5）；请在 {expected_roots} 中补充或更新对应测试。"
+                    ),
+                    snippet="",
+                    severity=severity,
+                )
+            )
+    return violations
+
+
+def evaluate_unified_diff(
+    diff_text: str,
+    *,
+    cochange_severity: Literal["error", "warning"] = "error",
+    extra_changed_paths: Iterable[str] = (),
+) -> list[Violation]:
+    violations: list[Violation] = []
+    changed_paths: set[str] = {p for p in extra_changed_paths if p}
     current_file: str | None = None
     current_new_line = 0
     in_hunk = False
@@ -259,6 +364,8 @@ def evaluate_unified_diff(diff_text: str) -> list[Violation]:
         if line.startswith("+++ "):
             target = line[4:].strip()
             current_file = None if target == "/dev/null" else target.removeprefix("b/")
+            if current_file is not None:
+                changed_paths.add(current_file)
             in_hunk = False
             scan_state = _ScanState()
             continue
@@ -280,6 +387,7 @@ def evaluate_unified_diff(diff_text: str) -> list[Violation]:
             current_new_line += 1
         # Deleted lines ('-') and '\ No newline at end of file' do not advance new line numbers.
 
+    violations.extend(evaluate_state_machine_test_cochange(changed_paths, severity=cochange_severity))
     return violations
 
 
@@ -355,11 +463,25 @@ def main(argv: list[str] | None = None) -> int:
     else:
         diff_text, untracked_paths = _resolve_auto_diff()
 
-    violations = evaluate_unified_diff(diff_text) + evaluate_paths(untracked_paths)
-    if violations:
-        print("\n".join(v.format() for v in violations), file=sys.stderr)
-        print(f"\nDiff guardrails failed: {len(violations)} violation(s) found.", file=sys.stderr)
+    cochange_severity: Literal["error", "warning"] = "warning" if args.staged else "error"
+    violations = evaluate_unified_diff(
+        diff_text,
+        cochange_severity=cochange_severity,
+        extra_changed_paths=untracked_paths,
+    ) + evaluate_paths(untracked_paths)
+    errors = [v for v in violations if v.severity == "error"]
+    warnings = [v for v in violations if v.severity == "warning"]
+
+    if warnings:
+        print("\n".join(v.format() for v in warnings), file=sys.stderr)
+    if errors:
+        print("\n".join(v.format() for v in errors), file=sys.stderr)
+        suffix = f" ({len(warnings)} warning(s))" if warnings else ""
+        print(f"\nDiff guardrails failed: {len(errors)} violation(s) found{suffix}.", file=sys.stderr)
         return 1
+    if warnings:
+        print(f"\nDiff guardrails passed with {len(warnings)} warning(s).", file=sys.stderr)
+        return 0
 
     print("Diff guardrails passed.")
     return 0
