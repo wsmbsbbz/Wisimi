@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import Wisimi
 import WisimiCore
 
@@ -28,6 +29,11 @@ struct StateAndTimerTests {
             }
         }
         return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private static func queryItems(in url: URL) -> [String: String] {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
     }
 
     private static func similarResponse(page: Int, ids: [Int], total: Int = 60) -> String {
@@ -206,13 +212,29 @@ struct StateAndTimerTests {
         #expect(detail.errorMessage != nil && detail.work?.id == 1)
         await detail.mark(.listening, token: "test")
         #expect(detail.markMessage != nil && !detail.isUpdatingMark)
+        var reviewMethods: [String] = []
+        var markPayload: [String: Any]?
+        var deleteQuery: [String: String]?
         HTTPStub.respond = { request in
-            (200, request.url!.path.hasSuffix("review") ? "{}" : request.url!.path.contains("/tracks/") ? "[]" : Self.workJSON)
+            if request.url!.path.hasSuffix("/review") {
+                reviewMethods.append(request.httpMethod ?? "")
+                if request.httpMethod == "PUT" {
+                    markPayload = try Self.requestBody(request)
+                } else if request.httpMethod == "DELETE" {
+                    deleteQuery = Self.queryItems(in: request.url!)
+                }
+                return (200, "{}")
+            }
+            return (200, request.url!.path.contains("/tracks/") ? "[]" : Self.workJSON)
         }
         await detail.mark(.listening, token: "test")
         #expect(detail.markMessage == nil)
+        #expect(markPayload?["work_id"] as? Int == 1)
+        #expect(markPayload?["progress"] as? String == "listening")
         await detail.mark(nil, token: "test")
         #expect(detail.markMessage == nil)
+        #expect(reviewMethods == ["PUT", "DELETE"])
+        #expect(deleteQuery?["work_id"] == "1")
         await detail.load(workID: 2, token: nil, force: true)
         #expect(detail.currentPath.isEmpty && !detail.isPathMenuExpanded)
     }
@@ -277,6 +299,15 @@ struct StateAndTimerTests {
         gate.finish { _ in Self.mutationJSON }
         await toggling.value
         #expect(mutations == 1 && busy.playlists[0].exist)
+
+        let cancelledToggle = Task { await busy.toggle(busy.playlists[0], token: "test") }
+        try await waitUntil { gate.count == 1 }
+        #expect(!busy.playlists[0].exist && busy.playlists[0].worksCount == 2 && busy.updatingIDs == [playlist.id])
+        cancelledToggle.cancel()
+        await cancelledToggle.value
+        #expect(busy.playlists[0].exist && busy.playlists[0].worksCount == 3)
+        #expect(busy.updatingIDs.isEmpty && busy.errorMessage == nil)
+        gate.finish { _ in Self.mutationJSON }
         HTTPStub.hold = nil
     }
 
@@ -811,5 +842,287 @@ struct StateAndTimerTests {
         let freshAfterCorruption = PlaybackSnapshotStore(defaults: defaults, key: "snap")
         #expect(freshAfterCorruption.workProgress(onlineWorkID: 77, localWorkID: localID) == nil)
         #expect(defaults.data(forKey: "snap.workProgress") == nil)
+    }
+
+    @Test func worksFilterContextIsolationAndRestoration() async throws {
+        defer { HTTPStub.reset() }
+        let twoPlaylistsJSON = #"{"playlists":[{"id":"p1","name":"列表一","privacy":0,"description":"","works_count":2},{"id":"p2","name":"列表二","privacy":0,"description":"","works_count":5}],"pagination":{"currentPage":1,"pageSize":20,"totalCount":2}}"#
+        let catalog = PlaylistCatalog(client: makeStubClient())
+        let browser = WorksBrowserState(client: makeStubClient(), catalog: catalog)
+
+        var requests: [(path: String, query: [String: String])] = []
+        HTTPStub.respond = { request in
+            let url = request.url!
+            requests.append((path: url.path, query: Self.queryItems(in: url)))
+            if url.path.hasSuffix("get-playlists") { return (200, twoPlaylistsJSON) }
+            return (200, Self.worksJSON)
+        }
+
+        let customReview = ReviewFilter(status: .listened, order: .userRating, sort: .ascending)
+        browser.mode = .favorites
+        browser.reviewFilter = customReview
+        await browser.reload(token: "test", recommenderUUID: nil)
+        #expect(browser.filterContext == .favorites)
+        let firstFav = try #require(requests.last)
+        #expect(firstFav.path.hasSuffix("/review"))
+        #expect(firstFav.query["filter"] == "listened" && firstFav.query["order"] == "userRating" && firstFav.query["sort"] == "asc" && firstFav.query["page"] == "1")
+
+        browser.keyword = "雨声"
+        browser.filter = WorksFilter(hasSubtitle: true, order: .dlCount, sort: .ascending)
+        await browser.reload(token: "test", recommenderUUID: nil)
+        #expect(browser.filterContext == .works)
+        let firstSearch = try #require(requests.last)
+        #expect(firstSearch.path.contains("/search/"))
+        #expect(firstSearch.query["subtitle"] == "1" && firstSearch.query["order"] == "dl_count" && firstSearch.query["sort"] == "asc" && firstSearch.query["page"] == "1")
+
+        browser.keyword = ""
+        await browser.reload(token: "test", recommenderUUID: nil)
+        #expect(browser.filterContext == .favorites)
+        #expect(browser.reviewFilter == customReview)
+        let restoredFav = try #require(requests.last)
+        #expect(restoredFav.path.hasSuffix("/review"))
+        #expect(restoredFav.query["filter"] == "listened" && restoredFav.query["order"] == "userRating" && restoredFav.query["sort"] == "asc" && restoredFav.query["page"] == "1")
+
+        browser.keyword = "耳かき"
+        await browser.reload(token: "test", recommenderUUID: nil)
+        let secondSearch = try #require(requests.last)
+        #expect(secondSearch.path.contains("/search/"))
+        #expect(secondSearch.query["subtitle"] == "1" && secondSearch.query["order"] == "dl_count" && secondSearch.query["sort"] == "asc" && secondSearch.query["page"] == "1")
+
+        browser.keyword = ""
+        browser.mode = .playlists
+        await browser.reload(token: "test", recommenderUUID: nil)
+        catalog.selectedID = "p2"
+        await browser.reload(token: "test", recommenderUUID: nil)
+        let playlistBeforeSearch = try #require(requests.last)
+        #expect(playlistBeforeSearch.path.hasSuffix("/get-playlist-works") && playlistBeforeSearch.query["id"] == "p2")
+
+        browser.keyword = "风声"
+        await browser.reload(token: "test", recommenderUUID: nil)
+        #expect(browser.filterContext == .works)
+        #expect(requests.last?.path.contains("/search/") == true)
+
+        browser.keyword = ""
+        await browser.reload(token: "test", recommenderUUID: nil)
+        #expect(browser.filterContext == .playlists && catalog.selectedID == "p2")
+        let restoredPlaylist = try #require(requests.last)
+        #expect(restoredPlaylist.path.hasSuffix("/get-playlist-works") && restoredPlaylist.query["id"] == "p2")
+    }
+
+    @Test func playlistCatalogCRUDPayloadsFallbackAndFailurePreservation() async throws {
+        defer { HTTPStub.reset() }
+        let catalog = PlaylistCatalog(client: makeStubClient())
+        var createPayloads: [[String: Any]] = []
+        var editPayload: [String: Any]?
+        var deletePayload: [String: Any]?
+        var nextID = 0
+
+        HTTPStub.respond = { request in
+            let path = request.url!.path
+            let body = try Self.requestBody(request)
+            if path.hasSuffix("playlist/create-playlist") {
+                #expect(request.httpMethod == "POST")
+                createPayloads.append(body)
+                nextID += 1
+                let id = "p\(nextID)"
+                let name = body["name"] as? String ?? ""
+                let privacy = body["privacy"] as? Int ?? 0
+                let description = body["description"] as? String ?? ""
+                return (200, #"{"id":"\#(id)","name":"\#(name)","privacy":\#(privacy),"description":"\#(description)","works_count":0}"#)
+            }
+            if path.hasSuffix("playlist/edit-playlist-metadata") {
+                #expect(request.httpMethod == "POST")
+                editPayload = body
+                let id = body["id"] as? String ?? ""
+                let data = body["data"] as? [String: Any] ?? [:]
+                let name = data["name"] as? String ?? ""
+                let privacy = data["privacy"] as? Int ?? 0
+                let description = data["description"] as? String ?? ""
+                return (200, #"{"id":"\#(id)","name":"\#(name)","privacy":\#(privacy),"description":"\#(description)","works_count":3}"#)
+            }
+            if path.hasSuffix("playlist/delete-playlist") {
+                #expect(request.httpMethod == "POST")
+                deletePayload = body
+                let id = body["id"] as? String ?? ""
+                return (200, #"{"id":"\#(id)"}"#)
+            }
+            return (404, "{}")
+        }
+
+        for privacy in [0, 1, 2] {
+            _ = try await catalog.save(id: nil, name: "列表\(privacy)", privacy: privacy, description: "描述\(privacy)", token: "test")
+        }
+        #expect(createPayloads.count == 3)
+        for (index, payload) in createPayloads.enumerated() {
+            #expect(payload["name"] as? String == "列表\(index)")
+            #expect(payload["privacy"] as? Int == index)
+            #expect(payload["locale"] as? String == "zh-CN")
+            #expect(payload["description"] as? String == "描述\(index)")
+            #expect((payload["works"] as? [Any])?.isEmpty == true)
+        }
+        #expect(catalog.playlists.map(\.id) == ["p1", "p2", "p3"])
+
+        let edited = try await catalog.save(id: "p2", name: "更新后", privacy: 2, description: "新说明", token: "test")
+        #expect(edited.id == "p2" && edited.name == "更新后" && edited.privacy == 2 && edited.description == "新说明")
+        #expect(catalog.playlists.count == 3 && catalog.playlists[1].name == "更新后")
+        #expect(editPayload?["id"] as? String == "p2")
+        let editData = try #require(editPayload?["data"] as? [String: Any])
+        #expect(editData["name"] as? String == "更新后" && editData["privacy"] as? Int == 2 && editData["description"] as? String == "新说明")
+
+        catalog.selectedID = "p1"
+        try await catalog.delete(id: "p1", token: "test")
+        #expect(deletePayload?["id"] as? String == "p1")
+        #expect(catalog.playlists.map(\.id) == ["p2", "p3"])
+        #expect(catalog.selectedID == "p2")
+
+        let preservedPlaylists = catalog.playlists
+        let preservedSelectedID = catalog.selectedID
+        HTTPStub.respond = { _ in (500, "") }
+
+        do {
+            _ = try await catalog.save(id: nil, name: "失败新建", privacy: 0, description: "", token: "test")
+            Issue.record("Expected create failure")
+        } catch {}
+        #expect(catalog.playlists == preservedPlaylists && catalog.selectedID == preservedSelectedID)
+
+        do {
+            _ = try await catalog.save(id: "p2", name: "失败编辑", privacy: 1, description: "", token: "test")
+            Issue.record("Expected edit failure")
+        } catch {}
+        #expect(catalog.playlists == preservedPlaylists && catalog.selectedID == preservedSelectedID)
+
+        do {
+            try await catalog.delete(id: "p2", token: "test")
+            Issue.record("Expected delete failure")
+        } catch {}
+        #expect(catalog.playlists == preservedPlaylists && catalog.selectedID == preservedSelectedID)
+    }
+
+    @Test func trackBrowserRecursiveSelectionAndPreviewEdgeCases() throws {
+        defer { HTTPStub.reset() }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("wisimi-tb-rec-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        HTTPStub.respond = { _ in (404, "") }
+        let stubConfig = URLSessionConfiguration.ephemeral
+        stubConfig.protocolClasses = [HTTPStub.self]
+        let downloads = DownloadStore(directory: directory, configuration: stubConfig)
+        defer { downloads.closeForCheck() }
+        let aiStore = AISubtitleStore(queueURL: directory.appendingPathComponent("queue.json"), library: nil, preferences: nil)
+
+        let decoder = JSONDecoder()
+        let workDetail = try decoder.decode(WorkDetail.self, from: Data(Self.workJSON.utf8))
+        let downloadedTrack = try decoder.decode(
+            TrackNode.self,
+            from: Data(#"{"type":"audio","title":"01.mp3","hash":"done","mediaDownloadUrl":"https://example.com/01.mp3"}"#.utf8)
+        )
+        let pendingTrack = try decoder.decode(
+            TrackNode.self,
+            from: Data(#"{"type":"audio","title":"02.mp3","hash":"todo","mediaDownloadUrl":"https://example.com/02.mp3"}"#.utf8)
+        )
+        let urlLessImage = try decoder.decode(
+            TrackNode.self,
+            from: Data(#"{"type":"image","title":"missing.jpg","hash":"no-url"}"#.utf8)
+        )
+        let nestedTrack = try decoder.decode(
+            TrackNode.self,
+            from: Data(#"{"type":"audio","title":"03.mp3","hash":"nested","mediaDownloadUrl":"https://example.com/03.mp3"}"#.utf8)
+        )
+        let siblingTrack = try decoder.decode(
+            TrackNode.self,
+            from: Data(#"{"type":"audio","title":"04.mp3","hash":"sib","mediaDownloadUrl":"https://example.com/04.mp3"}"#.utf8)
+        )
+        let subFolder = TrackNode(type: "folder", title: "Sub", hash: "sub", duration: nil, children: [nestedTrack], mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil)
+        let folderA = TrackNode(type: "folder", title: "Disc A", hash: "fa", duration: nil, children: [downloadedTrack, pendingTrack, urlLessImage, subFolder], mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil)
+        let folderB = TrackNode(type: "folder", title: "Disc B", hash: "fb", duration: nil, children: [siblingTrack], mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil)
+
+        let localWorkID = UUID()
+        let filesDir = directory.appendingPathComponent(localWorkID.uuidString).appendingPathComponent("files")
+        try FileManager.default.createDirectory(at: filesDir, withIntermediateDirectories: true)
+        try Data("audio".utf8).write(to: filesDir.appendingPathComponent("01.mp3"))
+        downloads.entries = [
+            DownloadEntry(
+                id: UUID(),
+                key: DownloadStore.key(for: downloadedTrack, workID: 1),
+                workID: 1,
+                localWorkID: localWorkID,
+                trackID: downloadedTrack.id,
+                track: downloadedTrack,
+                relativePath: "01.mp3",
+                state: .completed
+            )
+        ]
+
+        let rootSupport = TrackBrowserSupport(
+            tracks: [folderA, folderB],
+            currentPath: [],
+            onlineWork: workDetail,
+            localWorkID: nil,
+            downloadManagedWorkID: nil,
+            hasBatchAISubtitleSelection: false,
+            downloads: downloads,
+            aiSubtitles: aiStore
+        )
+
+        var selection: Set<String> = []
+        rootSupport.toggleSelection([folderA], selection: &selection)
+        let selectedInA = rootSupport.selectedFiles(selection: selection)
+        #expect(selectedInA.map(\.id) == ["todo", "nested"])
+
+        let supportInB = TrackBrowserSupport(
+            tracks: [folderA, folderB],
+            currentPath: [folderB],
+            onlineWork: workDetail,
+            localWorkID: nil,
+            downloadManagedWorkID: nil,
+            hasBatchAISubtitleSelection: false,
+            downloads: downloads,
+            aiSubtitles: aiStore
+        )
+        supportInB.toggleSelection([siblingTrack], selection: &selection)
+        #expect(supportInB.selectedFiles(selection: selection).map(\.id) == ["todo", "nested", "sib"])
+
+        #expect(rootSupport.preview(for: TrackDisplayItem(id: "no-url", node: urlLessImage), localEntry: nil) == nil)
+        #expect(rootSupport.preview(for: TrackDisplayItem(id: "folder", node: folderA), localEntry: nil) == nil)
+    }
+
+    @Test func zoomableImageLayoutAndZoomClamping() {
+        func makeImage(size: CGSize) -> UIImage {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            return UIGraphicsImageRenderer(size: size, format: format).image { _ in }
+        }
+
+        let wideImage = makeImage(size: CGSize(width: 800, height: 400))
+        let zoomable = ZoomableImage(image: wideImage)
+        let coordinator = zoomable.makeCoordinator()
+        let scrollView = zoomable.makeScrollView(coordinator: coordinator)
+
+        #expect(scrollView.minimumZoomScale == 1)
+        #expect(scrollView.maximumZoomScale == 4)
+        #expect(!scrollView.bounces && !scrollView.bouncesZoom)
+        #expect(coordinator.viewForZooming(in: scrollView) === coordinator.imageView)
+
+        scrollView.frame = CGRect(x: 0, y: 0, width: 300, height: 600)
+        coordinator.layoutImage(in: scrollView)
+
+        #expect(coordinator.imageView?.frame.size == CGSize(width: 300, height: 150))
+        #expect(scrollView.contentSize == CGSize(width: 300, height: 150))
+        #expect(scrollView.contentInset == UIEdgeInsets(top: 225, left: 0, bottom: 225, right: 0))
+
+        coordinator.toggleZoom(at: CGPoint(x: 150, y: 75), animated: false)
+        #expect(scrollView.zoomScale == 2)
+        #expect(scrollView.contentInset.left == 0 && scrollView.contentInset.right == 0)
+        #expect(scrollView.contentInset.top == 150 && scrollView.contentInset.bottom == 150)
+
+        coordinator.toggleZoom(at: CGPoint(x: 150, y: 75), animated: false)
+        #expect(scrollView.zoomScale == 1)
+        #expect(scrollView.contentInset == UIEdgeInsets(top: 225, left: 0, bottom: 225, right: 0))
+
+        let tallImage = makeImage(size: CGSize(width: 200, height: 800))
+        coordinator.imageView?.image = tallImage
+        coordinator.imageSize = tallImage.size
+        coordinator.layoutImage(in: scrollView)
+        #expect(coordinator.imageView?.frame.size == CGSize(width: 150, height: 600))
+        #expect(scrollView.contentInset == UIEdgeInsets(top: 0, left: 75, bottom: 0, right: 75))
     }
 }

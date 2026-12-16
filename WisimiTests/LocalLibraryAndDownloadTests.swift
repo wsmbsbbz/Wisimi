@@ -676,4 +676,125 @@ struct LocalLibraryAndDownloadTests {
         let imported = try await library.importWork(plan)
         #expect(imported.hasSubtitle)
     }
+
+    @Test func downloadStoreReconnectRemoveWorkAndBackupExclusion() async throws {
+        Self.configureDownloadHTTPStub()
+        defer { HTTPStub.reset() }
+
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent("wisimi-dl-reconnect-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: directory) }
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let baseURL = URL(string: "https://downloads.wisimi.test")!
+        let workJSON = #"{"id":101,"title":"重连测试","name":"社团","duration":12,"dl_count":1,"has_subtitle":false,"tags":[],"vas":[]}"#
+        let work = try JSONDecoder().decode(WorkDetail.self, from: Data(workJSON.utf8))
+        let interruptedTrack = TrackNode(
+            type: "audio", title: "01.mp3", hash: "01.mp3", duration: 10, children: nil,
+            mediaStreamUrl: nil, mediaDownloadUrl: baseURL.appendingPathComponent("01.mp3").absoluteString, size: 1024
+        )
+        let missingFileTrack = TrackNode(
+            type: "audio", title: "02.mp3", hash: "02.mp3", duration: 10, children: nil,
+            mediaStreamUrl: nil, mediaDownloadUrl: baseURL.appendingPathComponent("02.mp3").absoluteString, size: 1024
+        )
+        let localID = UUID()
+        let interruptedEntry = DownloadEntry(
+            id: UUID(), key: DownloadStore.key(for: interruptedTrack, workID: 101),
+            workID: 101, localWorkID: localID, trackID: interruptedTrack.id,
+            track: interruptedTrack, relativePath: "01.mp3", state: .downloading, received: 0, expected: 1024
+        )
+        let missingEntry = DownloadEntry(
+            id: UUID(), key: DownloadStore.key(for: missingFileTrack, workID: 101),
+            workID: 101, localWorkID: localID, trackID: missingFileTrack.id,
+            track: missingFileTrack, relativePath: "02.mp3", state: .completed, received: 1024, expected: 1024
+        )
+        let saved = DownloadedWork(localWorkID: localID, importedAt: Date(), work: work, tracks: [interruptedTrack, missingFileTrack], coverFilename: nil)
+        let manifest = DownloadManifest(entries: [interruptedEntry, missingEntry], works: [saved])
+        try JSONEncoder().encode(manifest).write(to: directory.appendingPathComponent(".downloads.json"))
+
+        let store = DownloadStore(directory: directory, configuration: Self.downloadSessionConfiguration())
+        defer { store.closeForCheck() }
+        try await waitUntil({ store.isReady }, maxAttempts: 1000)
+
+        let downloadValues = try directory.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(downloadValues.isExcludedFromBackup == true)
+
+        let recoveredInterrupted = try #require(store.entry(for: interruptedTrack, workID: 101))
+        #expect(recoveredInterrupted.state == .failed && recoveredInterrupted.error == "下载已中断，请重试")
+        let recoveredMissing = try #require(store.entry(for: missingFileTrack, workID: 101))
+        #expect(recoveredMissing.state == .failed && recoveredMissing.error == "文件缺失，请重新下载")
+
+        let workDir = store.workDirectory(for: localID)
+        try files.createDirectory(at: workDir, withIntermediateDirectories: true)
+        #expect(files.fileExists(atPath: workDir.path))
+        store.removeWork(localWorkID: localID)
+        #expect(store.entries.isEmpty && store.works.isEmpty)
+        #expect(!files.fileExists(atPath: workDir.path))
+    }
+
+    @Test func onlineWorkSourceIsolationDownloadedNoDLsiteSyncAndBackupExclusion() async throws {
+        Self.configureDownloadHTTPStub()
+        defer { HTTPStub.reset() }
+
+        final class RecordingDLsiteStub: DLsiteMetadataFetching, @unchecked Sendable {
+            var fetchedCodes: [String] = []
+            func fetchMetadata(for rjCode: String) async throws -> DLsiteMetadataResult {
+                fetchedCodes.append(rjCode)
+                throw DLsiteMetadataError.notFound
+            }
+            func downloadCover(from url: URL) async throws -> Data { Data() }
+        }
+
+        let files = FileManager.default
+        let storage = files.temporaryDirectory.appendingPathComponent("wisimi-local-iso-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: storage) }
+
+        let dlsiteStub = RecordingDLsiteStub()
+        let library = LocalWorkLibrary(directory: storage, requiresSecurityScope: false, dlsiteClient: dlsiteStub)
+        _ = try await library.page(1, pageSize: 12, refresh: true)
+        let libraryValues = try storage.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        #expect(libraryValues.isExcludedFromBackup == true)
+
+        let store = DownloadStore(directory: storage, library: library, configuration: Self.downloadSessionConfiguration())
+        defer { store.closeForCheck() }
+        try await waitUntil({ store.isReady }, maxAttempts: 1000)
+
+        let baseURL = URL(string: "https://downloads.wisimi.test")!
+        let downloadedWorkJSON = #"{"id":12345678,"title":"RJ12345678 下载测试","name":"测试社团","duration":12,"dl_count":1,"has_subtitle":false,"tags":[],"vas":[]}"#
+        let downloadedWork = try JSONDecoder().decode(WorkDetail.self, from: Data(downloadedWorkJSON.utf8))
+        let track = TrackNode(
+            type: "audio", title: "01.mp3", hash: "t1", duration: 10, children: nil,
+            mediaStreamUrl: nil, mediaDownloadUrl: baseURL.appendingPathComponent("01.mp3").absoluteString, size: 1024
+        )
+        #expect(store.enqueue([track], work: downloadedWork, tracks: [track]))
+        try await waitUntil({ store.entries.first?.state == .completed }, maxAttempts: 1000)
+        let localID = try #require(store.savedWork(id: 12345678)?.localWorkID)
+
+        let manifestData = try Data(contentsOf: storage.appendingPathComponent(localID.uuidString).appendingPathComponent("index.json"))
+        let manifest = try JSONDecoder().decode(LocalWorkManifest.self, from: manifestData)
+        #expect(!manifest.entry.needsDLsiteSync)
+
+        let didSync = await library.syncPendingDLsiteMetadataIfNeeded()
+        #expect(!didSync && dlsiteStub.fetchedCodes.isEmpty)
+
+        var requestedPaths: [String] = []
+        HTTPStub.respondWithHeaders = nil
+        HTTPStub.respond = { request in
+            let path = request.url!.path
+            requestedPaths.append(path)
+            if path.contains("/tracks/") {
+                return (200, #"[{"type":"audio","title":"01.mp3","hash":"t1","mediaStreamUrl":"https://remote.wisimi.test/01.mp3"}]"#)
+            }
+            return (200, #"{"id":12345678,"title":"远程在线标题","name":"远程社团","dl_count":5,"has_subtitle":false,"tags":[],"vas":[]}"#)
+        }
+
+        let source = WorkSource(client: makeStubClient(), library: library)
+        let remoteLoaded = try await source.loadWork(.asmrOne(12345678))
+        #expect(requestedPaths.contains { $0.hasSuffix("/work/12345678") })
+        #expect(requestedPaths.contains { $0.contains("/tracks/12345678") })
+        #expect(remoteLoaded.work.reference == .asmrOne(12345678))
+        #expect(remoteLoaded.work.title == "远程在线标题")
+        #expect(remoteLoaded.tracks.first?.playbackURL?.isFileURL == false)
+        #expect(remoteLoaded.tracks.first?.playbackURL?.absoluteString == "https://remote.wisimi.test/01.mp3")
+    }
 }
