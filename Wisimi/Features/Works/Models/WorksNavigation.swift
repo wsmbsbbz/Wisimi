@@ -79,4 +79,8 @@ enum WorksRoute: Hashable {
         let previousPath = path.dropLast()
         return previousPath.last == .detail(workID) ? Array(previousPath) : previousPath + [.detail(workID)]
     }
+
+    static func showsMiniPlayer(hasCurrentTrack: Bool, path: [Self]) -> Bool {
+        hasCurrentTrack && path.last != .player
+    }
 }

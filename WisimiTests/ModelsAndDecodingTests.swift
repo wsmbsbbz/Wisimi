@@ -24,9 +24,12 @@ struct ModelsAndDecodingTests {
         let playlistsResponse = try decoder.decode(PlaylistsResponse.self, from: Data(playlists.utf8))
         #expect(playlistsResponse.playlists.first?.exist == true)
         #expect(playlistsResponse.playlists.first?.worksCount == 1)
-        #expect(PlaylistSummary(id: "liked", name: "__SYS_PLAYLIST_LIKED", privacy: 0, description: "", worksCount: 0).displayName == "我喜欢的")
-        #expect(PlaylistSummary(id: "marked", name: "__SYS_PLAYLIST_MARKED", privacy: 0, description: "", worksCount: 0).displayName == "我标记的")
-        #expect(PlaylistSummary(id: "custom", name: "自定义", privacy: 0, description: "", worksCount: 0).isSystemPreserved == false)
+        let liked = PlaylistSummary(id: "liked", name: "__SYS_PLAYLIST_LIKED", privacy: 0, description: "", worksCount: 0)
+        let marked = PlaylistSummary(id: "marked", name: "__SYS_PLAYLIST_MARKED", privacy: 0, description: "", worksCount: 0)
+        let custom = PlaylistSummary(id: "custom", name: "自定义", privacy: 0, description: "", worksCount: 0)
+        #expect(liked.displayName == "我喜欢的" && liked.isSystemPreserved && liked.systemImage == "lock.fill")
+        #expect(marked.displayName == "我标记的" && marked.isSystemPreserved && marked.systemImage == "lock.fill")
+        #expect(!custom.isSystemPreserved && custom.systemImage == nil)
 
         let decodedDetail = try decoder.decode(WorkDetail.self, from: Data(detail.utf8))
         #expect(decodedDetail.tags.first?.name == "耳かき")
@@ -38,6 +41,11 @@ struct ModelsAndDecodingTests {
         #expect(decodedTracks.defaultDirectoryPath.first?.children?[1].isSubtitle == true)
         #expect(decodedTracks.defaultDirectoryPath.first?.children?[2].isImage == true)
         #expect(decodedTracks.defaultDirectoryPath.first?.children?[2].imagePreviewURL?.absoluteString == "https://example.com/cover.jpg")
+
+        let imageVariantsJSON = #"[{"type":"image","title":"missing.png","hash":"img-none"},{"type":"image","title":"both.png","hash":"img-both","mediaStreamUrl":"https://example.com/stream.png","mediaDownloadUrl":"https://example.com/download.png"}]"#
+        let imageVariants = try decoder.decode([TrackNode].self, from: Data(imageVariantsJSON.utf8))
+        #expect(imageVariants[0].isImage && imageVariants[0].imagePreviewURL == nil)
+        #expect(imageVariants[1].isImage && imageVariants[1].imagePreviewURL?.absoluteString == "https://example.com/stream.png")
     }
 
     @Test func videoTracks() throws {
@@ -121,6 +129,13 @@ struct ModelsAndDecodingTests {
         #expect(WorksRoute.replacingPlayer(withDetail: online, in: [.player]) == [.detail(online)])
         #expect(WorksRoute.replacingPlayer(withDetail: online, in: [.detail(online), .player]) == [.detail(online)])
         #expect(WorksRoute.replacingPlayer(withDetail: local, in: [.detail(online), .player]) == [.detail(online), .detail(local)])
+
+        #expect(!WorksRoute.showsMiniPlayer(hasCurrentTrack: false, path: []))
+        #expect(!WorksRoute.showsMiniPlayer(hasCurrentTrack: false, path: [.detail(online)]))
+        #expect(WorksRoute.showsMiniPlayer(hasCurrentTrack: true, path: []))
+        #expect(WorksRoute.showsMiniPlayer(hasCurrentTrack: true, path: [.detail(online)]))
+        #expect(!WorksRoute.showsMiniPlayer(hasCurrentTrack: true, path: [.player]))
+        #expect(!WorksRoute.showsMiniPlayer(hasCurrentTrack: true, path: [.detail(online), .player]))
     }
 
     @Test func srtSubtitleRecognitionAndMatchingPriority() throws {

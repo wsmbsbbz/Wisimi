@@ -140,12 +140,16 @@ private struct ZoomableRemoteImage: View {
     }
 }
 
-private struct ZoomableImage: UIViewRepresentable {
+struct ZoomableImage: UIViewRepresentable {
     let image: UIImage
 
     func makeUIView(context: Context) -> UIScrollView {
+        makeScrollView(coordinator: context.coordinator)
+    }
+
+    func makeScrollView(coordinator: Coordinator) -> ZoomScrollView {
         let scrollView = ZoomScrollView()
-        scrollView.delegate = context.coordinator
+        scrollView.delegate = coordinator
         scrollView.minimumZoomScale = 1
         scrollView.maximumZoomScale = 4
         scrollView.bounces = false
@@ -158,13 +162,14 @@ private struct ZoomableImage: UIViewRepresentable {
         imageView.contentMode = .scaleAspectFit
         imageView.isUserInteractionEnabled = true
         scrollView.addSubview(imageView)
-        context.coordinator.imageView = imageView
+        coordinator.imageView = imageView
+        coordinator.imageSize = image.size
 
-        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.toggleZoom(_:)))
+        let doubleTap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.toggleZoom(_:)))
         doubleTap.numberOfTapsRequired = 2
         scrollView.addGestureRecognizer(doubleTap)
-        context.coordinator.scrollView = scrollView
-        scrollView.onLayout = { [weak coordinator = context.coordinator] scrollView in
+        coordinator.scrollView = scrollView
+        scrollView.onLayout = { [weak coordinator] scrollView in
             coordinator?.layoutImage(in: scrollView)
         }
 
@@ -210,14 +215,18 @@ private struct ZoomableImage: UIViewRepresentable {
         }
 
         @objc func toggleZoom(_ recognizer: UITapGestureRecognizer) {
-            guard let scrollView, let imageView else { return }
+            guard let imageView else { return }
+            toggleZoom(at: recognizer.location(in: imageView), animated: true)
+        }
+
+        func toggleZoom(at point: CGPoint, animated: Bool = true) {
+            guard let scrollView else { return }
             if scrollView.zoomScale > 1 {
-                scrollView.setZoomScale(1, animated: true)
+                scrollView.setZoomScale(1, animated: animated)
             } else {
-                let point = recognizer.location(in: imageView)
                 let width = scrollView.bounds.width / 2
                 let height = scrollView.bounds.height / 2
-                scrollView.zoom(to: CGRect(x: point.x - width / 2, y: point.y - height / 2, width: width, height: height), animated: true)
+                scrollView.zoom(to: CGRect(x: point.x - width / 2, y: point.y - height / 2, width: width, height: height), animated: animated)
             }
         }
 

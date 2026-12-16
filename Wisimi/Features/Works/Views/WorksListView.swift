@@ -293,9 +293,7 @@ struct WorksListView: View {
     }
 
     private var shouldShowMiniPlayer: Bool {
-        guard player.currentTrack != nil else { return false }
-        if case .player? = path.last { return false }
-        return true
+        WorksRoute.showsMiniPlayer(hasCurrentTrack: player.currentTrack != nil, path: path)
     }
 
     private func openPlayer() {
