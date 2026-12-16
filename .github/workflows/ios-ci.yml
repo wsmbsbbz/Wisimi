@@ -35,8 +35,10 @@ jobs:
           python3 -m unittest discover -s scripts -p "test_*.py"
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
             python3 scripts/check-diff-guardrails.py --base "origin/${{ github.base_ref }}"
+            python3 scripts/check-pr-risk.py --base "origin/${{ github.base_ref }}"
           elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
             python3 scripts/check-diff-guardrails.py --range "HEAD~1..HEAD"
+            python3 scripts/check-pr-risk.py --range "HEAD~1..HEAD"
           fi
 
       - name: Run WisimiCore SwiftPM tests with coverage
