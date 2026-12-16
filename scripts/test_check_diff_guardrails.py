@@ -3,10 +3,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT_PATH = Path(__file__).with_name("check-diff-guardrails.py")
 SPEC = importlib.util.spec_from_file_location("check_diff_guardrails", SCRIPT_PATH)
@@ -206,6 +210,133 @@ class CheckDiffGuardrailsTests(unittest.TestCase):
                 (11, "no-new-swiftlint-disable"),
             ],
         )
+
+
+    def test_evaluate_state_machine_cochange_flags_all_scopes_and_excludes_debug_files(self) -> None:
+        violations = guardrails.evaluate_state_machine_test_cochange(
+            [
+                "Wisimi/Features/Works/State/WorksPageState.swift",
+                "Wisimi/Features/Works/Player/WorkAudioPlayer+Queue.swift",
+                "Wisimi/Features/Works/Player/WorkAudioPlayer+DebugChecks.swift",
+                "Wisimi/Features/Works/Download/DownloadStore+Execution.swift",
+                "Wisimi/Features/Works/Download/DownloadStore+DebugFixtures.swift",
+                "Wisimi/Features/AI/Subtitle/AISubtitleStore+Execution.swift",
+                "Wisimi/Features/AI/Subtitle/AISubtitleBackgroundCoordinator.swift",
+                "Wisimi/Features/AI/Subtitle/BackgroundAIRequestTransport.swift",
+                "Wisimi/Features/AI/Narration/TTSCoordinator.swift",
+                "Wisimi/Features/AI/AIProviderAccountStore.swift",
+                "Packages/WisimiCore/Sources/WisimiCore/DownloadQueueCore.swift",
+            ]
+        )
+        self.assertEqual(
+            {(v.path, v.rule, v.severity) for v in violations},
+            {
+                ("Wisimi/Features/AI/AIProviderAccountStore.swift", "core-state-machine-tests", "error"),
+                ("Wisimi/Features/AI/Narration/TTSCoordinator.swift", "core-state-machine-tests", "error"),
+                ("Wisimi/Features/AI/Subtitle/AISubtitleBackgroundCoordinator.swift", "core-state-machine-tests", "error"),
+                ("Wisimi/Features/AI/Subtitle/AISubtitleStore+Execution.swift", "core-state-machine-tests", "error"),
+                ("Wisimi/Features/AI/Subtitle/BackgroundAIRequestTransport.swift", "core-state-machine-tests", "error"),
+                ("Wisimi/Features/Works/Download/DownloadStore+Execution.swift", "core-state-machine-tests", "error"),
+                ("Wisimi/Features/Works/Player/WorkAudioPlayer+Queue.swift", "core-state-machine-tests", "error"),
+                ("Wisimi/Features/Works/State/WorksPageState.swift", "core-state-machine-tests", "error"),
+                ("Packages/WisimiCore/Sources/WisimiCore/DownloadQueueCore.swift", "core-state-machine-tests", "error"),
+            },
+        )
+
+    def test_debug_checks_and_debug_fixtures_never_trigger_cochange(self) -> None:
+        violations = guardrails.evaluate_state_machine_test_cochange(
+            [
+                "Wisimi/Features/Works/Player/WorkAudioPlayer+DebugChecks.swift",
+                "Wisimi/Features/Works/Download/DownloadStore+DebugFixtures.swift",
+            ]
+        )
+        self.assertEqual(violations, [])
+
+    def test_package_aware_test_pairing(self) -> None:
+        # Cross-package mismatch: app state machine with only WisimiCore test still fails.
+        mismatch = guardrails.evaluate_state_machine_test_cochange(
+            [
+                "Wisimi/Features/Works/Player/PlaybackState.swift",
+                "Packages/WisimiCore/Tests/WisimiCoreTests/DownloadQueueCoreTests.swift",
+            ]
+        )
+        self.assertEqual([(v.path, v.rule) for v in mismatch], [("Wisimi/Features/Works/Player/PlaybackState.swift", "core-state-machine-tests")])
+
+        # Non-Swift file in WisimiTests does not satisfy test co-change.
+        non_swift_test = guardrails.evaluate_state_machine_test_cochange(
+            [
+                "Wisimi/Features/Works/Player/SleepTimer.swift",
+                "WisimiTests/.swiftlint.yml",
+            ]
+        )
+        self.assertEqual([v.path for v in non_swift_test], ["Wisimi/Features/Works/Player/SleepTimer.swift"])
+
+        # App state machine paired with WisimiTests passes.
+        self.assertEqual(
+            guardrails.evaluate_state_machine_test_cochange(
+                [
+                    "Wisimi/Features/Works/Player/SubtitleTrackController.swift",
+                    "WisimiTests/AudioPlayerIntegrationTests.swift",
+                ]
+            ),
+            [],
+        )
+
+        # WisimiCore state machine passes with either Packages/WisimiCore/Tests or WisimiTests.
+        self.assertEqual(
+            guardrails.evaluate_state_machine_test_cochange(
+                [
+                    "Packages/WisimiCore/Sources/WisimiCore/AISubtitleQueueState.swift",
+                    "Packages/WisimiCore/Tests/WisimiCoreTests/AISubtitleQueueStateTests.swift",
+                ]
+            ),
+            [],
+        )
+        self.assertEqual(
+            guardrails.evaluate_state_machine_test_cochange(
+                [
+                    "Packages/WisimiCore/Sources/WisimiCore/PlayerTimelineIndex.swift",
+                    "WisimiTests/PlaybackQueueTests.swift",
+                ]
+            ),
+            [],
+        )
+
+    def test_cli_cochange_fails_on_branch_or_diff_file_and_warns_on_staged(self) -> None:
+        diff = make_diff("Wisimi/Features/Works/Player/WorkAudioPlayer.swift", ["let ok = 1"])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            diff_path = Path(tmpdir) / "change.diff"
+            diff_path.write_text(diff, encoding="utf-8")
+
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                rc = guardrails.main(["--diff-file", str(diff_path)])
+            self.assertEqual(rc, 1)
+            self.assertIn("error: [core-state-machine-tests]", stderr.getvalue())
+
+        with mock.patch.object(guardrails, "_run_git", return_value=diff):
+            stderr_base = io.StringIO()
+            with contextlib.redirect_stderr(stderr_base):
+                rc_base = guardrails.main(["--base", "origin/main"])
+            self.assertEqual(rc_base, 1)
+            self.assertIn("error: [core-state-machine-tests]", stderr_base.getvalue())
+
+            stderr_staged = io.StringIO()
+            with contextlib.redirect_stderr(stderr_staged):
+                rc_staged = guardrails.main(["--staged"])
+            self.assertEqual(rc_staged, 0)
+            self.assertIn("warning: [core-state-machine-tests]", stderr_staged.getvalue())
+
+        # Added-line errors still fail on --staged even when co-change is warning-only.
+        bad_diff = make_diff("Wisimi/Features/Works/Player/WorkAudioPlayer.swift", ["let bad = try? load()"])
+        with mock.patch.object(guardrails, "_run_git", return_value=bad_diff):
+            stderr_both = io.StringIO()
+            with contextlib.redirect_stderr(stderr_both):
+                rc_both = guardrails.main(["--staged"])
+            self.assertEqual(rc_both, 1)
+            self.assertIn("warning: [core-state-machine-tests]", stderr_both.getvalue())
+            self.assertIn("error: [no-new-silent-try]", stderr_both.getvalue())
 
 
 if __name__ == "__main__":
