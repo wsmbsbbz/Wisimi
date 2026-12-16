@@ -102,6 +102,65 @@ class CheckCoverageTests(unittest.TestCase):
             json_path.write_text(json.dumps(codecov), encoding="utf-8")
             self.assertEqual(coverage.main(["--spm-only", "--spm-codecov", str(json_path)]), 1)
 
+    def test_repo_workflows_use_check_coverage_script_without_inline_coverage_logic(self) -> None:
+        workflows_dir = Path(__file__).resolve().parent.parent / ".github" / "workflows"
+        workflow_files = sorted(workflows_dir.glob("*.yml"))
+        self.assertTrue(workflow_files, "Expected at least one workflow file under .github/workflows/")
+        for workflow_path in workflow_files:
+            content = workflow_path.read_text(encoding="utf-8")
+            self.assertEqual(
+                coverage.check_workflow_inline_coverage(workflow_path.name, content),
+                [],
+                msg=f"Workflow {workflow_path.name} violated inline coverage guardrail",
+            )
+
+    def test_check_workflow_inline_coverage_flags_pre_87cbe88_inline_xccov_fixture(self) -> None:
+        # Real inline xccov coverage block extracted from pre-87cbe88 ios-ci.yml.
+        legacy_workflow = """
+        steps:
+          - name: Run unit tests
+            run: |
+              SIM_ID=$(xcrun simctl list devices available iPhone --json | python3 -c 'import json,sys; devs=[d for r in json.load(sys.stdin)["devices"].values() for d in r if d.get("isAvailable")]; print(devs[0]["udid"])')
+              xcodebuild test -enableCodeCoverage YES -resultBundlePath "$RUNNER_TEMP/TestResult.xcresult"
+              xcrun xccov view --report --json "$RUNNER_TEMP/TestResult.xcresult" | python3 -c '
+              import json, os, sys
+              report = json.load(sys.stdin)
+              files = {
+                  os.path.basename(f["path"]): f["lineCoverage"]
+                  for target in report.get("targets", [])
+                  for f in target.get("files", [])
+              }
+              '
+        """
+        violations = coverage.check_workflow_inline_coverage("legacy-ci.yml", legacy_workflow)
+        self.assertEqual(len(violations), 3)
+        self.assertTrue(any("xcrun xccov" in item for item in violations))
+        self.assertTrue(any("lineCoverage" in item for item in violations))
+        self.assertTrue(any("-enableCodeCoverage YES" in item for item in violations))
+
+    def test_check_workflow_inline_coverage_allows_simctl_python_and_flags_inline_codecov(self) -> None:
+        valid_workflow = """
+        steps:
+          - name: Run tests
+            run: |
+              SIM_ID=$(xcrun simctl list devices available iPhone --json | python3 -c 'import json,sys; print(json.load(sys.stdin))')
+              xcodebuild test -enableCodeCoverage YES
+          - name: Coverage gate
+            run: python3 scripts/check-coverage.py "$RUNNER_TEMP/TestResult.xcresult"
+        """
+        self.assertEqual(coverage.check_workflow_inline_coverage("valid.yml", valid_workflow), [])
+
+        inline_codecov = """
+        steps:
+          - name: Inline codecov
+            run: |
+              python3 -c "import json; data = json.load(open('codecov.json')); print(REQUIRED_CORE_PACKAGE_MODULES)"
+        """
+        violations = coverage.check_workflow_inline_coverage("bad-codecov.yml", inline_codecov)
+        self.assertEqual(len(violations), 1)
+        self.assertIn("codecov", violations[0])
+        self.assertIn("REQUIRED_CORE_PACKAGE_MODULES", violations[0])
+
 
 if __name__ == "__main__":
     unittest.main()

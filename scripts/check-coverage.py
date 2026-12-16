@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -84,6 +85,49 @@ def evaluate_report(
         for f in target.get("files", [])
     }
     return _check_module_map(files, required_modules, min_coverage, "Wisimi.app")
+
+
+COVERAGE_INLINE_TOKENS = (
+    "xccov",
+    "lineCoverage",
+    "codecov",
+    "REQUIRED_APP_MODULES",
+    "REQUIRED_CORE_PACKAGE_MODULES",
+)
+RE_WORKFLOW_XCCOV = re.compile(r"\bxcrun\s+xccov\b")
+RE_PYTHON_INLINE_BLOCK = re.compile(
+    r"""\bpython3\s+-c\s*(?:'([^']*)'|"((?:\\.|[^"\\])*)"|([^\n]+))""",
+    re.DOTALL,
+)
+RE_ENABLE_CODE_COVERAGE = re.compile(r"-enableCodeCoverage\s+YES\b")
+RE_CHECK_COVERAGE_SCRIPT = re.compile(r"\bscripts/check-coverage\.py\b")
+
+
+def check_workflow_inline_coverage(workflow_name: str, content: str) -> list[str]:
+    violations: list[str] = []
+    active_content = "\n".join(line for line in content.splitlines() if not line.lstrip().startswith("#"))
+
+    if RE_WORKFLOW_XCCOV.search(active_content):
+        violations.append(
+            f"[{workflow_name}] forbidden inline 'xcrun xccov' call; use scripts/check-coverage.py instead"
+        )
+
+    for match in RE_PYTHON_INLINE_BLOCK.finditer(active_content):
+        snippet = match.group(1) or match.group(2) or match.group(3) or ""
+        matched_tokens = [token for token in COVERAGE_INLINE_TOKENS if token in snippet]
+        if matched_tokens:
+            joined = ", ".join(matched_tokens)
+            violations.append(
+                f"[{workflow_name}] forbidden inline 'python3 -c' coverage logic ({joined}); "
+                "use scripts/check-coverage.py instead"
+            )
+
+    if RE_ENABLE_CODE_COVERAGE.search(active_content) and not RE_CHECK_COVERAGE_SCRIPT.search(active_content):
+        violations.append(
+            f"[{workflow_name}] enables '-enableCodeCoverage YES' without invoking scripts/check-coverage.py"
+        )
+
+    return violations
 
 
 def evaluate_spm_codecov(
