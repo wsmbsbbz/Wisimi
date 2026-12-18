@@ -268,6 +268,13 @@ struct SubtitleListView: View {
                         ProgressView(value: job.progress)
                             .frame(maxWidth: 220)
                     }
+                    if let stageDetail = job.activeStageDetail {
+                        Text(stageDetail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .multilineTextAlignment(.center)
+                    }
                     if let error = display.detailMessage {
                         Text(error)
                             .font(.caption)

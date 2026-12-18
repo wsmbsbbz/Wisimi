@@ -276,7 +276,7 @@ public struct AISubtitleChunkCheckpoint: Codable, Equatable, Sendable {
     public func resumableState(totalChunkCount: Int, translateToChinese: Bool) -> (startIndex: Int, lines: [SubtitleLine])? {
         guard self.totalChunkCount == totalChunkCount,
               completedChunkCount > 0,
-              completedChunkCount < totalChunkCount,
+              completedChunkCount <= totalChunkCount,
               self.translateToChinese == translateToChinese else {
             return nil
         }
@@ -315,7 +315,8 @@ public struct AITranslationCheckpoint: Codable, Equatable, Sendable {
     ) -> (startIndex: Int, lines: [SubtitleLine], degradedCount: Int)? {
         guard self.totalCount == totalCount,
               completedCount > 0,
-              completedCount < totalCount,
+              completedCount <= totalCount,
+              translatedLines.count == completedCount,
               self.engine == engine,
               self.sourceLanguage == sourceLanguage else {
             return nil
@@ -342,6 +343,9 @@ public struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
     public let translationEngine: AISubtitleTranslationEngineKind
     public var translationOptions: AITranslationOptions
     public var status: AISubtitleJobStatus
+    public var refusedIndex: Int?
+    public var skipIndex: Int?
+    public var automaticResumeCount = 0
     public var pauseReason: AISubtitlePauseReason?
     public var progress: Double
     public var stageDetail: String?
@@ -421,6 +425,9 @@ public struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
         translationEngine = try container.decode(AISubtitleTranslationEngineKind.self, forKey: .translationEngine)
         translationOptions = try container.decodeIfPresent(AITranslationOptions.self, forKey: .translationOptions) ?? .default
         status = try container.decode(AISubtitleJobStatus.self, forKey: .status)
+        refusedIndex = try container.decodeIfPresent(Int.self, forKey: .refusedIndex)
+        skipIndex = try container.decodeIfPresent(Int.self, forKey: .skipIndex)
+        automaticResumeCount = try container.decodeIfPresent(Int.self, forKey: .automaticResumeCount) ?? 0
         pauseReason = try container.decodeIfPresent(AISubtitlePauseReason.self, forKey: .pauseReason)
         progress = try container.decode(Double.self, forKey: .progress)
         stageDetail = try container.decodeIfPresent(String.self, forKey: .stageDetail)
@@ -458,6 +465,20 @@ public struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
 
     public var statusLine: String {
         displayState.shortStatusText
+    }
+
+    public var activeStageDetail: String? {
+        guard status.isActive && status != .queued else { return nil }
+        let trimmed = stageDetail?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed?.isEmpty == false ? trimmed : nil
+    }
+
+    public var canSkipFailedUnit: Bool {
+        status == .failed && refusedIndex != nil
+    }
+
+    public var skipFailedUnitTitle: String {
+        mode == .transcribeAudio && asrEngine == .cloudAI ? "跳过此段" : "跳过此句"
     }
 }
 

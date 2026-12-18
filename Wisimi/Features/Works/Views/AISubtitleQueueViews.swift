@@ -167,6 +167,14 @@ private struct AISubtitleQueueJobRow: View {
                 ProgressView(value: job.progress)
             }
 
+            if let stageDetail = job.activeStageDetail {
+                Text(stageDetail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+
             if let detail = job.displayState.detailMessage {
                 Text(detail)
                     .font(.caption)
@@ -174,13 +182,20 @@ private struct AISubtitleQueueJobRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 if job.status.isActive {
                     Button("暂停") { store.pause(jobID: job.id) }
                         .font(.caption)
                 } else if job.status == .paused || job.status == .failed {
                     Button(job.status == .failed ? "重试" : "继续") {
                         store.resume(jobID: job.id)
+                    }
+                    .font(.caption)
+                }
+
+                if job.status == .failed, job.canSkipFailedUnit {
+                    Button(job.skipFailedUnitTitle) {
+                        store.skipFailedSegmentAndResume(jobID: job.id)
                     }
                     .font(.caption)
                 }
@@ -192,6 +207,7 @@ private struct AISubtitleQueueJobRow: View {
                     .font(.caption)
                 }
             }
+            .lineLimit(1)
             .buttonStyle(.bordered)
             .controlSize(.mini)
         }

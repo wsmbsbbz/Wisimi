@@ -14,7 +14,8 @@ nonisolated protocol SubtitleTranslating: Sendable {
         sourceLanguage: AISubtitleLanguage,
         options: AITranslationOptions,
         checkpoint: AITranslationCheckpoint?,
-        onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async -> Void,
+        skipNextUnit: Bool,
+        onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> TranslationBatchResult
 }
@@ -31,10 +32,17 @@ nonisolated extension SubtitleTranslating {
             sourceLanguage: sourceLanguage,
             options: options,
             checkpoint: nil,
+            skipNextUnit: false,
             onCheckpoint: { _ in },
             onProgress: onProgress
         )
     }
+}
+
+nonisolated struct SubtitleRefusal: LocalizedError {
+    let index: Int
+    let message: String
+    var errorDescription: String? { message }
 }
 
 nonisolated enum SubtitleTranslationBatchRunner {
@@ -44,14 +52,20 @@ nonisolated enum SubtitleTranslationBatchRunner {
         engine: AISubtitleTranslationEngineKind,
         sourceLanguage: AISubtitleLanguage,
         checkpoint: AITranslationCheckpoint?,
-        onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async -> Void,
+        skipNextUnit: Bool = false,
+        onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void,
-        translateBatch: @Sendable (_ slice: [SubtitleLine], _ batchStart: Int) async throws -> (lines: [SubtitleLine], degradedCount: Int)
+        transport: (any AIRequestTransport)? = nil,
+        translateBatch: @Sendable (_ slice: [SubtitleLine], _ batchStart: Int) async throws -> (lines: [SubtitleLine], degradedCount: Int, key: String?)
     ) async throws -> TranslationBatchResult {
         var output: [SubtitleLine]
         var degradedCount: Int
-        let startIndex: Int
-        if let resumable = checkpoint?.resumableState(totalCount: lines.count, engine: engine, sourceLanguage: sourceLanguage) {
+        var startIndex: Int
+        if let checkpoint {
+            guard let resumable = checkpoint.resumableState(totalCount: lines.count, engine: engine, sourceLanguage: sourceLanguage),
+                  zip(resumable.lines, lines).allSatisfy({ $0.originalText == $1.originalText && $0.start == $1.start && $0.end == $1.end }) else {
+                throw AISubtitleError.translationFailed("字幕与断点不匹配，请重新创建任务")
+            }
             startIndex = resumable.startIndex
             output = resumable.lines
             degradedCount = resumable.degradedCount
@@ -63,24 +77,50 @@ nonisolated enum SubtitleTranslationBatchRunner {
             degradedCount = 0
         }
 
-        for batchStart in stride(from: startIndex, to: lines.count, by: batchSize) {
-            try Task.checkCancellation()
-            let batchEnd = min(batchStart + batchSize, lines.count)
-            let slice = Array(lines[batchStart..<batchEnd])
-            let batchResult = try await translateBatch(slice, batchStart)
-            output.append(contentsOf: batchResult.lines)
-            degradedCount += batchResult.degradedCount
+        try Task.checkCancellation()
+        if skipNextUnit, startIndex < lines.count {
+            let line = lines[startIndex]
+            output.append(SubtitleLine(id: line.id, start: line.start, end: line.end, text: line.originalText))
+            degradedCount += 1
+            startIndex += 1
 
-            let updatedCheckpoint = AITranslationCheckpoint(
-                completedCount: batchEnd,
+            let skippedCheckpoint = AITranslationCheckpoint(
+                completedCount: startIndex,
                 totalCount: lines.count,
                 translatedLines: output,
                 degradedCount: degradedCount,
                 engine: engine,
                 sourceLanguage: sourceLanguage
             )
-            await onCheckpoint(updatedCheckpoint)
-            onProgress(Double(batchEnd) / Double(lines.count))
+            try await onCheckpoint(skippedCheckpoint)
+            onProgress(Double(startIndex) / Double(lines.count))
+        }
+
+        if startIndex < lines.count {
+            for batchStart in stride(from: startIndex, to: lines.count, by: batchSize) {
+                try Task.checkCancellation()
+                let batchEnd = min(batchStart + batchSize, lines.count)
+                let slice = Array(lines[batchStart..<batchEnd])
+                let batchResult = try await translateBatch(slice, batchStart)
+                try Task.checkCancellation()
+                output.append(contentsOf: batchResult.lines)
+                degradedCount += batchResult.degradedCount
+
+                let updatedCheckpoint = AITranslationCheckpoint(
+                    completedCount: output.count,
+                    totalCount: lines.count,
+                    translatedLines: output,
+                    degradedCount: degradedCount,
+                    engine: engine,
+                    sourceLanguage: sourceLanguage
+                )
+                if !batchResult.lines.isEmpty { try await onCheckpoint(updatedCheckpoint) }
+                if let key = batchResult.key { await transport?.clearCachedResponse(for: key) }
+                guard output.count == batchEnd else {
+                    throw SubtitleRefusal(index: output.count, message: "模型拒绝处理或漏译第 \(output.count + 1) 句，请更换模型重试")
+                }
+                onProgress(Double(batchEnd) / Double(lines.count))
+            }
         }
 
         return TranslationBatchResult(lines: output, degradedCount: degradedCount)
@@ -89,27 +129,25 @@ nonisolated enum SubtitleTranslationBatchRunner {
 
 nonisolated enum RefusalDetector {
     private static let patterns: [String] = [
-        "i cannot",
-        "i can't",
-        "i'm sorry",
-        "i am sorry",
+        "i cannot comply",
+        "i cannot fulfill",
+        "i cannot assist",
+        "i cannot translate",
+        "i can't help with",
         "as an ai",
         "cannot fulfill",
         "unable to translate",
         "content policy",
-        "violates",
-        "inappropriate",
-        "explicit content",
+        "violates policy",
         "无法翻译",
         "不能翻译",
         "抱歉，我无法",
         "很抱歉，我无法",
         "我无法协助",
-        "违反",
         "安全策略",
         "内容政策",
         "翻訳できません",
-        "申し訳ありませんが"
+        "申し訳ありませんが、翻訳"
     ]
 
     static func isRefusalText(_ text: String) -> Bool {
@@ -154,7 +192,8 @@ nonisolated struct AppleTranslationEngine: SubtitleTranslating {
         sourceLanguage: AISubtitleLanguage,
         options: AITranslationOptions = .default,
         checkpoint: AITranslationCheckpoint? = nil,
-        onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async -> Void = { _ in },
+        skipNextUnit: Bool = false,
+        onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async throws -> Void = { _ in },
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> TranslationBatchResult {
         guard !lines.isEmpty else { return TranslationBatchResult(lines: [], degradedCount: 0) }
@@ -218,11 +257,11 @@ nonisolated struct AppleTranslationEngine: SubtitleTranslating {
                         batchLines.append(line)
                     }
                 }
-                return (batchLines, batchDegraded)
+                return (batchLines, batchDegraded, nil)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                return (slice, slice.count)
+                return (slice, slice.count, nil)
             }
         }
     }
@@ -267,7 +306,8 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
         sourceLanguage: AISubtitleLanguage,
         options: AITranslationOptions = .default,
         checkpoint: AITranslationCheckpoint? = nil,
-        onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async -> Void = { _ in },
+        skipNextUnit: Bool = false,
+        onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async throws -> Void = { _ in },
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> TranslationBatchResult {
         guard !lines.isEmpty else { return TranslationBatchResult(lines: [], degradedCount: 0) }
@@ -280,13 +320,15 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
             engine: .cloudAI,
             sourceLanguage: sourceLanguage,
             checkpoint: checkpoint,
+            skipNextUnit: skipNextUnit,
             onCheckpoint: onCheckpoint,
-            onProgress: onProgress
+            onProgress: onProgress,
+            transport: transport
         ) { batch, batchStart in
             let contextStart = max(0, batchStart - 2)
             let contextLines = Array(lines[contextStart..<batchStart]).map(\.originalText)
 
-            let mapped = try await self.translateBatch(
+            let (mapped, key) = try await self.translateBatch(
                 batch,
                 contextLines: contextLines,
                 sourceLanguage: sourceLanguage,
@@ -299,13 +341,13 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
                 guard let translated = mapped[index],
                       !translated.isEmpty,
                       !RefusalDetector.isRefusalText(translated) else {
-                    throw AISubtitleError.translationFailed("模型拒绝处理或漏译第 \(batchStart + index + 1) 句，请更换模型重试")
+                    break
                 }
                 batchLines.append(
                     SubtitleLine(id: line.id, start: line.start, end: line.end, originalText: line.originalText, translatedText: translated)
                 )
             }
-            return (batchLines, 0)
+            return (batchLines, 0, key)
         }
     }
 
@@ -315,7 +357,7 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
         sourceLanguage: AISubtitleLanguage,
         options: AITranslationOptions,
         endpoint: AIResolvedEndpoint
-    ) async throws -> [Int: String] {
+    ) async throws -> ([Int: String], String) {
         let request = try Self.makeRequest(
             batch: batch,
             contextLines: contextLines,
@@ -324,22 +366,33 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
             endpoint: endpoint
         )
         let taskKey = BackgroundAIRequestTransport.scopedTaskKey(
-            prefix: "tr-\(batch.first.map { Int(($0.start * 100).rounded()) } ?? 0)",
-            identifier: "\(endpoint.profile.cacheScopeKey)|\(options.modelID)|\(batch.map(\.originalText).joined(separator: "\n"))"
+            prefix: "tr-\(endpoint.profile.wireProtocol.rawValue)-\(batch.count)-\(batch.first.map { Int(($0.start * 100).rounded()) } ?? 0)",
+            identifier: [
+                endpoint.profile.cacheScopeKey,
+                endpoint.profile.wireProtocol.rawValue,
+                options.modelID,
+                options.style.rawValue,
+                String(options.temperature),
+                options.providerSort.rawValue,
+                sourceLanguage.rawValue,
+                contextLines.joined(separator: "\n"),
+                batch.map(\.originalText).joined(separator: "\n")
+            ].joined(separator: "|")
         )
         let data: Data
         let response: URLResponse
         do {
             (data, response) = try await transport.send(request, taskKey: taskKey)
         } catch is CancellationError {
+            await transport.clearCachedResponse(for: taskKey)
             throw CancellationError()
         } catch {
+            await transport.clearCachedResponse(for: taskKey)
             if AISubtitleNetworkSession.isTransientTransportError(error) {
                 throw AISubtitleError.transientNetworkInterrupted(error.localizedDescription)
             }
             throw error
         }
-        await transport.clearCachedResponse(for: taskKey)
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else {
             throw AISubtitleError.translationFailed("无效响应")
@@ -359,10 +412,12 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
             throw AISubtitleError.translationFailed("HTTP \(http.statusCode)")
         }
 
-        return try Self.parseTranslationResponse(
-            data: data,
-            wireProtocol: endpoint.profile.wireProtocol
-        )
+        do {
+            return try (Self.parseTranslationResponse(data: data, wireProtocol: endpoint.profile.wireProtocol), taskKey)
+        } catch {
+            await transport.clearCachedResponse(for: taskKey)
+            throw error
+        }
     }
 
     static func parseTranslationResponse(
@@ -393,7 +448,7 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
             content = choice.message.content ?? ""
         }
 
-        if RefusalDetector.isRefusalText(content) {
+        if !content.contains("["), RefusalDetector.isRefusalText(content) {
             throw AISubtitleError.translationFailed("模型拒绝处理该片段")
         }
         return try parseTranslatedItems(from: content)
@@ -487,74 +542,4 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
             .replacingOccurrences(of: "```", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
-}
-
-nonisolated private struct TranslationInputItem: Encodable {
-    let i: Int
-    let text: String
-}
-
-nonisolated private struct TranslationPromptPayload: Encodable {
-    let sourceLanguage: String
-    let context: [String]
-    let items: [TranslationInputItem]
-}
-
-nonisolated private struct TranslationOutputItem: Decodable {
-    let i: Int
-    let t: String
-}
-
-nonisolated private struct ChatCompletionRequest: Encodable {
-    struct Message: Encodable {
-        let role: String
-        let content: String
-    }
-    struct ProviderRouting: Encodable {
-        let sort: String
-    }
-    let model: String
-    let temperature: Double
-    let messages: [Message]
-    let provider: ProviderRouting?
-}
-
-nonisolated private struct ResponsesTranslationRequest: Encodable {
-    struct InputItem: Encodable {
-        struct ContentPart: Encodable {
-            let type: String
-            let text: String
-        }
-
-        let role: String
-        let content: [ContentPart]
-    }
-
-    let model: String
-    let instructions: String
-    let maxOutputTokens: Int
-    let input: [InputItem]
-
-    enum CodingKeys: String, CodingKey {
-        case model
-        case instructions
-        case maxOutputTokens = "max_output_tokens"
-        case input
-    }
-}
-
-nonisolated private struct ChatCompletionResponse: Decodable {
-    struct Choice: Decodable {
-        struct Message: Decodable {
-            let content: String?
-        }
-        let message: Message
-        let finishReason: String?
-
-        enum CodingKeys: String, CodingKey {
-            case message
-            case finishReason = "finish_reason"
-        }
-    }
-    let choices: [Choice]
 }

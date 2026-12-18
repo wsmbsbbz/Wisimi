@@ -15,6 +15,12 @@ struct SubtitleCueSegmenterTests {
             SubtitleLine(start: 31.5, end: 34.0, text: "次のセリフです。")
         ]
 
+        let resumed = SubtitleCueSegmenter.deduplicateOverlap(
+            previous: prev, incoming: [prev[1], incoming[1]], boundaryTime: 29.5,
+            overlapSeconds: 2.0, preservedCount: prev.count
+        )
+        #expect(resumed == prev + [incoming[1]])
+
         let merged = SubtitleCueSegmenter.deduplicateOverlap(
             previous: prev,
             incoming: incoming,

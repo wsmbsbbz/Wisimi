@@ -1,10 +1,12 @@
 import Foundation
+import OSLog
 import WisimiCore
 
 actor AISubtitleStorage {
     static let shared = AISubtitleStorage()
 
     private let baseDirectory: URL
+    private let intermediateLock = NSLock()
     private let files = FileManager.default
 
     init(directory: URL = URL.applicationSupportDirectory.appendingPathComponent("LocalWorks", isDirectory: true)) {
@@ -137,9 +139,23 @@ actor AISubtitleStorage {
     }
 
     func clearIntermediate(for localWorkID: UUID, trackKey: String) {
-        try? files.removeItem(at: intermediateFileURL(for: localWorkID, trackKey: trackKey))
-        clearChunkCheckpoint(for: localWorkID, trackKey: trackKey)
-        clearTranslationCheckpoint(for: localWorkID, trackKey: trackKey)
+        do {
+            try clearIntermediateSynchronously(for: localWorkID, trackKey: trackKey)
+        } catch {
+            AISubtitleStore.logger.error("字幕断点清理失败：\(error.localizedDescription)")
+        }
+    }
+
+    nonisolated func clearIntermediateSynchronously(for localWorkID: UUID, trackKey: String) throws {
+        try intermediateLock.withLock {
+            for url in [
+                intermediateFileURL(for: localWorkID, trackKey: trackKey),
+                chunkCheckpointFileURL(for: localWorkID, trackKey: trackKey),
+                translationCheckpointFileURL(for: localWorkID, trackKey: trackKey)
+            ] where FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        }
     }
 
     func saveChunkCheckpoint(_ checkpoint: AISubtitleChunkCheckpoint, for localWorkID: UUID, trackKey: String) throws {
@@ -170,7 +186,10 @@ actor AISubtitleStorage {
         let dir = subtitleDirectory(for: localWorkID)
         try files.createDirectory(at: dir, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(value)
-        try data.write(to: url, options: .atomic)
+        try intermediateLock.withLock {
+            try Task.checkCancellation()
+            try data.write(to: url, options: .atomic)
+        }
     }
 
     private func loadJSON<T: Decodable>(_ type: T.Type, from url: URL) -> T? {

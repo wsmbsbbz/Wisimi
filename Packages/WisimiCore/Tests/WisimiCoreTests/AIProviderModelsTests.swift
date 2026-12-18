@@ -47,7 +47,7 @@ struct AIProviderModelsTests {
         #expect(openRouter.modelsURL.absoluteString == "https://openrouter.ai/api/v1/models")
         #expect(openRouter.keyInfoURL?.absoluteString == "https://openrouter.ai/api/v1/key")
         #expect(openRouter.audioSpeechURL?.absoluteString == "https://openrouter.ai/api/v1/audio/speech")
-        #expect(openRouter.cacheScopeKey == "openRouter|https://openrouter.ai/api/v1")
+        #expect(openRouter.cacheScopeKey == "openRouter|openRouter|https://openrouter.ai/api/v1")
 
         let relay = try AIProviderProfile.customOpenAI(baseURLString: "  HTTPS://relay.example.com/v1/chat/completions/ ")
         #expect(relay.id == .customOpenAI)
@@ -58,7 +58,7 @@ struct AIProviderModelsTests {
         #expect(relay.modelsURL.absoluteString == "https://relay.example.com/v1/models")
         #expect(relay.keyInfoURL == nil)
         #expect(relay.audioSpeechURL == nil)
-        #expect(relay.cacheScopeKey == "customOpenAI|https://relay.example.com/v1")
+        #expect(relay.cacheScopeKey == "customOpenAI|openAICompatible|https://relay.example.com/v1")
 
         let responsesRelay = try AIProviderProfile.customOpenAI(
             baseURLString: "https://relay.example.com/v1/responses/",
@@ -67,6 +67,8 @@ struct AIProviderModelsTests {
         #expect(responsesRelay.wireProtocol == .openAIResponses)
         #expect(responsesRelay.baseURL.absoluteString == "https://relay.example.com/v1")
         #expect(responsesRelay.responsesURL.absoluteString == "https://relay.example.com/v1/responses")
+        #expect(responsesRelay.cacheScopeKey == "customOpenAI|openAIResponses|https://relay.example.com/v1")
+        #expect(responsesRelay.cacheScopeKey != relay.cacheScopeKey)
 
         let clampedRelay = try AIProviderProfile.customOpenAI(
             baseURLString: "https://relay.example.com/v1",

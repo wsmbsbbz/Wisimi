@@ -11,7 +11,7 @@ struct AISubtitleErrorAndModelsTests {
             language: AISubtitleLanguage,
             modelID: String?,
             checkpoint: AISubtitleChunkCheckpoint?,
-            onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async -> Void,
+            onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
             onProgress: @escaping @Sendable (Double) -> Void
         ) async throws -> [SubtitleLine] {
             let ckpt = AISubtitleChunkCheckpoint(
@@ -20,7 +20,7 @@ struct AISubtitleErrorAndModelsTests {
                 accumulatedLines: [SubtitleLine(start: 0, end: 1, text: audioURL.lastPathComponent)],
                 translateToChinese: true
             )
-            await onCheckpoint(ckpt)
+            try await onCheckpoint(ckpt)
             onProgress(1.0)
             return ckpt.accumulatedLines
         }
@@ -167,17 +167,35 @@ struct AISubtitleErrorAndModelsTests {
         )
         #expect(chunkCheckpoint.resumableState(totalChunkCount: 5, translateToChinese: true)?.startIndex == 2)
         #expect(chunkCheckpoint.resumableState(totalChunkCount: 4, translateToChinese: true) == nil)
+        let completedChunkCheckpoint = AISubtitleChunkCheckpoint(
+            completedChunkCount: 5,
+            totalChunkCount: 5,
+            accumulatedLines: [SubtitleLine(start: 0, end: 1, text: "a")],
+            translateToChinese: true
+        )
+        #expect(completedChunkCheckpoint.resumableState(totalChunkCount: 5, translateToChinese: true)?.startIndex == 5)
+        #expect(completedChunkCheckpoint.resumableState(totalChunkCount: 4, translateToChinese: true) == nil)
 
         let translationCheckpoint = AITranslationCheckpoint(
             completedCount: 3,
             totalCount: 6,
-            translatedLines: [SubtitleLine(start: 0, end: 1, originalText: "ja", translatedText: "zh")],
+            translatedLines: Array(repeating: SubtitleLine(start: 0, end: 1, originalText: "ja", translatedText: "zh"), count: 3),
             degradedCount: 1,
             engine: .cloudAI,
             sourceLanguage: .japanese
         )
         #expect(translationCheckpoint.resumableState(totalCount: 6, engine: .cloudAI, sourceLanguage: .japanese)?.degradedCount == 1)
         #expect(translationCheckpoint.resumableState(totalCount: 6, engine: .appleOffline, sourceLanguage: .japanese) == nil)
+        let completedTranslationCheckpoint = AITranslationCheckpoint(
+            completedCount: 6,
+            totalCount: 6,
+            translatedLines: Array(repeating: SubtitleLine(start: 0, end: 1, originalText: "ja", translatedText: "zh"), count: 6),
+            degradedCount: 2,
+            engine: .cloudAI,
+            sourceLanguage: .japanese
+        )
+        #expect(completedTranslationCheckpoint.resumableState(totalCount: 6, engine: .cloudAI, sourceLanguage: .japanese)?.startIndex == 6)
+        #expect(completedTranslationCheckpoint.resumableState(totalCount: 6, engine: .cloudAI, sourceLanguage: .japanese)?.degradedCount == 2)
 
         let legacyJSON = """
         {
@@ -206,16 +224,79 @@ struct AISubtitleErrorAndModelsTests {
         #expect(decodedJob.existingSubtitleURL == nil)
         #expect(decodedJob.statusLine == "切回前台后继续")
         #expect(decodedJob.displayState == .paused(isSystemSuspended: true))
+        #expect(decodedJob.activeStageDetail == nil)
+        #expect(decodedJob.multimodalOptions == .default)
+        #expect(decodedJob.translationOptions == .default)
 
         decodedJob.status = .preparing
         #expect(decodedJob.statusLine == "准备中")
         decodedJob.stageDetail = "第 2/4 片 · 已出 31 条"
         #expect(decodedJob.statusLine == "准备中")
+        #expect(decodedJob.activeStageDetail == "第 2/4 片 · 已出 31 条")
+        decodedJob.stageDetail = "   "
+        #expect(decodedJob.activeStageDetail == nil)
+        decodedJob.stageDetail = "第 2/4 片"
+        decodedJob.status = .queued
+        #expect(decodedJob.activeStageDetail == nil)
         decodedJob.stageDetail = nil
         decodedJob.status = .transcribing
         #expect(decodedJob.statusLine == "识别中 42%")
         decodedJob.status = .completed
         #expect(decodedJob.statusLine == "已完成")
+        #expect(decodedJob.activeStageDetail == nil)
+
+        let roundTripped = try JSONDecoder().decode(AISubtitleJob.self, from: JSONEncoder().encode(decodedJob))
+        #expect(roundTripped == decodedJob)
+
+        #expect(!decodedJob.canSkipFailedUnit)
+
+        let translateJob = AISubtitleJob(
+            id: UUID(),
+            localWorkID: UUID(),
+            workTitle: "Work",
+            trackID: "t2",
+            trackKey: "k2",
+            trackTitle: "02.vtt",
+            audioURLString: "file:///tmp/02.vtt",
+            existingSubtitleURLString: "file:///tmp/02.vtt",
+            duration: nil,
+            mode: .translateExistingSubtitle,
+            sourceLanguage: .japanese,
+            translateToChinese: true,
+            asrEngine: .appleOffline,
+            translationEngine: .appleOffline,
+            status: .failed,
+            progress: 0.5,
+            errorMessage: "failed",
+            degradedCueCount: 0,
+            hasIntermediateTranscript: false,
+            createdAt: Date(timeIntervalSince1970: 0)
+        )
+        #expect(!translateJob.canSkipFailedUnit)
+        #expect(translateJob.skipFailedUnitTitle == "跳过此句")
+        let pureOfflineAsrJob = AISubtitleJob(
+            id: UUID(),
+            localWorkID: UUID(),
+            workTitle: "Work",
+            trackID: "t3",
+            trackKey: "k3",
+            trackTitle: "03.mp3",
+            audioURLString: "file:///tmp/03.mp3",
+            existingSubtitleURLString: nil,
+            duration: 60,
+            mode: .transcribeAudio,
+            sourceLanguage: .japanese,
+            translateToChinese: false,
+            asrEngine: .appleOffline,
+            translationEngine: .appleOffline,
+            status: .failed,
+            progress: 0.2,
+            errorMessage: "failed",
+            degradedCueCount: 0,
+            hasIntermediateTranscript: false,
+            createdAt: Date(timeIntervalSince1970: 0)
+        )
+        #expect(!pureOfflineAsrJob.canSkipFailedUnit)
 
         #expect(AISubtitleServiceMode(asrEngine: .cloudAI) == .cloudAI)
         #expect(AISubtitleServiceMode(translationEngine: .appleOffline) == .onDeviceOffline)

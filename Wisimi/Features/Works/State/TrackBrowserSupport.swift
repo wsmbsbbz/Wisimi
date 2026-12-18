@@ -210,7 +210,8 @@ struct TrackBrowserSupport {
                 symbol: "captions.bubble",
                 tone: .active,
                 progress: progress,
-                progressAccessibilityLabel: "AI 字幕生成进度"
+                progressAccessibilityLabel: "AI 字幕生成进度",
+                sizeText: job.activeStageDetail
             )
         case .paused:
             return TrackRowActivityStatus(

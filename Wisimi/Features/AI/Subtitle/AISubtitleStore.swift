@@ -108,13 +108,15 @@ final class AISubtitleStore {
         for item in items {
             guard let mediaURL = item.track.playbackURL ?? item.existingSubtitleURL ?? item.track.downloadSourceURL else { continue }
             let key = AISubtitleKey.trackKey(for: item.track)
-            if let existingIndex = jobs.firstIndex(where: { $0.localWorkID == item.localWorkID && $0.trackKey == key }) {
-                if jobs[existingIndex].status.isActive { continue }
-                if jobs[existingIndex].id == activeJobID {
-                    processingTask?.cancel()
-                }
-                jobs.remove(at: existingIndex)
+            let existingIndex = jobs.firstIndex { $0.localWorkID == item.localWorkID && $0.trackKey == key }
+            if let existingIndex, jobs[existingIndex].status.isActive { continue }
+            do {
+                try storage.clearIntermediateSynchronously(for: item.localWorkID, trackKey: key)
+            } catch {
+                noticeMessage = error.localizedDescription
+                continue
             }
+            if let existingIndex { jobs.remove(at: existingIndex) }
 
             let job = AISubtitleJob(
                 id: UUID(),
@@ -154,30 +156,41 @@ final class AISubtitleStore {
     func pause(jobID: UUID) {
         guard AISubtitleQueueReducer.pauseJob(id: jobID, in: &jobs) else { return }
         if activeJobID == jobID {
-            cancelActiveProcessingTask()
+            processingTask?.cancel()
         }
         persistQueue()
         startProcessingIfNeeded()
     }
 
-    func resume(jobID: UUID, updatedMultimodalOptions: AIMultimodalSubtitleOptions? = nil) {
+    func resume(jobID: UUID) {
+        let providerID = activeProviderIDProvider()
         guard AISubtitleQueueReducer.resumeJob(
             id: jobID,
             in: &jobs,
-            overrideMultimodalOptions: updatedMultimodalOptions,
-            defaultCloudMultimodalOptions: preferences?.multimodalOptions(for: activeProviderIDProvider())
+            defaultCloudMultimodalOptions: preferences?.multimodalOptions(for: providerID),
+            defaultCloudTranslationOptions: preferences?.translationOptions(for: providerID)
         ) else { return }
         persistQueue()
         startProcessingIfNeeded()
+    }
+
+    func skipFailedSegmentAndResume(jobID: UUID) {
+        guard let job = job(withID: jobID), job.canSkipFailedUnit else { return }
+        updateJob(jobID) { $0.skipIndex = job.refusedIndex }
+        resume(jobID: jobID)
     }
 
     func cancel(jobID: UUID) {
         guard let index = jobs.firstIndex(where: { $0.id == jobID }) else { return }
         let removed = jobs.remove(at: index)
         if activeJobID == jobID {
-            cancelActiveProcessingTask()
+            processingTask?.cancel()
         }
-        Task { await storage.clearIntermediate(for: removed.localWorkID, trackKey: removed.trackKey) }
+        do {
+            try storage.clearIntermediateSynchronously(for: removed.localWorkID, trackKey: removed.trackKey)
+        } catch {
+            noticeMessage = error.localizedDescription
+        }
         persistQueue()
         startProcessingIfNeeded()
     }
@@ -192,7 +205,7 @@ final class AISubtitleStore {
             localWorkID == nil || job.localWorkID == localWorkID
         }
         if stoppedActive {
-            cancelActiveProcessingTask()
+            processingTask?.cancel()
         }
         persistQueue()
     }
@@ -210,7 +223,7 @@ final class AISubtitleStore {
             clearStageDetail: true
         ) { _ in true }
         if stoppedActive {
-            cancelActiveProcessingTask()
+            processingTask?.cancel()
         }
         persistQueue()
     }
@@ -238,9 +251,11 @@ final class AISubtitleStore {
 
     @discardableResult
     func resumeSystemSuspended() -> Int {
+        let providerID = activeProviderIDProvider()
         let resumedCount = AISubtitleQueueReducer.resumeSystemSuspended(
             in: &jobs,
-            defaultCloudMultimodalOptions: preferences?.multimodalOptions(for: activeProviderIDProvider())
+            defaultCloudMultimodalOptions: preferences?.multimodalOptions(for: providerID),
+            defaultCloudTranslationOptions: preferences?.translationOptions(for: providerID)
         )
         if resumedCount > 0 {
             persistQueue()
@@ -249,12 +264,13 @@ final class AISubtitleStore {
         return resumedCount
     }
 
-    func resumeAll(localWorkID: UUID? = nil, updatedMultimodalOptions: AIMultimodalSubtitleOptions? = nil) {
+    func resumeAll(localWorkID: UUID? = nil) {
+        let providerID = activeProviderIDProvider()
         let changed = AISubtitleQueueReducer.resumeAll(
             in: &jobs,
             localWorkID: localWorkID,
-            overrideMultimodalOptions: updatedMultimodalOptions,
-            defaultCloudMultimodalOptions: preferences?.multimodalOptions(for: activeProviderIDProvider())
+            defaultCloudMultimodalOptions: preferences?.multimodalOptions(for: providerID),
+            defaultCloudTranslationOptions: preferences?.translationOptions(for: providerID)
         )
         if changed {
             persistQueue()
@@ -262,12 +278,13 @@ final class AISubtitleStore {
         }
     }
 
-    func retryFailed(localWorkID: UUID? = nil, updatedMultimodalOptions: AIMultimodalSubtitleOptions? = nil) {
+    func retryFailed(localWorkID: UUID? = nil) {
+        let providerID = activeProviderIDProvider()
         let changed = AISubtitleQueueReducer.retryFailed(
             in: &jobs,
             localWorkID: localWorkID,
-            overrideMultimodalOptions: updatedMultimodalOptions,
-            defaultCloudMultimodalOptions: preferences?.multimodalOptions(for: activeProviderIDProvider())
+            defaultCloudMultimodalOptions: preferences?.multimodalOptions(for: providerID),
+            defaultCloudTranslationOptions: preferences?.translationOptions(for: providerID)
         )
         if changed {
             persistQueue()
@@ -326,13 +343,13 @@ final class AISubtitleStore {
         var cancelledActive = false
         jobs.removeAll { job in
             let matches = job.localWorkID == id && (trackID == nil || job.trackID == trackID)
-            if matches && job.id == activeJobID {
+            if matches, job.id == activeJobID {
                 cancelledActive = true
             }
             return matches
         }
         if cancelledActive {
-            cancelActiveProcessingTask()
+            processingTask?.cancel()
             startProcessingIfNeeded()
         }
         persistQueue()
@@ -342,19 +359,38 @@ final class AISubtitleStore {
         var cancelledActive = false
         jobs.removeAll { job in
             let matches = job.localWorkID == localWorkID && job.trackKey == trackKey
-            if matches && job.id == activeJobID { cancelledActive = true }
+            if matches, job.id == activeJobID { cancelledActive = true }
             return matches
         }
         if cancelledActive {
-            cancelActiveProcessingTask()
+            processingTask?.cancel()
             startProcessingIfNeeded()
         }
         persistQueue()
     }
 
-    private func cancelActiveProcessingTask() {
-        processingTask?.cancel()
-        processingTask = nil
-        activeJobID = nil
+    func loadPersistedQueue() {
+        guard FileManager.default.fileExists(atPath: queueURL.path) else { return }
+        do {
+            let decoded = try JSONDecoder().decode([AISubtitleJob].self, from: Data(contentsOf: queueURL))
+            jobs = AISubtitleQueueReducer.prepareRestoredQueue(decoded)
+            try writeQueue()
+        } catch {
+            noticeMessage = "字幕任务恢复失败：\(error.localizedDescription)"
+        }
+    }
+
+    func writeQueue() throws {
+        try FileManager.default.createDirectory(at: queueURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(jobs)
+        try data.write(to: queueURL, options: .atomic)
+    }
+
+    func persistQueue() {
+        do {
+            try writeQueue()
+        } catch {
+            noticeMessage = "无法保存字幕任务：\(error.localizedDescription)"
+        }
     }
 }

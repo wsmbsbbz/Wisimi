@@ -3,12 +3,128 @@ import CoreMedia
 import Foundation
 import Speech
 import Testing
+import os
 @testable import Wisimi
 import WisimiCore
 
 @Suite("AI Subtitles", .serialized)
 @MainActor
 struct AISubtitleTests {
+    @Test func skipChunk80KeepsAll722CuesAndResumesAt81() async throws {
+        let root = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let audio = root.appendingPathComponent("track.wav")
+        try Data().write(to: audio)
+        let windows = (0..<106).map {
+            PlannedAudioWindow(index: $0, startOffset: Double($0 * 20), duration: 20, overlapLeadSeconds: 0, speechIntervals: [])
+        }
+        let original = (0..<722).map { SubtitleLine(start: Double($0), end: Double($0) + 0.5, text: "已有字幕\($0)") }
+        let checkpoint = AISubtitleChunkCheckpoint(completedChunkCount: 79, totalChunkCount: 106, accumulatedLines: original, translateToChinese: false)
+        let storage = AISubtitleStorage(directory: root)
+        let work = UUID()
+        try await storage.saveChunkCheckpoint(checkpoint, for: work, trackKey: "track")
+        let recorder = RecordingAIRequestTransport(responseJSON: try Self.chatCompletionJSON(
+            content: #"{"cues":[{"start":1,"end":2,"orig":"こんにちは"}]}"#, finishReason: "stop"
+        ))
+        let engine = CloudMultimodalSubtitleEngine(
+            transport: recorder,
+            endpointProvider: { try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "stub") },
+            scanWindows: { _ in ScannedAudioPlan(windows: windows, totalDuration: 2120, vadSegments: []) },
+            encodeChunk: { _, window, total in
+                EncodedAudioChunk(index: window.index, totalCount: total, startOffset: window.startOffset,
+                                  duration: 20, overlapLeadSeconds: 0, m4aData: Data([1]), speechIntervals: [])
+            },
+            shouldExtractWordTokens: { false }
+        )
+        for skip in [true, false] {
+            let saved = await storage.loadChunkCheckpoint(for: work, trackKey: "track")
+            let output = try await engine.generateSubtitles(
+                audioURL: audio, language: .japanese, translateToChinese: false, options: .default,
+                context: AISubtitleWorkContext(workTitle: "W", trackTitle: "T"), checkpoint: saved, skipNextChunk: skip,
+                onCheckpoint: { value in
+                    if value.completedChunkCount == 80 { #expect(value.accumulatedLines == original) }
+                    try await storage.saveChunkCheckpoint(value, for: work, trackKey: "track")
+                }, onProgress: { _ in }
+            )
+            #expect(Array(output.prefix(722)) == original)
+            let keys = await recorder.taskKeys
+            #expect(keys.first?.contains("-c80-") == true)
+            #expect(keys.count == 26)
+        }
+    }
+
+    @Test func reattachRunningUploadWithoutPostingAgain() async throws {
+        let root = try Self.makeTempDir()
+        defer {
+            AISubtitleHTTPStub.reset()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AISubtitleHTTPStub.self]
+        let transport = BackgroundAIRequestTransport(cacheDirectory: root, configuration: config)
+        let session = transport.getOrCreateSession()
+        defer { session.invalidateAndCancel() }
+        var request = URLRequest(url: try #require(URL(string: "https://example.invalid/translation")))
+        request.httpMethod = "POST"
+        let key = "tr-openRouter-1-test"
+        let id = UUID()
+        let body = root.appendingPathComponent("\(key).\(id).req.json")
+        try Data("old".utf8).write(to: body)
+        let old = session.uploadTask(with: request, fromFile: body)
+        old.taskDescription = "\(key):\(id)"
+        var calls = 0
+        AISubtitleHTTPStub.respond = { _ in
+            calls += 1
+            return (200, try Self.chatCompletionJSON(content: "", finishReason: "content_filter"))
+        }
+        old.resume()
+        let tasks = await session.allTasks
+        #expect(tasks.contains { $0.taskIdentifier == old.taskIdentifier })
+        request.httpBody = Data("new".utf8)
+        _ = try await transport.send(request, taskKey: key)
+        #expect(old.state == .completed)
+        #expect(calls == 1)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
+
+    @Test func middleRefusalResumesAfterOnlyTheRefusedLine() async throws {
+        let lines = (0..<4).map { SubtitleLine(start: Double($0), end: Double($0)+0.8, text: "line-\($0)") }
+        let recorder = TranslationCheckpointRecorder()
+        #expect(RefusalDetector.isRefusalText("I’m sorry, I cannot comply with this request."))
+        let first = RecordingAIRequestTransport(responseJSON: try Self.chatCompletionJSON(
+            content: #"[{"i":0,"t":"你好"},{"i":1,"t":"抱歉，我无法翻译"},{"i":2,"t":"二"},{"i":3,"t":"三"}]"#, finishReason: "stop"
+        ))
+        let engine = CloudTranslationEngine(transport: first) { try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "stub") }
+        do {
+            _ = try await engine.translate(lines, sourceLanguage: .english, onCheckpoint: { await recorder.append($0) }, onProgress: { _ in })
+            Issue.record("Expected refusal")
+        } catch let refusal as SubtitleRefusal {
+            #expect(refusal.index == 1)
+        }
+        let checkpoint = try #require(await recorder.items.last)
+        #expect(checkpoint.completedCount == 1)
+        let second = RecordingAIRequestTransport(responseJSON: try Self.chatCompletionJSON(
+            content: #"[{"i":0,"t":"二"},{"i":1,"t":"三"}]"#, finishReason: "stop"
+        ))
+        let resumed = CloudTranslationEngine(transport: second) { try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "stub") }
+        let result = try await resumed.translate(lines, sourceLanguage: .english, checkpoint: checkpoint, skipNextUnit: true, onProgress: { _ in })
+        #expect(result.lines.map(\.translatedText) == ["你好", nil, "二", "三"])
+        #expect(result.degradedCount == 1)
+        #expect(await second.taskKeys.count == 1)
+    }
+
+    @Test func skipOneTranslationOnly() async throws {
+        let lines = (0..<30).map { SubtitleLine(start: Double($0), end: Double($0)+0.8, text: "line-\($0)") }
+        let result = try await SubtitleTranslationBatchRunner.run(
+            lines: lines, batchSize: 25, engine: .cloudAI, sourceLanguage: .english,
+            checkpoint: nil, skipNextUnit: true, onCheckpoint: { _ in }, onProgress: { _ in }
+        ) { slice, _ in
+            (slice.map { SubtitleLine(id: $0.id, start: $0.start, end: $0.end, originalText: $0.originalText, translatedText: "译文") }, 0, nil)
+        }
+        #expect(result.degradedCount == 1)
+        #expect(result.lines.filter { $0.translatedText == nil } == [lines[0]])
+        #expect(result.lines.map(\.id) == lines.map(\.id))
+    }
     private static func makeTempDir(_ name: String = UUID().uuidString) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("wisimi-ai-sub-tests-\(name)", isDirectory: true)
@@ -1141,12 +1257,8 @@ struct AISubtitleTests {
                 onProgress: { _ in }
             )
             Issue.record("Expected content_filter on chunk 2 to throw explicitly without fallback")
-        } catch let error as AISubtitleError {
-            if case .multimodalChunkFailed(let chunkIndex, let totalChunks, _) = error {
-                #expect(chunkIndex == 2 && totalChunks == 2)
-            } else {
-                Issue.record("Unexpected error case: \(error)")
-            }
+        } catch let refusal as SubtitleRefusal {
+            #expect(refusal.index == 1)
         }
 
         let saved = await checkpoints.items
@@ -1565,7 +1677,7 @@ struct AISubtitleTests {
 
         // Background transient network error suspends instead of failing, and waits for readiness on resume
         let failingCloudEngine = FailingMultimodalStub(error: AISubtitleError.transientNetworkInterrupted("socket reset"))
-        var readinessGates: [CheckedContinuation<Bool, Never>] = []
+        let readinessGates = OSAllocatedUnfairLock(initialState: [CheckedContinuation<Bool, Never>]())
         let cloudStore = AISubtitleStore(
             storage: AISubtitleStorage(directory: libraryDir),
             transcriber: StubTranscriber(lines: []),
@@ -1578,7 +1690,7 @@ struct AISubtitleTests {
             isAppBackgroundedProvider: { true },
             networkReadinessProvider: {
                 await withCheckedContinuation { cont in
-                    readinessGates.append(cont)
+                    readinessGates.withLock { $0.append(cont) }
                 }
             }
         )
@@ -1595,10 +1707,10 @@ struct AISubtitleTests {
 
         // Foreground return waits for network readiness gate before resuming
         cloudStore.handleAppDidBecomeActive()
-        try await waitUntil { !readinessGates.isEmpty }
+        try await waitUntil { readinessGates.withLock { !$0.isEmpty } }
         #expect(cloudStore.jobs.first?.status == .paused)
         await failingCloudEngine.switchToSuccess([SubtitleLine(start: 0, end: 2, originalText: "おかえり", translatedText: "欢迎回来")])
-        readinessGates.removeFirst().resume(returning: true)
+        readinessGates.withLock { $0.removeFirst() }.resume(returning: true)
         try await waitUntil { cloudStore.jobs.first?.status == .completed }
         #expect(bgStub.completedNotifications.count == 2)
 
@@ -1613,20 +1725,23 @@ struct AISubtitleTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let key1 = BackgroundAIRequestTransport.scopedTaskKey(prefix: "mm-c0", identifier: "trackA|model1")
-        let key2 = BackgroundAIRequestTransport.scopedTaskKey(prefix: "mm-c0", identifier: "trackB|model1")
+        let key1 = BackgroundAIRequestTransport.scopedTaskKey(prefix: "tr-openRouter-1-0", identifier: "trackA|model1")
+        let key2 = BackgroundAIRequestTransport.scopedTaskKey(prefix: "tr-openRouter-1-0", identifier: "trackB|model1")
         #expect(key1 != key2)
-        #expect(key1 == BackgroundAIRequestTransport.scopedTaskKey(prefix: "mm-c0", identifier: "trackA|model1"))
+        #expect(key1 == BackgroundAIRequestTransport.scopedTaskKey(prefix: "tr-openRouter-1-0", identifier: "trackA|model1"))
 
         let transport = BackgroundAIRequestTransport(cacheDirectory: root)
-        let orphanReq = root.appendingPathComponent("\(key1).orphan.req.json")
+        let attempt = UUID()
+        let orphanReq = root.appendingPathComponent("\(key1).\(attempt).req.json")
+        let other = root.appendingPathComponent("\(key1).\(UUID()).req.json")
+        try Data().write(to: other)
         try Data("{}".utf8).write(to: orphanReq)
 
         let url = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
         let http200 = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
 
-        transport.appendReceivedData(Data(#"{"choices":[{"message":{"content":"[]"}}]}"#.utf8), forTaskID: 42)
-        transport.handleCompletedTask(taskID: 42, taskDescription: key1, response: http200, error: nil)
+        transport.appendReceivedData(Data(try Self.chatCompletionJSON(content: #"[{"i":0,"t":"你好"}]"#, finishReason: "stop").utf8), forTaskID: 42)
+        transport.handleCompletedTask(taskID: 42, taskDescription: "\(key1):\(attempt)", response: http200, error: nil)
 
         #expect(!FileManager.default.fileExists(atPath: orphanReq.path))
 
@@ -1637,7 +1752,7 @@ struct AISubtitleTests {
 
         await transport.clearCachedResponse(for: key1)
         let respFiles = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-        #expect(respFiles.isEmpty)
+        #expect(respFiles == [other])
 
         var completionInvoked = false
         transport.attachBackgroundCompletion {
@@ -2142,14 +2257,16 @@ private actor StubMultimodalEngine: MultimodalSubtitleProviding {
         options: AIMultimodalSubtitleOptions,
         context: AISubtitleWorkContext,
         checkpoint: AISubtitleChunkCheckpoint?,
-        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async -> Void,
+        skipNextChunk: Bool,
+        onStageDetail: @escaping @Sendable (String?) -> Void,
+        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
         callCount += 1
         lastModelID = options.modelID
         lastWorkTitle = context.workTitle
         onProgress(0.5)
-        await onCheckpoint(AISubtitleChunkCheckpoint(completedChunkCount: 1, totalChunkCount: 1, accumulatedLines: lines, translateToChinese: translateToChinese))
+        try await onCheckpoint(AISubtitleChunkCheckpoint(completedChunkCount: 1, totalChunkCount: 1, accumulatedLines: lines, translateToChinese: translateToChinese))
         onProgress(1.0)
         return lines
     }
@@ -2169,7 +2286,7 @@ private actor StubTranscriber: AudioTranscriptionProviding {
         language: AISubtitleLanguage,
         modelID: String?,
         checkpoint: AISubtitleChunkCheckpoint?,
-        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async -> Void,
+        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
         callCount += 1
@@ -2199,7 +2316,7 @@ private actor GatedStubTranscriber: AudioTranscriptionProviding {
         language: AISubtitleLanguage,
         modelID: String?,
         checkpoint: AISubtitleChunkCheckpoint?,
-        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async -> Void,
+        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
         await onStarted()
@@ -2220,7 +2337,8 @@ nonisolated private struct StubTranslator: SubtitleTranslating {
         sourceLanguage: AISubtitleLanguage,
         options: AITranslationOptions,
         checkpoint: AITranslationCheckpoint?,
-        onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async -> Void,
+        skipNextUnit: Bool = false,
+        onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> TranslationBatchResult {
         onProgress(1.0)
@@ -2306,12 +2424,20 @@ nonisolated private final class AISubtitleHTTPStub: URLProtocol, @unchecked Send
         do {
             let (status, body) = try respond(hydratedRequest)
             let response = HTTPURLResponse(url: hydratedRequest.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            client?.urlProtocol(self, didLoad: Data(body.utf8))
-            client?.urlProtocolDidFinishLoading(self)
+            if request.url?.host == "example.invalid" {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { self.finish(response, body: body) }
+            } else {
+                finish(response, body: body)
+            }
         } catch {
             client?.urlProtocol(self, didFailWithError: error)
         }
+    }
+
+    private func finish(_ response: URLResponse, body: String) {
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 
     override func stopLoading() {}
@@ -2357,7 +2483,9 @@ private actor FailingMultimodalStub: MultimodalSubtitleProviding {
         options: AIMultimodalSubtitleOptions,
         context: AISubtitleWorkContext,
         checkpoint: AISubtitleChunkCheckpoint?,
-        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async -> Void,
+        skipNextChunk: Bool,
+        onStageDetail: @escaping @Sendable (String?) -> Void,
+        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
         if let nextError {

@@ -202,7 +202,7 @@ public struct AIProviderProfile: Codable, Equatable, Sendable {
     }
 
     public var cacheScopeKey: String {
-        "\(id.rawValue)|\(baseURL.absoluteString.lowercased())"
+        "\(id.rawValue)|\(wireProtocol.rawValue)|\(baseURL.absoluteString.lowercased())"
     }
 }
 

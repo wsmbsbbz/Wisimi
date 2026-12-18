@@ -163,10 +163,12 @@ public enum AISubtitleQueueReducer {
     public static func suspendJobForSystem(id: UUID, in jobs: inout [AISubtitleJob]) -> Bool {
         guard let index = jobs.firstIndex(where: { $0.id == id }),
               jobs[index].status.isActive else { return false }
+        let wasRunning = jobs[index].status != .queued
         jobs[index].status = .paused
         jobs[index].pauseReason = .systemSuspended
         jobs[index].errorMessage = nil
         jobs[index].stageDetail = nil
+        if wasRunning { recordInterruption(&jobs[index]) }
         return true
     }
 
@@ -179,12 +181,14 @@ public enum AISubtitleQueueReducer {
     ) -> Bool {
         var stoppedActive = false
         for index in jobs.indices where predicate(jobs[index]) && jobs[index].status.isActive {
+            let wasRunning = jobs[index].status != .queued
             jobs[index].status = .paused
             jobs[index].pauseReason = reason
             jobs[index].errorMessage = nil
             if clearStageDetail {
                 jobs[index].stageDetail = nil
             }
+            if reason == .systemSuspended, wasRunning { recordInterruption(&jobs[index]) }
             if jobs[index].id == activeJobID {
                 stoppedActive = true
             }
@@ -196,33 +200,66 @@ public enum AISubtitleQueueReducer {
         id: UUID,
         in jobs: inout [AISubtitleJob],
         overrideMultimodalOptions: AIMultimodalSubtitleOptions? = nil,
-        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions? = nil
+        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions? = nil,
+        overrideTranslationOptions: AITranslationOptions? = nil,
+        defaultCloudTranslationOptions: AITranslationOptions? = nil
     ) -> Bool {
         guard let index = jobs.firstIndex(where: { $0.id == id }),
               jobs[index].status == .paused || jobs[index].status == .failed else { return false }
+        let localWorkID = jobs[index].localWorkID
         refreshOptionsForResume(
             &jobs[index],
-            override: overrideMultimodalOptions,
-            defaultCloudMultimodalOptions: defaultCloudMultimodalOptions
+            overrideMultimodalOptions: overrideMultimodalOptions,
+            defaultCloudMultimodalOptions: defaultCloudMultimodalOptions,
+            overrideTranslationOptions: overrideTranslationOptions,
+            defaultCloudTranslationOptions: defaultCloudTranslationOptions
         )
+        jobs[index].automaticResumeCount = 0
         jobs[index].status = .queued
         jobs[index].pauseReason = nil
         jobs[index].errorMessage = nil
+        refreshQueuedSiblings(
+            in: &jobs,
+            localWorkID: localWorkID,
+            excludingJobID: id,
+            overrideMultimodalOptions: nil,
+            defaultCloudMultimodalOptions: defaultCloudMultimodalOptions,
+            overrideTranslationOptions: nil,
+            defaultCloudTranslationOptions: defaultCloudTranslationOptions
+        )
         return true
     }
 
     public static func resumeSystemSuspended(
         in jobs: inout [AISubtitleJob],
-        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions? = nil
+        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions? = nil,
+        defaultCloudTranslationOptions: AITranslationOptions? = nil
     ) -> Int {
         var resumedCount = 0
         for index in jobs.indices
             where jobs[index].status == .paused && jobs[index].pauseReason == .systemSuspended {
-            refreshOptionsForResume(&jobs[index], override: nil, defaultCloudMultimodalOptions: defaultCloudMultimodalOptions)
+            refreshOptionsForResume(
+                &jobs[index],
+                overrideMultimodalOptions: nil,
+                defaultCloudMultimodalOptions: defaultCloudMultimodalOptions,
+                overrideTranslationOptions: nil,
+                defaultCloudTranslationOptions: defaultCloudTranslationOptions
+            )
             jobs[index].status = .queued
             jobs[index].pauseReason = nil
             jobs[index].errorMessage = nil
             resumedCount += 1
+        }
+        if resumedCount > 0 {
+            refreshQueuedSiblings(
+                in: &jobs,
+                localWorkID: nil,
+                excludingJobID: nil,
+                overrideMultimodalOptions: nil,
+                defaultCloudMultimodalOptions: defaultCloudMultimodalOptions,
+                overrideTranslationOptions: nil,
+                defaultCloudTranslationOptions: defaultCloudTranslationOptions
+            )
         }
         return resumedCount
     }
@@ -231,7 +268,9 @@ public enum AISubtitleQueueReducer {
         in jobs: inout [AISubtitleJob],
         localWorkID: UUID? = nil,
         overrideMultimodalOptions: AIMultimodalSubtitleOptions? = nil,
-        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions? = nil
+        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions? = nil,
+        overrideTranslationOptions: AITranslationOptions? = nil,
+        defaultCloudTranslationOptions: AITranslationOptions? = nil
     ) -> Bool {
         var changed = false
         for index in jobs.indices
@@ -239,14 +278,27 @@ public enum AISubtitleQueueReducer {
             && (jobs[index].status == .paused || jobs[index].status == .failed) {
             refreshOptionsForResume(
                 &jobs[index],
-                override: overrideMultimodalOptions,
-                defaultCloudMultimodalOptions: defaultCloudMultimodalOptions
+                overrideMultimodalOptions: overrideMultimodalOptions,
+                defaultCloudMultimodalOptions: defaultCloudMultimodalOptions,
+                overrideTranslationOptions: overrideTranslationOptions,
+                defaultCloudTranslationOptions: defaultCloudTranslationOptions
             )
+            jobs[index].automaticResumeCount = 0
             jobs[index].status = .queued
             jobs[index].pauseReason = nil
             jobs[index].errorMessage = nil
             changed = true
         }
+        guard changed else { return false }
+        refreshQueuedSiblings(
+            in: &jobs,
+            localWorkID: localWorkID,
+            excludingJobID: nil,
+            overrideMultimodalOptions: overrideMultimodalOptions,
+            defaultCloudMultimodalOptions: defaultCloudMultimodalOptions,
+            overrideTranslationOptions: overrideTranslationOptions,
+            defaultCloudTranslationOptions: defaultCloudTranslationOptions
+        )
         return changed
     }
 
@@ -254,16 +306,21 @@ public enum AISubtitleQueueReducer {
         in jobs: inout [AISubtitleJob],
         localWorkID: UUID? = nil,
         overrideMultimodalOptions: AIMultimodalSubtitleOptions? = nil,
-        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions? = nil
+        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions? = nil,
+        overrideTranslationOptions: AITranslationOptions? = nil,
+        defaultCloudTranslationOptions: AITranslationOptions? = nil
     ) -> Bool {
         var changed = false
         for index in jobs.indices
             where (localWorkID == nil || jobs[index].localWorkID == localWorkID) && jobs[index].status == .failed {
             refreshOptionsForResume(
                 &jobs[index],
-                override: overrideMultimodalOptions,
-                defaultCloudMultimodalOptions: defaultCloudMultimodalOptions
+                overrideMultimodalOptions: overrideMultimodalOptions,
+                defaultCloudMultimodalOptions: defaultCloudMultimodalOptions,
+                overrideTranslationOptions: overrideTranslationOptions,
+                defaultCloudTranslationOptions: defaultCloudTranslationOptions
             )
+            jobs[index].automaticResumeCount = 0
             jobs[index].status = .queued
             jobs[index].pauseReason = nil
             jobs[index].errorMessage = nil
@@ -272,6 +329,16 @@ public enum AISubtitleQueueReducer {
             }
             changed = true
         }
+        guard changed else { return false }
+        refreshQueuedSiblings(
+            in: &jobs,
+            localWorkID: localWorkID,
+            excludingJobID: nil,
+            overrideMultimodalOptions: overrideMultimodalOptions,
+            defaultCloudMultimodalOptions: defaultCloudMultimodalOptions,
+            overrideTranslationOptions: overrideTranslationOptions,
+            defaultCloudTranslationOptions: defaultCloudTranslationOptions
+        )
         return changed
     }
 
@@ -284,20 +351,63 @@ public enum AISubtitleQueueReducer {
                 job.pauseReason = .systemSuspended
                 job.stageDetail = nil
                 job.errorMessage = nil
+                recordInterruption(&job)
             }
             return job
         }
     }
 
+    private static func recordInterruption(_ job: inout AISubtitleJob) {
+        if job.automaticResumeCount < 2 {
+            job.automaticResumeCount += 1
+            return
+        }
+        job.status = .failed
+        job.pauseReason = nil
+        job.errorMessage = "后台中断，已达到自动恢复上限，请手动重试"
+    }
+
+    private static func refreshQueuedSiblings(
+        in jobs: inout [AISubtitleJob],
+        localWorkID: UUID?,
+        excludingJobID: UUID?,
+        overrideMultimodalOptions: AIMultimodalSubtitleOptions?,
+        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions?,
+        overrideTranslationOptions: AITranslationOptions?,
+        defaultCloudTranslationOptions: AITranslationOptions?
+    ) {
+        for index in jobs.indices
+            where jobs[index].status == .queued
+            && jobs[index].id != excludingJobID
+            && (localWorkID == nil || jobs[index].localWorkID == localWorkID) {
+            refreshOptionsForResume(
+                &jobs[index],
+                overrideMultimodalOptions: overrideMultimodalOptions,
+                defaultCloudMultimodalOptions: defaultCloudMultimodalOptions,
+                overrideTranslationOptions: overrideTranslationOptions,
+                defaultCloudTranslationOptions: defaultCloudTranslationOptions
+            )
+        }
+    }
+
     private static func refreshOptionsForResume(
         _ job: inout AISubtitleJob,
-        override: AIMultimodalSubtitleOptions?,
-        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions?
+        overrideMultimodalOptions: AIMultimodalSubtitleOptions?,
+        defaultCloudMultimodalOptions: AIMultimodalSubtitleOptions?,
+        overrideTranslationOptions: AITranslationOptions?,
+        defaultCloudTranslationOptions: AITranslationOptions?
     ) {
-        if let override {
-            job.multimodalOptions = override
+        if let overrideMultimodalOptions {
+            job.multimodalOptions = overrideMultimodalOptions
         } else if job.asrEngine == .cloudAI, let defaultCloudMultimodalOptions {
             job.multimodalOptions = defaultCloudMultimodalOptions
+        }
+
+        if let overrideTranslationOptions {
+            job.translationOptions = overrideTranslationOptions
+        } else if job.translationEngine == .cloudAI || job.mode == .translateExistingSubtitle,
+                  let defaultCloudTranslationOptions {
+            job.translationOptions = defaultCloudTranslationOptions
         }
     }
 }
