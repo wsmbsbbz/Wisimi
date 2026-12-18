@@ -10,7 +10,8 @@ public enum SubtitleCueSegmenter {
         previous: [SubtitleLine],
         incoming: [SubtitleLine],
         boundaryTime: TimeInterval,
-        overlapSeconds: TimeInterval
+        overlapSeconds: TimeInterval,
+        preservedCount: Int = 0
     ) -> [SubtitleLine] {
         guard overlapSeconds > 0, !previous.isEmpty, !incoming.isEmpty else {
             return previous + incoming
@@ -38,6 +39,10 @@ public enum SubtitleCueSegmenter {
 
                 let sim = textSimilarity(prevLine.originalText, inLine.originalText)
                 if sim >= 0.55 {
+                    if prevIdx < preservedCount {
+                        droppedIncomingIndices.insert(inIdx)
+                        break
+                    }
                     let prevLen = normalizedKey(prevLine.originalText).count
                     let inLen = normalizedKey(inLine.originalText).count
                     if abs(prevLen - inLen) >= 3 {

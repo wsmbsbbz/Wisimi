@@ -67,7 +67,7 @@ public protocol AudioTranscriptionProviding: Sendable {
         language: AISubtitleLanguage,
         modelID: String?,
         checkpoint: AISubtitleChunkCheckpoint?,
-        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async -> Void,
+        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine]
 }

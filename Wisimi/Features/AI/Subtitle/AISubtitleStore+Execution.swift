@@ -69,6 +69,7 @@ extension AISubtitleStore {
                 )
             }
         }
+        startProcessingIfNeeded()
     }
 
     func syncBackgroundProgress() {
@@ -79,16 +80,24 @@ extension AISubtitleStore {
     }
 
     func processJob(id: UUID) async {
-        guard let initial = job(withID: id) else { return }
         updateJob(id) {
+            if let preferences {
+                let provider = activeProviderIDProvider()
+                if $0.asrEngine == .cloudAI { $0.multimodalOptions = preferences.multimodalOptions(for: provider) }
+                if $0.translationEngine == .cloudAI { $0.translationOptions = preferences.translationOptions(for: provider) }
+            }
+            $0.refusedIndex = nil
             $0.status = .preparing
             $0.pauseReason = nil
             $0.errorMessage = nil
         }
 
+        guard let initial = job(withID: id) else { return }
         do {
+            try writeQueue()
             try Task.checkCancellation()
             let resolvedURLs = await resolveTrackMediaURLs(for: initial)
+            try Task.checkCancellation()
             let result: (lines: [SubtitleLine], degradedCount: Int)
 
             switch initial.mode {
@@ -108,8 +117,19 @@ extension AISubtitleStore {
                 resolvedURLs: resolvedURLs
             )
         } catch is CancellationError {
-            // Leave status untouched if already paused or removed.
+            if !Task.isCancelled, job(withID: id)?.status.isActive == true {
+                if isAppBackgroundedProvider() {
+                    AISubtitleQueueReducer.suspendJobForSystem(id: id, in: &jobs)
+                } else {
+                    updateJob(id) {
+                        $0.status = .failed
+                        $0.stageDetail = nil
+                        $0.errorMessage = "任务被意外中断，请重试"
+                    }
+                }
+            }
         } catch {
+            guard !Task.isCancelled else { return }
             let disposition = AISubtitleFailureClassifier.classify(
                 isCancellation: false,
                 isTransientNetworkError: AISubtitleNetworkSession.isTransientTransportError(error),
@@ -124,6 +144,7 @@ extension AISubtitleStore {
                 updateJob(id) {
                     $0.status = .failed
                     $0.stageDetail = nil
+                    $0.refusedIndex = (error as? SubtitleRefusal)?.index
                     $0.errorMessage = message
                 }
             }
@@ -172,10 +193,12 @@ extension AISubtitleStore {
         let id = job.id
         let willTranslate = job.translateToChinese && !job.sourceLanguage.isChinese
         let checkpoint = await storage.loadChunkCheckpoint(for: job.localWorkID, trackKey: job.trackKey)
+        try Task.checkCancellation()
+        let initialStageDetail = CloudMultimodalSubtitleEngine.scanStageDetail(for: checkpoint)
         updateJob(id) {
             $0.status = .transcribing
-            $0.progress = max($0.progress, 0.02)
-            $0.stageDetail = nil
+            $0.progress = 0.02
+            $0.stageDetail = initialStageDetail
         }
         if let checkpoint {
             Self.logger.debug("云端听译续传（\(job.trackTitle, privacy: .public)）：chunk \(checkpoint.completedChunkCount + 1)/\(checkpoint.totalChunkCount)")
@@ -186,6 +209,10 @@ extension AISubtitleStore {
         let workContext = AISubtitleWorkContext(workTitle: job.workTitle, trackTitle: job.trackTitle)
         let localWorkID = job.localWorkID
         let trackKey = job.trackKey
+        let completed = checkpoint?.completedChunkCount ?? 0
+        if let target = job.skipIndex, completed < target { throw AISubtitleError.transcriptionFailed("缺少跳过位置之前的断点") }
+        let runID = activeRunID
+        let skipNextChunk = job.skipIndex == completed
         return try await multimodalEngine.generateSubtitles(
             audioURL: audioURL,
             language: job.sourceLanguage,
@@ -193,15 +220,33 @@ extension AISubtitleStore {
             options: job.multimodalOptions,
             context: workContext,
             checkpoint: checkpoint,
+            skipNextChunk: skipNextChunk,
+            onStageDetail: { [weak self] detail in
+                Task { @MainActor [weak self] in
+                    guard self?.activeRunID == runID else { return }
+                    self?.updateJob(id) { current in
+                        if current.status == .transcribing || current.status == .translating {
+                            current.stageDetail = detail
+                        }
+                    }
+                    self?.syncBackgroundProgress()
+                }
+            },
             onCheckpoint: { [weak self, storage] updated in
-                try? await storage.saveChunkCheckpoint(updated, for: localWorkID, trackKey: trackKey)
+                try await storage.saveChunkCheckpoint(updated, for: localWorkID, trackKey: trackKey)
                 Self.logger.debug("OpenRouter 听译分片进度：\(updated.completedChunkCount)/\(updated.totalChunkCount)，累计 \(updated.accumulatedLines.count) 条")
                 await MainActor.run { [weak self] in
+                    self?.updateJob(id) { current in
+                        if current.status == .transcribing || current.status == .translating {
+                            current.stageDetail = "已完成 \(updated.completedChunkCount)/\(updated.totalChunkCount) 片 · 已出 \(updated.accumulatedLines.count) 条"
+                        }
+                    }
                     self?.syncBackgroundProgress()
                 }
             },
             onProgress: { [weak self] fraction in
                 Task { @MainActor [weak self] in
+                    guard self?.activeRunID == runID else { return }
                     self?.updateJob(id) { current in
                         if current.status == .transcribing || current.status == .translating {
                             current.progress = max(current.progress, min(0.98, fraction))
@@ -247,7 +292,9 @@ extension AISubtitleStore {
         let id = job.id
         let localWorkID = job.localWorkID
         let trackKey = job.trackKey
+        let runID = activeRunID
         let asrCheckpoint = await storage.loadChunkCheckpoint(for: localWorkID, trackKey: trackKey)
+        try Task.checkCancellation()
         updateJob(id) {
             $0.status = .transcribing
             $0.progress = max($0.progress, 0.02)
@@ -264,7 +311,7 @@ extension AISubtitleStore {
             modelID: nil,
             checkpoint: asrCheckpoint,
             onCheckpoint: { [weak self, storage] updated in
-                try? await storage.saveChunkCheckpoint(updated, for: localWorkID, trackKey: trackKey)
+                try await storage.saveChunkCheckpoint(updated, for: localWorkID, trackKey: trackKey)
                 Self.logger.debug("离线识别分段进度：\(updated.completedChunkCount)/\(updated.totalChunkCount)，累计 \(updated.accumulatedLines.count) 条")
                 await MainActor.run { [weak self] in
                     self?.syncBackgroundProgress()
@@ -272,6 +319,7 @@ extension AISubtitleStore {
             },
             onProgress: { [weak self] fraction in
                 Task { @MainActor [weak self] in
+                    guard self?.activeRunID == runID else { return }
                     self?.updateJob(id) { current in
                         if current.status == .transcribing {
                             current.progress = max(current.progress, fraction * weight)
@@ -284,6 +332,7 @@ extension AISubtitleStore {
         try Task.checkCancellation()
         try await storage.saveIntermediate(lines: lines, for: localWorkID, trackKey: trackKey)
         await storage.clearChunkCheckpoint(for: localWorkID, trackKey: trackKey)
+        try Task.checkCancellation()
         updateJob(id) {
             $0.hasIntermediateTranscript = true
             $0.stageDetail = nil
@@ -314,6 +363,7 @@ extension AISubtitleStore {
         let trackKey = job.trackKey
         let startProgress = job.mode == .transcribeAudio ? 0.6 : 0.05
         let translationCheckpoint = await storage.loadTranslationCheckpoint(for: localWorkID, trackKey: trackKey)
+        try Task.checkCancellation()
         updateJob(id) {
             $0.status = .translating
             $0.progress = max($0.progress, startProgress)
@@ -326,13 +376,18 @@ extension AISubtitleStore {
         let engine: any SubtitleTranslating = job.translationEngine == .cloudAI
             ? cloudTranslator
             : appleTranslator
+        let completed = translationCheckpoint?.completedCount ?? 0
+        if let target = job.skipIndex, completed < target { throw AISubtitleError.transcriptionFailed("缺少跳过位置之前的断点") }
+        let runID = activeRunID
+        let skipNextUnit = job.skipIndex == completed
         let result = try await engine.translate(
             sourceLines,
             sourceLanguage: job.sourceLanguage,
             options: job.translationOptions,
             checkpoint: translationCheckpoint,
+            skipNextUnit: skipNextUnit,
             onCheckpoint: { [weak self, storage] updated in
-                try? await storage.saveTranslationCheckpoint(updated, for: localWorkID, trackKey: trackKey)
+                try await storage.saveTranslationCheckpoint(updated, for: localWorkID, trackKey: trackKey)
                 Self.logger.debug("字幕翻译进度：\(updated.completedCount)/\(updated.totalCount)")
                 await MainActor.run { [weak self] in
                     self?.syncBackgroundProgress()
@@ -340,6 +395,7 @@ extension AISubtitleStore {
             },
             onProgress: { [weak self] fraction in
                 Task { @MainActor [weak self] in
+                    guard self?.activeRunID == runID else { return }
                     self?.updateJob(id) { current in
                         if current.status == .translating {
                             let mapped = startProgress + fraction * (0.98 - startProgress)
@@ -386,13 +442,14 @@ extension AISubtitleStore {
             )
             try await storage.save(lines: lines, header: header, record: record, localWorkID: job.localWorkID)
         }
-        await storage.clearIntermediate(for: job.localWorkID, trackKey: job.trackKey)
 
+        try Task.checkCancellation()
         if degradedCount > 0 {
             noticeMessage = "「\(job.trackTitle)」已生成字幕，其中 \(degradedCount) 句因翻译策略限制保留了原文。"
         }
         await loadRecordsIfNeeded(for: job.localWorkID)
         await library?.refreshSubtitleAvailability(for: job.localWorkID, storage: storage)
+        try Task.checkCancellation()
         revision += 1
         onSubtitleUpdated?(job.localWorkID, job.trackID)
 
@@ -404,6 +461,8 @@ extension AISubtitleStore {
             $0.hasIntermediateTranscript = false
             $0.errorMessage = nil
         }
+        try writeQueue()
+        await storage.clearIntermediate(for: job.localWorkID, trackKey: job.trackKey)
     }
 
     static func targetSiblingSubtitleURL(
@@ -513,25 +572,5 @@ extension AISubtitleStore {
     func updateJob(_ id: UUID, mutate: (inout AISubtitleJob) -> Void) {
         guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
         mutate(&jobs[index])
-    }
-
-    func loadPersistedQueue() {
-        guard FileManager.default.fileExists(atPath: queueURL.path),
-              let data = try? Data(contentsOf: queueURL),
-              let decoded = try? JSONDecoder().decode([AISubtitleJob].self, from: data) else {
-            return
-        }
-        jobs = AISubtitleQueueReducer.prepareRestoredQueue(decoded)
-        persistQueue()
-    }
-
-    func persistQueue() {
-        do {
-            try FileManager.default.createDirectory(at: queueURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(jobs)
-            try data.write(to: queueURL, options: .atomic)
-        } catch {
-            // Queue persistence failure should not crash playback.
-        }
     }
 }

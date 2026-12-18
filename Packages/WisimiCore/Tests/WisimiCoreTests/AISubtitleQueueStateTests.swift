@@ -4,6 +4,32 @@ import Testing
 
 @Suite("AISubtitleQueueState")
 struct AISubtitleQueueStateTests {
+    @Test func automaticResumeBudgetSurvivesRelaunch() throws {
+        var jobs = [makeJob(status: .transcribing)]
+        let id = jobs[0].id
+        for count in 1...2 {
+            AISubtitleQueueReducer.suspendJobForSystem(id: id, in: &jobs)
+            #expect(AISubtitleQueueReducer.resumeSystemSuspended(in: &jobs) == 1)
+            #expect(jobs[0].automaticResumeCount == count)
+            jobs[0].status = .transcribing
+            jobs = try JSONDecoder().decode([AISubtitleJob].self, from: JSONEncoder().encode(jobs))
+        }
+        jobs = AISubtitleQueueReducer.prepareRestoredQueue(jobs)
+        #expect(jobs[0].status == .failed)
+        #expect(AISubtitleQueueReducer.resumeSystemSuspended(in: &jobs) == 0)
+        #expect(AISubtitleQueueReducer.resumeJob(id: id, in: &jobs))
+        #expect(jobs[0].automaticResumeCount == 0)
+    }
+
+    @Test func waitingSiblingsKeepTheirResumeBudget() {
+        var jobs = [makeJob(status: .queued)]
+        for _ in 1...4 {
+            _ = AISubtitleQueueReducer.pauseMatching(in: &jobs, activeJobID: nil, reason: .systemSuspended, clearStageDetail: true) { _ in true }
+            #expect(AISubtitleQueueReducer.resumeSystemSuspended(in: &jobs) == 1)
+        }
+        #expect(jobs[0].automaticResumeCount == 0)
+    }
+
     private func makeJob(
         id: UUID = UUID(),
         localWorkID: UUID = UUID(),
@@ -188,8 +214,9 @@ struct AISubtitleQueueStateTests {
                     }
                     #expect(stoppedActive == expectedActive)
                     for idx in jobs.indices where before[idx].localWorkID == workID && before[idx].status.isActive {
-                        #expect(jobs[idx].status == .paused)
-                        #expect(jobs[idx].pauseReason == .systemSuspended)
+                        let exhausted = before[idx].status != .queued && before[idx].automaticResumeCount >= 2
+                        #expect(jobs[idx].status == (exhausted ? .failed : .paused))
+                        #expect(jobs[idx].pauseReason == (exhausted ? nil : .systemSuspended))
                         if clearStage {
                             #expect(jobs[idx].stageDetail == nil)
                         }
@@ -320,5 +347,125 @@ struct AISubtitleQueueStateTests {
         #expect(jobs[0].progress == 0.45)
         #expect(jobs[0].hasIntermediateTranscript)
         #expect(!AISubtitleQueueReducer.suspendJobForSystem(id: jobs[0].id, in: &jobs))
+    }
+
+    @Test
+    func refreshOptionsUpdatesMultimodalTranslationAndQueuedSiblings() {
+        let workA = UUID()
+        let workB = UUID()
+        let oldMM = AIMultimodalSubtitleOptions(modelID: "google/gemini-3.8-flash", style: .gentleASMR, temperature: 0.2)
+        let newMM = AIMultimodalSubtitleOptions(modelID: "google/gemini-4-hydrogen", style: .naturalSpoken, temperature: 0.4, providerSort: .throughput)
+        let oldTR = AITranslationOptions(modelID: "deepseek/deepseek-chat", style: .naturalSpoken, temperature: 0.2)
+        let newTR = AITranslationOptions(modelID: "qwen/qwen-plus", style: .gentleASMR, temperature: 0.5, providerSort: .price)
+        let overrideTR = AITranslationOptions(modelID: "anthropic/claude-3.5-sonnet", style: .faithfulLearning, temperature: 0.3)
+
+        func buildJob(
+            workID: UUID,
+            trackID: String,
+            mode: AISubtitleTaskMode = .transcribeAudio,
+            asr: AISubtitleASREngineKind = .cloudAI,
+            translationEngine: AISubtitleTranslationEngineKind = .cloudAI,
+            status: AISubtitleJobStatus,
+            pauseReason: AISubtitlePauseReason? = nil,
+            progress: Double = 0.74
+        ) -> AISubtitleJob {
+            AISubtitleJob(
+                id: UUID(),
+                localWorkID: workID,
+                workTitle: "Work",
+                trackID: trackID,
+                trackKey: "k-\(trackID)",
+                trackTitle: "Track \(trackID)",
+                audioURLString: "file:///tmp/\(trackID).mp3",
+                existingSubtitleURLString: mode == .translateExistingSubtitle ? "file:///tmp/\(trackID).srt" : nil,
+                duration: 180,
+                mode: mode,
+                sourceLanguage: .japanese,
+                translateToChinese: true,
+                asrEngine: asr,
+                multimodalOptions: oldMM,
+                translationEngine: translationEngine,
+                translationOptions: oldTR,
+                status: status,
+                pauseReason: pauseReason,
+                progress: progress,
+                errorMessage: status == .failed ? "refusal" : nil,
+                degradedCueCount: 0,
+                hasIntermediateTranscript: false,
+                createdAt: Date()
+            )
+        }
+
+        // retryFailed refreshes failed job + .queued sibling in same work, preserves progress on cloudAI, keeps other work untouched
+        var retryJobs = [
+            buildJob(workID: workA, trackID: "1", status: .failed, progress: 0.74),
+            buildJob(workID: workA, trackID: "2", mode: .translateExistingSubtitle, asr: .appleOffline, translationEngine: .cloudAI, status: .queued, progress: 0),
+            buildJob(workID: workB, trackID: "3", status: .queued, progress: 0)
+        ]
+        let retried = AISubtitleQueueReducer.retryFailed(
+            in: &retryJobs,
+            localWorkID: workA,
+            defaultCloudMultimodalOptions: newMM,
+            defaultCloudTranslationOptions: newTR
+        )
+        #expect(retried)
+        #expect(retryJobs[0].status == .queued)
+        #expect(retryJobs[0].progress == 0.74)
+        #expect(retryJobs[0].multimodalOptions == newMM)
+        #expect(retryJobs[0].translationOptions == newTR)
+        #expect(retryJobs[1].translationOptions == newTR)
+        #expect(retryJobs[2].multimodalOptions == oldMM)
+        #expect(retryJobs[2].translationOptions == oldTR)
+
+        // When no failed jobs exist in workB, retryFailed returns false
+        #expect(!AISubtitleQueueReducer.retryFailed(in: &retryJobs, localWorkID: workB, defaultCloudMultimodalOptions: newMM, defaultCloudTranslationOptions: newTR))
+
+        // resumeJob refreshes both multimodal & translation options and refreshes same-work queued siblings
+        var singleResumeJobs = [
+            buildJob(workID: workA, trackID: "1", status: .paused, pauseReason: .userInitiated, progress: 0.74),
+            buildJob(workID: workA, trackID: "2", status: .queued, progress: 0)
+        ]
+        #expect(AISubtitleQueueReducer.resumeJob(
+            id: singleResumeJobs[0].id,
+            in: &singleResumeJobs,
+            defaultCloudMultimodalOptions: newMM,
+            overrideTranslationOptions: overrideTR,
+            defaultCloudTranslationOptions: newTR
+        ))
+        #expect(singleResumeJobs[0].multimodalOptions == newMM)
+        #expect(singleResumeJobs[0].translationOptions == overrideTR)
+        #expect(singleResumeJobs[1].multimodalOptions == newMM)
+        #expect(singleResumeJobs[1].translationOptions == newTR)
+
+        // resumeSystemSuspended refreshes suspended jobs + queued siblings without counting queued siblings in resumedCount
+        var suspendedJobs = [
+            buildJob(workID: workA, trackID: "1", status: .paused, pauseReason: .systemSuspended, progress: 0.74),
+            buildJob(workID: workA, trackID: "2", status: .queued, progress: 0)
+        ]
+        let resumedCount = AISubtitleQueueReducer.resumeSystemSuspended(
+            in: &suspendedJobs,
+            defaultCloudMultimodalOptions: newMM,
+            defaultCloudTranslationOptions: newTR
+        )
+        #expect(resumedCount == 1)
+        #expect(suspendedJobs[0].multimodalOptions == newMM)
+        #expect(suspendedJobs[0].translationOptions == newTR)
+        #expect(suspendedJobs[1].multimodalOptions == newMM)
+        #expect(suspendedJobs[1].translationOptions == newTR)
+
+        // resumeAll refreshes paused/failed + queued siblings
+        var resumeAllJobs = [
+            buildJob(workID: workA, trackID: "1", mode: .translateExistingSubtitle, asr: .appleOffline, translationEngine: .cloudAI, status: .paused, progress: 0.5),
+            buildJob(workID: workA, trackID: "2", status: .queued, progress: 0)
+        ]
+        #expect(AISubtitleQueueReducer.resumeAll(
+            in: &resumeAllJobs,
+            localWorkID: workA,
+            defaultCloudMultimodalOptions: newMM,
+            defaultCloudTranslationOptions: newTR
+        ))
+        #expect(resumeAllJobs[0].translationOptions == newTR)
+        #expect(resumeAllJobs[1].multimodalOptions == newMM)
+        #expect(resumeAllJobs[1].translationOptions == newTR)
     }
 }

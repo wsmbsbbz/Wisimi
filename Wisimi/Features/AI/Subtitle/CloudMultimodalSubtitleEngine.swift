@@ -18,11 +18,12 @@ nonisolated protocol MultimodalSubtitleProviding: Sendable {
         options: AIMultimodalSubtitleOptions,
         context: AISubtitleWorkContext,
         checkpoint: AISubtitleChunkCheckpoint?,
-        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async -> Void,
+        skipNextChunk: Bool,
+        onStageDetail: @escaping @Sendable (String?) -> Void,
+        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine]
 }
-
 nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProviding, Sendable {
     typealias ChunkScanner = @Sendable (URL) async throws -> ScannedAudioPlan
     typealias ChunkEncoder = @Sendable (URL, PlannedAudioWindow, Int) async throws -> EncodedAudioChunk
@@ -80,7 +81,9 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         options: AIMultimodalSubtitleOptions,
         context: AISubtitleWorkContext,
         checkpoint: AISubtitleChunkCheckpoint?,
-        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async -> Void,
+        skipNextChunk: Bool = false,
+        onStageDetail: @escaping @Sendable (String?) -> Void = { _ in },
+        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
         guard FileManager.default.fileExists(atPath: audioURL.path) else {
@@ -94,105 +97,106 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
             : options
 
         onProgress(0.04)
+        onStageDetail(Self.scanStageDetail(for: checkpoint))
         let scanPlan = try await scanWindows(audioURL)
         let windows = scanPlan.windows
         guard !windows.isEmpty else {
             throw AISubtitleError.audioExtractionFailed
         }
 
-        let wordTokenExtractor = self.extractWordTokens
-        let extractWordTokensAllowed = await shouldExtractWordTokens()
-        async let wordTokensTask: [WordLevelSpeechToken] = {
-            guard extractWordTokensAllowed else { return [] }
-            do {
-                return try await wordTokenExtractor(audioURL, language)
-            } catch {
-                Self.logger.debug("Optional word-token alignment skipped: \(error.localizedDescription, privacy: .public)")
-                return []
-            }
-        }()
+        let wordTokensTask = await alignmentTask(audioURL: audioURL, language: language)
+        defer { wordTokensTask.cancel() }
 
-        let startIndex: Int
+        var startIndex: Int
         var accumulated: [SubtitleLine]
-        if let resumable = checkpoint?.resumableState(totalChunkCount: windows.count, translateToChinese: translateToChinese) {
+        if let checkpoint {
+            guard let resumable = checkpoint.resumableState(totalChunkCount: windows.count, translateToChinese: translateToChinese) else {
+                throw AISubtitleError.transcriptionFailed("语音分段与断点不匹配，请重新创建任务")
+            }
             startIndex = resumable.startIndex
             accumulated = resumable.lines
-            onProgress(0.08 + 0.88 * (Double(startIndex) / Double(windows.count)))
+            onProgress(min(0.94, 0.08 + 0.86 * (Double(startIndex) / Double(windows.count))))
         } else {
             startIndex = 0
             accumulated = []
         }
 
-        for index in startIndex..<windows.count {
-            try Task.checkCancellation()
-            let window = windows[index]
-            let chunk = try await encodeChunk(audioURL, window, windows.count)
-            try Task.checkCancellation()
-
-            let previousTail = Array(accumulated.suffix(3))
-            let request = try wireAdapter.makeRequest(
-                chunk: chunk,
-                language: language,
-                translateToChinese: translateToChinese,
-                options: effectiveOptions,
-                context: context,
-                previousCues: previousTail,
-                endpoint: endpoint
-            )
-
-            let taskKey = BackgroundAIRequestTransport.scopedTaskKey(
-                prefix: "mm-c\(index)",
-                identifier: "\(endpoint.profile.cacheScopeKey)|\(audioURL.path)|\(effectiveOptions.modelID)|\(translateToChinese)|\(windows.count)"
-            )
-            let rawLines = try await performRequest(
-                request,
-                wireAdapter: wireAdapter,
-                taskKey: taskKey,
-                chunkIndex: index + 1,
-                totalChunks: windows.count,
-                chunkDuration: chunk.duration,
-                chunkByteCount: chunk.m4aData.count,
-                modelID: effectiveOptions.modelID,
-                translateToChinese: translateToChinese
-            )
-
-            let normalized = OpenAICompatibleAudioWireAdapter.normalizeChunkCues(rawLines, chunk: chunk)
-            let vadAligned = HybridSubtitleAligner.dpVADAlignChunk(
-                normalized,
-                vadIntervals: chunk.speechIntervals,
-                chunkOffset: chunk.startOffset
-            )
-
-            if chunk.overlapLeadSeconds > 0, !accumulated.isEmpty {
-                let boundaryTime = chunk.startOffset + chunk.overlapLeadSeconds * 0.5
-                accumulated = SubtitleCueSegmenter.deduplicateOverlap(
-                    previous: accumulated,
-                    incoming: vadAligned,
-                    boundaryTime: boundaryTime,
-                    overlapSeconds: chunk.overlapLeadSeconds
-                )
-            } else {
-                accumulated.append(contentsOf: vadAligned)
-            }
-
-            let updatedCheckpoint = AISubtitleChunkCheckpoint(
-                completedChunkCount: index + 1,
+        try Task.checkCancellation()
+        let preserved = accumulated
+        if skipNextChunk, startIndex < windows.count {
+            let skippedNumber = startIndex + 1
+            startIndex += 1
+            let skippedCheckpoint = AISubtitleChunkCheckpoint(
+                completedChunkCount: startIndex,
                 totalChunkCount: windows.count,
                 accumulatedLines: accumulated,
                 translateToChinese: translateToChinese
             )
-            await onCheckpoint(updatedCheckpoint)
-
-            let fraction = 0.08 + 0.86 * (Double(index + 1) / Double(windows.count))
+            try await onCheckpoint(skippedCheckpoint)
+            onStageDetail("已跳过第 \(skippedNumber)/\(windows.count) 片 · 继续处理")
+            let fraction = 0.08 + 0.86 * (Double(startIndex) / Double(windows.count))
             onProgress(min(0.94, fraction))
+            Self.logDiagnostic("skipped chunk=\(skippedNumber)/\(windows.count) preservedCues=\(accumulated.count)")
         }
 
-        let wordTokens = await wordTokensTask
+        if startIndex < windows.count {
+            for index in startIndex..<windows.count {
+                try Task.checkCancellation()
+                onStageDetail(Self.chunkStageDetail(index: index, total: windows.count, cueCount: accumulated.count))
+                let (vadAligned, taskKey) = try await transcribeAndAlignChunk(
+                    audioURL: audioURL,
+                    window: windows[index],
+                    index: index,
+                    totalChunks: windows.count,
+                    language: language,
+                    translateToChinese: translateToChinese,
+                    options: effectiveOptions,
+                    context: context,
+                    previousTail: Array(accumulated.suffix(3)),
+                    endpoint: endpoint,
+                    wireAdapter: wireAdapter
+                )
+
+                try Task.checkCancellation()
+                if windows[index].overlapLeadSeconds > 0, !accumulated.isEmpty {
+                    let boundaryTime = windows[index].startOffset + windows[index].overlapLeadSeconds * 0.5
+                    accumulated = SubtitleCueSegmenter.deduplicateOverlap(
+                        previous: accumulated,
+                        incoming: vadAligned,
+                        boundaryTime: boundaryTime,
+                        overlapSeconds: windows[index].overlapLeadSeconds,
+                        preservedCount: preserved.count
+                    )
+                } else {
+                    accumulated.append(contentsOf: vadAligned)
+                }
+
+                let updatedCheckpoint = AISubtitleChunkCheckpoint(
+                    completedChunkCount: index + 1,
+                    totalChunkCount: windows.count,
+                    accumulatedLines: accumulated,
+                    translateToChinese: translateToChinese
+                )
+                try await onCheckpoint(updatedCheckpoint)
+                await transport.clearCachedResponse(for: taskKey)
+
+                let fraction = 0.08 + 0.86 * (Double(index + 1) / Double(windows.count))
+                onProgress(min(0.94, fraction))
+            }
+        }
+
+        onStageDetail("正在对齐时间轴与整理字幕…")
+        let wordTokens = await withTaskCancellationHandler {
+            await wordTokensTask.value
+        } onCancel: {
+            wordTokensTask.cancel()
+        }
         try Task.checkCancellation()
 
+        let fresh = Array(accumulated.dropFirst(preserved.count))
         let hybridAligned = HybridSubtitleAligner.align(
-            cues: accumulated,
-            vadFallbackCues: accumulated,
+            cues: fresh,
+            vadFallbackCues: fresh,
             wordTokens: wordTokens,
             vadSegments: scanPlan.vadSegments,
             language: language
@@ -204,11 +208,105 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         )
 
         onProgress(1.0)
-        let cleaned = segmented.filter { SubtitlePostProcessor.isMeaningfulText($0.originalText) }
+        let cleaned = preserved + segmented.filter { SubtitlePostProcessor.isMeaningfulText($0.originalText) }
         guard !cleaned.isEmpty else {
             throw AISubtitleError.noSpeechDetected
         }
         return cleaned
+    }
+
+    private func alignmentTask(audioURL: URL, language: AISubtitleLanguage) async -> Task<[WordLevelSpeechToken], Never> {
+        let wordTokenExtractor = self.extractWordTokens
+        let extractWordTokensAllowed = await shouldExtractWordTokens()
+        return Task<[WordLevelSpeechToken], Never> {
+            guard extractWordTokensAllowed else { return [] }
+            do {
+                return try await wordTokenExtractor(audioURL, language)
+            } catch is CancellationError {
+                return []
+            } catch {
+                Self.logger.debug("Optional word-token alignment skipped: \(error.localizedDescription, privacy: .public)")
+                return []
+            }
+        }
+    }
+
+    private func transcribeAndAlignChunk(
+        audioURL: URL,
+        window: PlannedAudioWindow,
+        index: Int,
+        totalChunks: Int,
+        language: AISubtitleLanguage,
+        translateToChinese: Bool,
+        options: AIMultimodalSubtitleOptions,
+        context: AISubtitleWorkContext,
+        previousTail: [SubtitleLine],
+        endpoint: AIResolvedEndpoint,
+        wireAdapter: any MultimodalAudioWireAdapter
+    ) async throws -> ([SubtitleLine], String) {
+        let chunk = try await encodeChunk(audioURL, window, totalChunks)
+        try Task.checkCancellation()
+
+        let request = try wireAdapter.makeRequest(
+            chunk: chunk,
+            language: language,
+            translateToChinese: translateToChinese,
+            options: options,
+            context: context,
+            previousCues: previousTail,
+            endpoint: endpoint
+        )
+
+        let taskKey = BackgroundAIRequestTransport.scopedTaskKey(
+            prefix: "mm-\(endpoint.profile.wireProtocol.rawValue)-\(translateToChinese ? "zh" : "orig")-c\(index)",
+            identifier: [
+                endpoint.profile.cacheScopeKey,
+                endpoint.profile.wireProtocol.rawValue,
+                audioURL.path,
+                language.rawValue,
+                options.modelID,
+                options.style.rawValue,
+                String(options.temperature),
+                options.providerSort.rawValue,
+                options.resolvedReasoningEffort ?? "",
+                String(translateToChinese),
+                String(totalChunks)
+            ].joined(separator: "|")
+        )
+        let rawLines = try await performRequest(
+            request,
+            wireAdapter: wireAdapter,
+            taskKey: taskKey,
+            chunkIndex: index + 1,
+            totalChunks: totalChunks,
+            chunkDuration: chunk.duration,
+            chunkByteCount: chunk.m4aData.count,
+            modelID: options.modelID,
+            translateToChinese: translateToChinese
+        )
+        let normalized = OpenAICompatibleAudioWireAdapter.normalizeChunkCues(rawLines, chunk: chunk)
+        return (HybridSubtitleAligner.dpVADAlignChunk(
+            normalized,
+            vadIntervals: chunk.speechIntervals,
+            chunkOffset: chunk.startOffset
+        ), taskKey)
+    }
+
+    static func scanStageDetail(for checkpoint: AISubtitleChunkCheckpoint?) -> String {
+        guard let checkpoint, checkpoint.completedChunkCount > 0, checkpoint.totalChunkCount > 0 else {
+            return "正在扫描语音分段…"
+        }
+        if checkpoint.completedChunkCount >= checkpoint.totalChunkCount {
+            return "正在核对语音分段（已完成 \(checkpoint.totalChunkCount)/\(checkpoint.totalChunkCount) 片）"
+        }
+        return "正在扫描语音分段（续传第 \(checkpoint.completedChunkCount + 1)/\(checkpoint.totalChunkCount) 片）"
+    }
+
+    private static func chunkStageDetail(index: Int, total: Int, cueCount: Int) -> String {
+        if cueCount == 0 {
+            return "正在处理第 \(index + 1)/\(total) 片"
+        }
+        return "正在处理第 \(index + 1)/\(total) 片 · 已出 \(cueCount) 条"
     }
 
     private static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "AISubtitle")
@@ -229,8 +327,10 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         do {
             (data, response) = try await transport.send(request, taskKey: taskKey)
         } catch is CancellationError {
+            await transport.clearCachedResponse(for: taskKey)
             throw CancellationError()
         } catch {
+            await transport.clearCachedResponse(for: taskKey)
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) networkError=\(error.localizedDescription)")
             if AISubtitleNetworkSession.isTransientTransportError(error) {
                 throw AISubtitleError.transientNetworkInterrupted(error.localizedDescription)
@@ -280,15 +380,19 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
             )
         }
 
-        await transport.clearCachedResponse(for: taskKey)
         do {
             let cues = try wireAdapter.parseResponse(data: data, chunkDuration: chunkDuration, expectTranslation: translateToChinese)
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) cues=\(cues.count)")
             return cues
+        } catch MultimodalParseFailure.blocked {
+            await transport.clearCachedResponse(for: taskKey)
+            throw SubtitleRefusal(index: chunkIndex - 1, message: "模型拒绝处理第 \(chunkIndex)/\(totalChunks) 片，请切换模型重试或跳过此段")
         } catch let error as AISubtitleError {
+            await transport.clearCachedResponse(for: taskKey)
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) aiError=\(error.localizedDescription) body=\(Self.responsePreview(data))")
             throw error
         } catch {
+            await transport.clearCachedResponse(for: taskKey)
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) parseError=\(error) body=\(Self.responsePreview(data))")
             throw AISubtitleError.multimodalChunkFailed(
                 chunkIndex: chunkIndex,

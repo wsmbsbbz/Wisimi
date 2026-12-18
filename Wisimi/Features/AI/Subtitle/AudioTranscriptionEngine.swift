@@ -104,20 +104,27 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding, WordLeve
         }
 
         do {
-            try await analyzer.prepareToAnalyze(in: targetFormat)
-            _ = try await analyzer.analyzeSequence(inputSequence)
-            try await analyzer.finalizeAndFinishThroughEndOfInput()
-            let rawTokens = try await collectorTask.value
-            let baseOffset = inputSequence.resolvedStartOffset(fallback: 0)
-            return rawTokens.map { token in
-                WordLevelSpeechToken(
-                    start: baseOffset + token.start,
-                    end: baseOffset + token.end,
-                    text: token.text,
-                    romaji: token.romaji,
-                    hiragana: token.hiragana,
-                    confidence: token.confidence
-                )
+            return try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                try await analyzer.prepareToAnalyze(in: targetFormat)
+                _ = try await analyzer.analyzeSequence(inputSequence)
+                try Task.checkCancellation()
+                try await analyzer.finalizeAndFinishThroughEndOfInput()
+                let rawTokens = try await collectorTask.value
+                let baseOffset = inputSequence.resolvedStartOffset(fallback: 0)
+                return rawTokens.map { token in
+                    WordLevelSpeechToken(
+                        start: baseOffset + token.start,
+                        end: baseOffset + token.end,
+                        text: token.text,
+                        romaji: token.romaji,
+                        hiragana: token.hiragana,
+                        confidence: token.confidence
+                    )
+                }
+            } onCancel: {
+                collectorTask.cancel()
+                Task { await analyzer.cancelAndFinishNow() }
             }
         } catch is CancellationError {
             collectorTask.cancel()
@@ -139,7 +146,7 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding, WordLeve
         language: AISubtitleLanguage,
         modelID: String? = nil,
         checkpoint: AISubtitleChunkCheckpoint? = nil,
-        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async -> Void = { _ in },
+        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void = { _ in },
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
         guard FileManager.default.fileExists(atPath: audioURL.path) else {
@@ -211,7 +218,7 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding, WordLeve
                 accumulatedLines: accumulated,
                 translateToChinese: false
             )
-            await onCheckpoint(updatedCheckpoint)
+            try await onCheckpoint(updatedCheckpoint)
             onProgress(min(0.95, 0.05 + 0.90 * (Double(index + 1) / Double(windows.count))))
         }
 

@@ -33,15 +33,23 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
         let bodyBase64: String
     }
 
+    private struct TaskWaiter: Sendable {
+        let attemptID: UUID
+        let continuation: CheckedContinuation<(Data, URLResponse), Error>
+    }
+
     private struct TransportState: Sendable {
         var session: URLSession?
-        var continuationsByTaskID: [Int: CheckedContinuation<(Data, URLResponse), Error>] = [:]
-        var activeTasksByAttempt: [UUID: URLSessionTask] = [:]
+        var waitersByTaskID: [Int: [TaskWaiter]] = [:]
+        var tasksByTaskID: [Int: URLSessionTask] = [:]
         var taskIDByAttempt: [UUID: Int] = [:]
         var cancelledAttempts: Set<UUID> = []
+        var cancelledTaskIDs: Set<Int> = []
+        var completedTaskIDs: Set<Int> = []
         var taskKeyByTaskID: [Int: String] = [:]
         var responseDataByTaskID: [Int: Data] = [:]
         var requestFilesByTaskID: [Int: URL] = [:]
+
     }
 
     private let state = OSAllocatedUnfairLock(initialState: TransportState())
@@ -49,13 +57,17 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
 
     @MainActor var backgroundCompletion: (() -> Void)?
 
-    init(cacheDirectory: URL? = nil) {
+    init(cacheDirectory: URL? = nil, configuration: URLSessionConfiguration? = nil) {
         self.cacheDirectory = cacheDirectory
             ?? URL.applicationSupportDirectory.appendingPathComponent("AISubtitleBackground", isDirectory: true)
         super.init()
+        if let configuration {
+            let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+            state.withLock { $0.session = session }
+        }
     }
 
-    private func getOrCreateSession() -> URLSession {
+    func getOrCreateSession() -> URLSession {
         state.withLock { locked in
             if let existing = locked.session {
                 return existing
@@ -65,7 +77,7 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
             config.sessionSendsLaunchEvents = true
             config.waitsForConnectivity = true
             config.timeoutIntervalForRequest = 180
-            config.timeoutIntervalForResource = 600
+            config.timeoutIntervalForResource = 240
             config.allowsCellularAccess = true
             config.allowsConstrainedNetworkAccess = true
             config.allowsExpensiveNetworkAccess = true
@@ -101,60 +113,89 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
     }
 
     func send(_ request: URLRequest, taskKey: String) async throws -> (Data, URLResponse) {
-        if let cached = loadCachedResponse(for: taskKey, fallbackURL: request.url) {
-            Self.logger.debug("Reused persisted background AI response for \(taskKey, privacy: .public)")
-            return cached
-        }
-
         try Task.checkCancellation()
-
-        let attemptID = UUID()
-        let reqFileURL = requestFileURL(for: taskKey, attemptID: attemptID)
-        let bodyData = request.httpBody ?? Data()
-        try bodyData.write(to: reqFileURL, options: .atomic)
-
-        var mutableRequest = request
-        mutableRequest.httpBody = nil
-        mutableRequest.httpBodyStream = nil
-        let strippedRequest = mutableRequest
-
-        let activeSession = getOrCreateSession()
+        if let cached = loadCachedResponse(for: taskKey, fallbackURL: request.url) { return cached }
+        let session = getOrCreateSession()
+        let candidates = await session.allTasks
+        try Task.checkCancellation()
+        let attempt = UUID()
+        let file = requestFileURL(for: taskKey, attemptID: attempt)
+        try (request.httpBody ?? Data()).write(to: file, options: .atomic)
+        var upload = request
+        upload.httpBody = nil
+        upload.httpBodyStream = nil
+        let stripped = upload
         return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let preCancelled = state.withLock { locked -> Bool in
-                    if locked.cancelledAttempts.remove(attemptID) != nil || Task.isCancelled {
-                        return true
+            defer { state.withLock { _ = $0.cancelledAttempts.remove(attempt) } }
+            return try await withCheckedThrowingContinuation { continuation in
+                let task = state.withLock { locked -> URLSessionTask? in
+                    guard !Task.isCancelled, !locked.cancelledAttempts.contains(attempt) else {
+                        continuation.resume(throwing: CancellationError())
+                        return nil
                     }
-                    let task = activeSession.uploadTask(with: strippedRequest, fromFile: reqFileURL)
-                    task.taskDescription = taskKey
-                    let taskID = task.taskIdentifier
-                    locked.continuationsByTaskID[taskID] = continuation
-                    locked.activeTasksByAttempt[attemptID] = task
-                    locked.taskIDByAttempt[attemptID] = taskID
-                    locked.taskKeyByTaskID[taskID] = taskKey
-                    locked.responseDataByTaskID[taskID] = Data()
-                    locked.requestFilesByTaskID[taskID] = reqFileURL
-                    task.resume()
-                    return false
+                    if let cached = loadCachedResponse(for: taskKey, fallbackURL: request.url) {
+                        continuation.resume(returning: cached)
+                        return nil
+                    }
+                    let existing = (Array(locked.tasksByTaskID.values) + candidates).first { task in
+                        let id = task.taskIdentifier
+                        return Self.identity(task.taskDescription)?.key == taskKey
+                            && !locked.cancelledTaskIDs.contains(id)
+                            && !locked.completedTaskIDs.contains(id)
+                            && task.state != .canceling
+                    }
+                    let task = existing ?? session.uploadTask(with: stripped, fromFile: file)
+                    let id = task.taskIdentifier
+                    if existing == nil {
+                        task.taskDescription = "\(taskKey):\(attempt.uuidString)"
+                        locked.requestFilesByTaskID[id] = file
+                    } else {
+                        Self.removeFileIfExists(file)
+                    }
+                    locked.waitersByTaskID[id, default: []].append(TaskWaiter(attemptID: attempt, continuation: continuation))
+                    locked.tasksByTaskID[id] = task
+                    locked.taskIDByAttempt[attempt] = id
+                    locked.taskKeyByTaskID[id] = taskKey
+                    return task
                 }
-                if preCancelled {
-                    Self.removeFileIfExists(reqFileURL)
-                    continuation.resume(throwing: CancellationError())
+                if let task {
+                    if task.state == .suspended { task.resume() }
+                } else {
+                    Self.removeFileIfExists(file)
                 }
             }
         } onCancel: {
-            let (taskToCancel, cancelledContinuation) = state.withLock { locked -> (URLSessionTask?, CheckedContinuation<(Data, URLResponse), Error>?) in
-                guard let taskID = locked.taskIDByAttempt.removeValue(forKey: attemptID) else {
-                    locked.cancelledAttempts.insert(attemptID)
-                    return (nil, nil)
-                }
-                let task = locked.activeTasksByAttempt.removeValue(forKey: attemptID)
-                let cont = locked.continuationsByTaskID.removeValue(forKey: taskID)
-                return (task, cont)
+            self.cancelAttempt(attempt)
+        }
+    }
+
+    private static func identity(_ description: String?) -> (key: String, attempt: UUID)? {
+        guard let parts = description?.split(separator: ":"), parts.count == 2,
+              let attempt = UUID(uuidString: String(parts[1])) else { return nil }
+        return (String(parts[0]), attempt)
+    }
+
+    private func cancelAttempt(_ attempt: UUID) {
+        let task = state.withLock { locked -> URLSessionTask? in
+            guard let id = locked.taskIDByAttempt.removeValue(forKey: attempt) else {
+                locked.cancelledAttempts.insert(attempt)
+                return nil
             }
-            taskToCancel?.cancel()
-            Self.removeFileIfExists(reqFileURL)
-            cancelledContinuation?.resume(throwing: CancellationError())
+            guard var waiters = locked.waitersByTaskID[id], let index = waiters.firstIndex(where: { $0.attemptID == attempt }) else { return nil }
+            waiters.remove(at: index).continuation.resume(throwing: CancellationError())
+            locked.waitersByTaskID[id] = waiters
+            guard waiters.isEmpty else { return nil }
+            locked.cancelledTaskIDs.insert(id)
+            return locked.tasksByTaskID[id]
+        }
+        task?.cancel()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        if totalBytesExpectedToSend > 0, totalBytesSent > totalBytesExpectedToSend {
+            Self.logger.error("检测到重复上传，停止任务 \(task.taskIdentifier)")
+            task.cancel()
         }
     }
 
@@ -183,43 +224,52 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
         response: URLResponse?,
         error: Error?
     ) {
-        let (taskKey, data, reqFile, continuation): (String?, Data, URL?, CheckedContinuation<(Data, URLResponse), Error>?) = state.withLock { locked in
-            let key = locked.taskKeyByTaskID.removeValue(forKey: taskID) ?? taskDescription
+        let identity = Self.identity(taskDescription)
+        let (data, reqFile, waiters, wasCancelled): (
+            Data, URL?, [TaskWaiter], Bool
+        ) = state.withLock { locked in
+            locked.completedTaskIDs.insert(taskID)
+            let cancelled = locked.cancelledTaskIDs.remove(taskID) != nil
+            locked.tasksByTaskID.removeValue(forKey: taskID)
+            let key = locked.taskKeyByTaskID.removeValue(forKey: taskID) ?? identity?.key
             let collected = locked.responseDataByTaskID.removeValue(forKey: taskID) ?? Data()
             let fileURL = locked.requestFilesByTaskID.removeValue(forKey: taskID)
-            let cont = locked.continuationsByTaskID.removeValue(forKey: taskID)
-            if let attemptID = locked.taskIDByAttempt.first(where: { $0.value == taskID })?.key {
-                locked.taskIDByAttempt.removeValue(forKey: attemptID)
-                locked.activeTasksByAttempt.removeValue(forKey: attemptID)
+            let pendingWaiters = locked.waitersByTaskID.removeValue(forKey: taskID) ?? []
+            for waiter in pendingWaiters {
+                locked.taskIDByAttempt.removeValue(forKey: waiter.attemptID)
             }
-            return (key, collected, fileURL, cont)
+            if !cancelled, error == nil, let key, let http = response as? HTTPURLResponse,
+               (200..<300).contains(http.statusCode), Self.isReusable(collected, key: key) {
+                saveCachedResponse(data: collected, response: http, for: key)
+            }
+            return (collected, fileURL, pendingWaiters, cancelled)
         }
 
-        if let reqFile {
-            Self.removeFileIfExists(reqFile)
-        } else if let taskKey {
-            removeOrphanedRequestFiles(for: taskKey)
+        if let file = reqFile ?? identity.map({ requestFileURL(for: $0.key, attemptID: $0.attempt) }) {
+            Self.removeFileIfExists(file)
         }
 
         if let error {
             let nsError = error as NSError
-            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
-                continuation?.resume(throwing: CancellationError())
-            } else {
-                continuation?.resume(throwing: error)
+            let isURLCancelled = nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+            let thrownError: Error = (wasCancelled && isURLCancelled) ? CancellationError() : error
+            for waiter in waiters {
+                waiter.continuation.resume(throwing: thrownError)
             }
             return
         }
 
         guard let http = response as? HTTPURLResponse else {
-            continuation?.resume(returning: (data, response ?? URLResponse()))
+            let resolvedResponse = response ?? URLResponse()
+            for waiter in waiters {
+                waiter.continuation.resume(returning: (data, resolvedResponse))
+            }
             return
         }
 
-        if let taskKey, (200..<300).contains(http.statusCode) {
-            saveCachedResponse(data: data, response: http, for: taskKey)
+        for waiter in waiters {
+            waiter.continuation.resume(returning: (data, http))
         }
-        continuation?.resume(returning: (data, http))
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
@@ -242,15 +292,26 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
         raw.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
     }
 
-    private func removeOrphanedRequestFiles(for taskKey: String) {
-        let prefix = "\(sanitizedFileKey(taskKey))."
+    private static func isReusable(_ data: Data, key: String) -> Bool {
+        let parts = key.split(separator: "-")
+        guard parts.count >= 4, let wire = AIWireProtocol(rawValue: String(parts[1])) else { return false }
         do {
-            let files = try FileManager.default.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil)
-            for file in files where file.lastPathComponent.hasPrefix(prefix) && file.lastPathComponent.hasSuffix(".req.json") {
-                Self.removeFileIfExists(file)
+            switch parts[0] {
+            case "tr":
+                let items = try CloudTranslationEngine.parseTranslationResponse(data: data, wireProtocol: wire)
+                guard let count = Int(parts[2]), items.count == count else { return false }
+                return (0..<count).allSatisfy { index in
+                    guard let text = items[index] else { return false }
+                    return !text.isEmpty && !RefusalDetector.isRefusalText(text)
+                }
+            case "mm":
+                let adapter = AIWireAdapterFactory.multimodalAdapter(for: wire)
+                _ = try adapter.parseResponse(data: data, chunkDuration: 0, expectTranslation: parts[2] == "zh")
+                return true
+            default: return false
             }
         } catch {
-            Self.logger.debug("Failed to scan orphaned request files: \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 
