@@ -155,11 +155,15 @@ public enum SubtitleScrollPolicy {
         newPhase == .interacting ? false : isFollowing
     }
 
+    public static func returnIndex(at position: TimeInterval, in subtitles: [SubtitleLine]) -> Int? {
+        guard !subtitles.isEmpty else { return nil }
+        return subtitles.lastIndex(where: { position >= $0.start }) ?? 0
+    }
+
     public static func shouldShowReturnToCurrentButton(
         isFollowing: Bool,
-        hasCurrentSubtitle: Bool,
         isSubtitleListEmpty: Bool
     ) -> Bool {
-        !isFollowing && hasCurrentSubtitle && !isSubtitleListEmpty
+        !isFollowing && !isSubtitleListEmpty
     }
 }

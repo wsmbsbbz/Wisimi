@@ -91,7 +91,6 @@ struct SubtitleListView: View {
     private var showsReturnToCurrentButton: Bool {
         SubtitleScrollPolicy.shouldShowReturnToCurrentButton(
             isFollowing: isFollowingCurrentSubtitle,
-            hasCurrentSubtitle: player.currentSubtitleIndex != nil,
             isSubtitleListEmpty: player.subtitles.isEmpty
         )
     }
@@ -339,7 +338,7 @@ struct SubtitleListView: View {
     }
 
     private func scrollToCurrentSubtitle(with proxy: ScrollViewProxy, animated: Bool = true) {
-        guard let index = player.currentSubtitleIndex else { return }
+        guard let index = player.currentSubtitleIndex ?? SubtitleScrollPolicy.returnIndex(at: player.position, in: player.subtitles) else { return }
         if animated {
             withAnimation(.easeOut(duration: 0.25)) {
                 proxy.scrollTo(index, anchor: .center)

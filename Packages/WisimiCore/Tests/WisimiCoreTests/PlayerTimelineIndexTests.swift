@@ -22,6 +22,17 @@ struct PlayerTimelineIndexTests {
     }
 
     @Test
+    func returnAnchorSurvivesGapsWithoutExtendingHighlight() {
+        let lines = [SubtitleLine(start: 2, end: 3, text: "A"), SubtitleLine(start: 6, end: 7, text: "B"), SubtitleLine(start: 10, end: 12, text: "C")]
+        #expect(SubtitleScrollPolicy.returnIndex(at: 0, in: []) == nil)
+        #expect(SubtitleScrollPolicy.returnIndex(at: 1, in: lines) == 0)
+        #expect(SubtitleScrollPolicy.returnIndex(at: 6, in: lines) == 1)
+        #expect(PlayerTimelineIndex.currentSubtitleIndex(at: 9, in: lines) == nil)
+        #expect(SubtitleScrollPolicy.returnIndex(at: 9, in: lines) == 1)
+        #expect(SubtitleScrollPolicy.returnIndex(at: 15, in: lines) == 2)
+    }
+
+    @Test
     func prefetchIndicesBoundsLookahead() {
         #expect(PlayerTimelineIndex.prefetchIndices(after: 0, subtitleCount: 10) == [1, 2, 3, 4, 5])
         #expect(PlayerTimelineIndex.prefetchIndices(after: 8, subtitleCount: 10) == [9])
@@ -152,22 +163,14 @@ struct PlayerTimelineIndexTests {
 
         #expect(!SubtitleScrollPolicy.shouldShowReturnToCurrentButton(
             isFollowing: true,
-            hasCurrentSubtitle: true,
             isSubtitleListEmpty: false
         ))
         #expect(SubtitleScrollPolicy.shouldShowReturnToCurrentButton(
             isFollowing: false,
-            hasCurrentSubtitle: true,
             isSubtitleListEmpty: false
         ))
         #expect(!SubtitleScrollPolicy.shouldShowReturnToCurrentButton(
             isFollowing: false,
-            hasCurrentSubtitle: false,
-            isSubtitleListEmpty: false
-        ))
-        #expect(!SubtitleScrollPolicy.shouldShowReturnToCurrentButton(
-            isFollowing: false,
-            hasCurrentSubtitle: true,
             isSubtitleListEmpty: true
         ))
     }
