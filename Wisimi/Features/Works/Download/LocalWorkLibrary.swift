@@ -43,6 +43,15 @@ actor LocalWorkLibrary: WorkCatalog {
                                totalBytes: totalBytes)
     }
 
+    func workTitles(for ids: Set<UUID>) throws -> [UUID: String] {
+        if catalog == nil { try loadCatalog() }
+        var titles: [UUID: String] = [:]
+        for entry in catalog ?? [] where ids.contains(entry.id) {
+            titles[entry.id] = entry.title
+        }
+        return titles
+    }
+
     func invalidateCatalog() {
         catalog = nil
     }

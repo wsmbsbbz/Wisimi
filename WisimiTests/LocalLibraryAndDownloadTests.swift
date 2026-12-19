@@ -82,6 +82,11 @@ struct LocalLibraryAndDownloadTests {
 
         let plan = try await library.inspect(original)
         let plain = try await library.importWork(plan)
+        let titles = try await library.workTitles(for: [plain.id, UUID()])
+        #expect(titles == [plain.id: plain.title])
+        #expect(AISubtitleQueueSheet.workTitle(saved: "", local: titles[plain.id]) == plain.title)
+        #expect(AISubtitleQueueSheet.workTitle(saved: "保存标题", local: plain.title) == "保存标题")
+        #expect(AISubtitleQueueSheet.workTitle(saved: "  ", local: nil) == "未知作品")
         let loaded = try await source.loadWork(.local(plain.id))
         #expect(plan.title == "本地作品" && plan.bytes > 0)
         #expect(loaded.work.reference == .local(plain.id) && loaded.work.hasSubtitle && loaded.metadataWarning == nil)

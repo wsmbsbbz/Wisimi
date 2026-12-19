@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 import WisimiCore
 
@@ -96,7 +97,16 @@ struct AISubtitleQueueSheet: View {
     var localWorkID: UUID?
     var store: AISubtitleStore = .shared
 
+    let library: LocalWorkLibrary
+    var selectWork: ((UUID) -> Void)?
+
+    @State private var titles: [UUID: String] = [:]
     @Environment(\.dismiss) private var dismiss
+
+    static func workTitle(saved: String, local: String?) -> String {
+        let title = saved.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? (local ?? "未知作品") : title
+    }
 
     private var scopedJobs: [AISubtitleJob] {
         store.jobs(forLocalWork: localWorkID)
@@ -116,9 +126,23 @@ struct AISubtitleQueueSheet: View {
                 } else {
                     Section {
                         ForEach(scopedJobs) { job in
-                            AISubtitleQueueJobRow(job: job, store: store)
+                            AISubtitleQueueJobRow(job: job, store: store, localTitle: titles[job.localWorkID]) {
+                                selectWork?(job.localWorkID)
+                                dismiss()
+                            }
                         }
                     }
+                }
+            }
+            .task(id: Set(scopedJobs.map(\.localWorkID))) {
+                do {
+                    let result = try await library.workTitles(for: Set(scopedJobs.map(\.localWorkID)))
+                    try Task.checkCancellation()
+                    titles = result
+                } catch is CancellationError {
+                    return
+                } catch {
+                    LocalWorkLibrary.logger.error("字幕队列读取作品失败：\(error.localizedDescription, privacy: .public)")
                 }
             }
             .navigationTitle("AI 字幕队列")
@@ -149,9 +173,20 @@ struct AISubtitleQueueSheet: View {
 private struct AISubtitleQueueJobRow: View {
     let job: AISubtitleJob
     let store: AISubtitleStore
+    let localTitle: String?
+    let openWork: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            Button(action: openWork) {
+                Label(AISubtitleQueueSheet.workTitle(saved: job.workTitle, local: localTitle),
+                      systemImage: localTitle == nil ? "books.vertical" : "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(2)
+            }
+            .buttonStyle(.borderless)
+            .disabled(localTitle == nil)
+
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(job.trackTitle)
                     .font(.subheadline.weight(.medium))
