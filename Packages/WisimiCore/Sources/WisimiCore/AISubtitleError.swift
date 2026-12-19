@@ -21,6 +21,13 @@ public enum AISubtitleError: LocalizedError, Equatable, Sendable {
     case multimodalChunkFailed(chunkIndex: Int, totalChunks: Int, reason: String)
     case transientNetworkInterrupted(String)
 
+    public var isMediaInterruption: Bool {
+        switch self {
+        case .audioExtractionFailed, .transcriptionFailed: true
+        default: false
+        }
+    }
+
     public var errorDescription: String? {
         switch self {
         case .missingAudioFile:

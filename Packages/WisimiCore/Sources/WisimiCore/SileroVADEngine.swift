@@ -17,6 +17,7 @@ public enum SileroVADEngine {
 
     public static func detectSpeechIntervals(
         from audioURL: URL,
+        onProgress: @escaping @Sendable (Double) -> Void = { _ in },
         threshold: Float = defaultThreshold,
         minSpeechSeconds: TimeInterval = defaultMinSpeechSeconds,
         minSilenceSeconds: TimeInterval = defaultMinSilenceSeconds,
@@ -59,11 +60,12 @@ public enum SileroVADEngine {
         }
 
         let box = PCMReaderBox(reader: reader, output: output)
-        return try await Task.detached(priority: .utility) {
+        let scan = Task.detached(priority: .utility) {
             let session = SileroVADSession(weights: weights)
             var frameBuffer = [Float](repeating: 0, count: windowSampleCount)
             var frameFill = 0
             var totalDecodedSamples = 0
+            var lastPercent = 0
             var probabilities: [Float] = []
 
             while !Task.isCancelled {
@@ -82,6 +84,13 @@ public enum SileroVADEngine {
                 guard status == kCMBlockBufferNoErr, let dataPointer, totalLength >= 4 else { continue }
                 let count = totalLength / 4
                 totalDecodedSamples += count
+                if loadedDuration.isFinite, loadedDuration > 0 {
+                    let percent = Int(min(1, Double(totalDecodedSamples) / sampleRate / loadedDuration) * 100)
+                    if percent > lastPercent {
+                        lastPercent = percent
+                        onProgress(Double(percent) / 100)
+                    }
+                }
 
                 try dataPointer.withMemoryRebound(to: Float.self, capacity: count) { ptr in
                     var offset = 0
@@ -106,7 +115,7 @@ public enum SileroVADEngine {
                 box.reader.cancelReading()
                 throw CancellationError()
             }
-            if totalDecodedSamples == 0 && box.reader.status == .failed {
+            if box.reader.status == .failed {
                 throw AISubtitleError.audioExtractionFailed
             }
 
@@ -134,7 +143,12 @@ public enum SileroVADEngine {
                 speechPadSeconds: speechPadSeconds
             )
             return (intervals, duration)
-        }.value
+        }
+        return try await withTaskCancellationHandler {
+            try await scan.value
+        } onCancel: {
+            scan.cancel()
+        }
     }
 
     public static func detectSpeechIntervals(

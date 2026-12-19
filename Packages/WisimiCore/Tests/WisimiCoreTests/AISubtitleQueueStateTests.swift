@@ -30,6 +30,22 @@ struct AISubtitleQueueStateTests {
         #expect(jobs[0].automaticResumeCount == 0)
     }
 
+    @Test func interruptedMediaIsResumableOnlyInBackground() {
+        for error in [AISubtitleError.audioExtractionFailed, .transcriptionFailed("interrupted"), .missingAudioFile] {
+            for background in [true, false] {
+                let result = AISubtitleFailureClassifier.classify(
+                    isCancellation: false, isTransientNetworkError: false, isMediaInterruption: error.isMediaInterruption,
+                    isTerminalBusinessError: true, isAppBackgrounded: background, userFacingMessage: "error"
+                )
+                if background, error != .missingAudioFile {
+                    #expect(result == .suspendForSystem)
+                } else {
+                    #expect(result == .fail(message: "error"))
+                }
+            }
+        }
+    }
+
     private func makeJob(
         id: UUID = UUID(),
         localWorkID: UUID = UUID(),

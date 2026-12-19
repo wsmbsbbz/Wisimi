@@ -10,11 +10,28 @@ final class AISubtitleStore {
     static let shared = AISubtitleStore()
     nonisolated static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "AISubtitleStore")
 
-    var jobs: [AISubtitleJob] = []
+    var jobs: [AISubtitleJob] = [] {
+        didSet { updateIdleTimer() }
+    }
+
+    var keepScreenAwake: Bool {
+        get { preferences?.keepScreenAwake ?? false }
+        set {
+            preferences?.keepScreenAwake = newValue
+            updateIdleTimer()
+        }
+    }
+
+    private func updateIdleTimer() {
+        guard managesIdleTimer else { return }
+        let disabled = keepScreenAwake && jobs.contains { $0.status.isActive && $0.status != .queued }
+        if UIApplication.shared.isIdleTimerDisabled != disabled { UIApplication.shared.isIdleTimerDisabled = disabled }
+    }
     var recordsByWork: [UUID: [String: AISubtitleTrackRecord]] = [:]
     var revision = 0
     var noticeMessage: String?
 
+    @ObservationIgnored private let managesIdleTimer: Bool
     @ObservationIgnored var onSubtitleUpdated: ((UUID, String) -> Void)?
     @ObservationIgnored var isAudioPlaybackActiveProvider: (@MainActor () -> Bool)?
     @ObservationIgnored let storage: AISubtitleStorage
@@ -50,6 +67,7 @@ final class AISubtitleStore {
         activeProviderIDProvider: (@MainActor () -> AIProviderID)? = nil,
         onSubtitleUpdated: ((UUID, String) -> Void)? = nil
     ) {
+        managesIdleTimer = queueURL == nil
         self.storage = storage
         self.appleTranscriber = transcriber
         self.multimodalEngine = multimodalEngine

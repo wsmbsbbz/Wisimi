@@ -25,26 +25,25 @@ extension AISubtitleStore {
             isAudioPlaybackActive: { [weak self] in
                 self?.isAudioPlaybackActiveProvider?() ?? false
             },
-            shouldSuspendOnExpire: { [weak self] in
-                guard let self, let currentID = self.activeJobID, let current = self.job(withID: currentID) else {
-                    return true
-                }
-                // Cloud OpenRouter jobs use background-managed URLSession tasks and can survive app suspension.
-                return !Self.usesBackgroundManagedTransport(current)
+            shouldSuspendOnExpire: {
+                !BackgroundAIRequestTransport.shared.hasInFlightUpload
             },
             onExpire: { [weak self] in
                 self?.suspendActiveForSystem()
             }
         )
 
+        var runFailed = false
         var completedJobsInRun: [(workTitle: String, trackTitle: String)] = []
         while !Task.isCancelled && activeRunID == runID {
             guard let next = jobs.first(where: { $0.status == .queued }) else { break }
             activeJobID = next.id
             syncBackgroundProgress()
-            await processJob(id: next.id)
+            await BackgroundAIRequestTransport.$jobID.withValue(next.id) { await processJob(id: next.id) }
             if job(withID: next.id)?.status == .completed {
                 completedJobsInRun.append((next.workTitle, next.trackTitle))
+            } else if job(withID: next.id)?.status != .queued {
+                runFailed = true
             }
             syncBackgroundProgress()
         }
@@ -54,13 +53,9 @@ extension AISubtitleStore {
         didSuspendCurrentRun = false
         activeRunID = nil
         activeJobID = nil
-        processingTask = nil
 
         if !suspendedBySystem {
-            let hasUnfinished = jobs.contains {
-                $0.status.isActive || ($0.status == .paused && $0.pauseReason == .systemSuspended)
-            }
-            backgroundExecutor.endRun(success: !hasUnfinished)
+            backgroundExecutor.endRun(success: !Task.isCancelled && !runFailed && !completedJobsInRun.isEmpty)
             if let last = completedJobsInRun.last {
                 await backgroundExecutor.notifyCompletionIfBackgrounded(
                     workTitle: last.workTitle,
@@ -69,6 +64,7 @@ extension AISubtitleStore {
                 )
             }
         }
+        processingTask = nil
         startProcessingIfNeeded()
     }
 
@@ -93,6 +89,7 @@ extension AISubtitleStore {
         }
 
         guard let initial = job(withID: id) else { return }
+        var failedRequest: String?
         do {
             try writeQueue()
             try Task.checkCancellation()
@@ -130,9 +127,13 @@ extension AISubtitleStore {
             }
         } catch {
             guard !Task.isCancelled else { return }
+            let failure = error as? SubtitleRequestFailure
+            let error = failure?.cause ?? error
+            let transient = AISubtitleNetworkSession.isTransientTransportError(error)
             let disposition = AISubtitleFailureClassifier.classify(
                 isCancellation: false,
-                isTransientNetworkError: AISubtitleNetworkSession.isTransientTransportError(error),
+                isTransientNetworkError: transient,
+                isMediaInterruption: (error as? AISubtitleError)?.isMediaInterruption == true,
                 isTerminalBusinessError: Self.isTerminalBusinessError(error),
                 isAppBackgrounded: isAppBackgroundedProvider(),
                 userFacingMessage: error.userFacingMessage
@@ -140,7 +141,15 @@ extension AISubtitleStore {
             switch disposition {
             case .suspendForSystem:
                 AISubtitleQueueReducer.suspendJobForSystem(id: id, in: &jobs)
+                if transient, job(withID: id)?.pauseReason == .systemSuspended,
+                   isAudioPlaybackActiveProvider?() == true || backgroundExecutor.hasContinuedTask {
+                    persistQueue()
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    guard !Task.isCancelled, job(withID: id)?.pauseReason == .systemSuspended else { return }
+                    resumeSystemSuspended()
+                }
             case .fail(let message):
+                failedRequest = failure?.key
                 updateJob(id) {
                     $0.status = .failed
                     $0.stageDetail = nil
@@ -149,15 +158,11 @@ extension AISubtitleStore {
                 }
             }
         }
-        persistQueue()
-    }
-
-    private static func usesBackgroundManagedTransport(_ job: AISubtitleJob) -> Bool {
-        switch job.mode {
-        case .transcribeAudio:
-            return job.asrEngine == .cloudAI || (job.status == .translating && job.translationEngine == .cloudAI)
-        case .translateExistingSubtitle:
-            return job.translationEngine == .cloudAI
+        do {
+            try writeQueue()
+            if let failedRequest { BackgroundAIRequestTransport.shared.acknowledgeDelivery(for: failedRequest) }
+        } catch {
+            noticeMessage = error.localizedDescription
         }
     }
 

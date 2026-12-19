@@ -456,6 +456,7 @@ public enum AISubtitleFailureClassifier {
     public static func classify(
         isCancellation: Bool,
         isTransientNetworkError: Bool,
+        isMediaInterruption: Bool = false,
         isTerminalBusinessError: Bool,
         isAppBackgrounded: Bool,
         userFacingMessage: String
@@ -463,6 +464,7 @@ public enum AISubtitleFailureClassifier {
         if isCancellation {
             return .suspendForSystem
         }
+        if isAppBackgrounded && isMediaInterruption { return .suspendForSystem }
         if isTerminalBusinessError {
             return .fail(message: userFacingMessage)
         }

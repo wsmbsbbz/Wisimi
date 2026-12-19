@@ -4,6 +4,16 @@ import os
 import OSLog
 import WisimiCore
 
+nonisolated struct SubtitleRequestFailure: Error {
+    let key: String
+    let cause: Error
+
+    static func wrap(_ error: Error, key: String?) -> Error {
+        guard let key, BackgroundAIRequestTransport.jobID != nil, !(error is CancellationError) else { return error }
+        return SubtitleRequestFailure(key: key, cause: error)
+    }
+}
+
 nonisolated protocol AIRequestTransport: Sendable {
     func send(_ request: URLRequest, taskKey: String) async throws -> (Data, URLResponse)
     func clearCachedResponse(for taskKey: String) async
@@ -24,6 +34,7 @@ nonisolated struct DirectAIRequestTransport: AIRequestTransport {
 nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTransport, URLSessionDataDelegate, Sendable {
     static let sessionIdentifier = "\(Bundle.main.bundleIdentifier ?? "com.wsmbsbbz.wisimi").aiSubtitle.cloud"
     static let shared = BackgroundAIRequestTransport()
+    @TaskLocal static var jobID: UUID?
 
     private static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "BackgroundAIRequestTransport")
 
@@ -40,6 +51,7 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
 
     private struct TransportState: Sendable {
         var session: URLSession?
+        var undelivered: [String: Result<(Data, URLResponse), Error>] = [:]
         var waitersByTaskID: [Int: [TaskWaiter]] = [:]
         var tasksByTaskID: [Int: URLSessionTask] = [:]
         var taskIDByAttempt: [UUID: Int] = [:]
@@ -55,7 +67,12 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
     private let state = OSAllocatedUnfairLock(initialState: TransportState())
     private let cacheDirectory: URL
 
-    @MainActor var backgroundCompletion: (() -> Void)?
+    @MainActor private var backgroundCompletions: [() -> Void] = []
+    @MainActor private weak var wakingStore: AISubtitleStore?
+
+    var hasInFlightUpload: Bool {
+        state.withLock { $0.tasksByTaskID.values.contains { $0.state == .running } }
+    }
 
     init(cacheDirectory: URL? = nil, configuration: URLSessionConfiguration? = nil) {
         self.cacheDirectory = cacheDirectory
@@ -73,6 +90,7 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
                 return existing
             }
             let config = URLSessionConfiguration.background(withIdentifier: Self.sessionIdentifier)
+            config.httpMaximumConnectionsPerHost = 2
             config.isDiscretionary = false
             config.sessionSendsLaunchEvents = true
             config.waitsForConnectivity = true
@@ -97,24 +115,30 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
     }
 
     static func scopedTaskKey(prefix: String, identifier: String) -> String {
-        let digest = SHA256.hash(data: Data(identifier.utf8))
+        let scoped = (jobID?.uuidString ?? "") + identifier
+        let digest = SHA256.hash(data: Data(scoped.utf8))
         let hex = digest.prefix(12).map { String(format: "%02x", $0) }.joined()
         return "\(prefix)-\(hex)"
     }
 
     @MainActor
-    func attachBackgroundCompletion(_ completion: @escaping () -> Void) {
-        backgroundCompletion = completion
+    func attachBackgroundCompletion(store: AISubtitleStore? = nil, _ completion: @escaping () -> Void) {
+        wakingStore = store
+        backgroundCompletions.append(completion)
         _ = getOrCreateSession()
     }
 
     func clearCachedResponse(for taskKey: String) async {
+        state.withLock { _ = $0.undelivered.removeValue(forKey: taskKey) }
         Self.removeFileIfExists(cachedResponseURL(for: taskKey))
     }
 
     func send(_ request: URLRequest, taskKey: String) async throws -> (Data, URLResponse) {
         try Task.checkCancellation()
-        if let cached = loadCachedResponse(for: taskKey, fallbackURL: request.url) { return cached }
+        if let response = state.withLock({ $0.undelivered.removeValue(forKey: taskKey) }) {
+            return try response.get()
+        }
+        if let cached = loadResponse(at: cachedResponseURL(for: taskKey), fallbackURL: request.url) { return cached }
         let session = getOrCreateSession()
         let candidates = await session.allTasks
         try Task.checkCancellation()
@@ -133,7 +157,16 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
                         continuation.resume(throwing: CancellationError())
                         return nil
                     }
-                    if let cached = loadCachedResponse(for: taskKey, fallbackURL: request.url) {
+                    if let response = locked.undelivered.removeValue(forKey: taskKey) {
+                        continuation.resume(with: response)
+                        return nil
+                    }
+                    let pending = pendingResponseURL(for: taskKey)
+                    if let result = loadResponse(at: pending, fallbackURL: request.url) {
+                        continuation.resume(returning: result)
+                        return nil
+                    }
+                    if let cached = loadResponse(at: cachedResponseURL(for: taskKey), fallbackURL: request.url) {
                         continuation.resume(returning: cached)
                         return nil
                     }
@@ -240,7 +273,13 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
             }
             if !cancelled, error == nil, let key, let http = response as? HTTPURLResponse,
                (200..<300).contains(http.statusCode), Self.isReusable(collected, key: key) {
-                saveCachedResponse(data: collected, response: http, for: key)
+                saveResponse(data: collected, response: http, to: cachedResponseURL(for: key))
+            } else if !cancelled, let key {
+                if let error, pendingWaiters.isEmpty {
+                    locked.undelivered[key] = .failure(error)
+                } else if error == nil, let http = response as? HTTPURLResponse {
+                    saveResponse(data: collected, response: http, to: pendingResponseURL(for: key))
+                }
             }
             return (collected, fileURL, pendingWaiters, cancelled)
         }
@@ -274,9 +313,19 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         Task { @MainActor in
-            let completion = self.backgroundCompletion
-            self.backgroundCompletion = nil
-            completion?()
+            let completions = self.backgroundCompletions
+            self.backgroundCompletions.removeAll()
+            if let store = self.wakingStore, !completions.isEmpty {
+                self.wakingStore = nil
+                store.resumeSystemSuspended()
+                store.startProcessingIfNeeded()
+                store.backgroundExecutor.ensureGraceWindowIfNeeded()
+                let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+                while store.processingTask != nil, !self.hasInFlightUpload, ContinuousClock.now < deadline {
+                    do { try await Task.sleep(for: .milliseconds(100)) } catch { break }
+                }
+            }
+            for completion in completions { completion() }
         }
     }
 
@@ -324,7 +373,15 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
         }
     }
 
-    private func saveCachedResponse(data: Data, response: HTTPURLResponse, for taskKey: String) {
+    func acknowledgeDelivery(for key: String) {
+        Self.removeFileIfExists(pendingResponseURL(for: key))
+    }
+
+    private func pendingResponseURL(for key: String) -> URL {
+        ensureCacheDirectory().appendingPathComponent("\(sanitizedFileKey(key)).pending.json")
+    }
+
+    private func saveResponse(data: Data, response: HTTPURLResponse, to url: URL) {
         let payload = CachedResponsePayload(
             statusCode: response.statusCode,
             urlString: response.url?.absoluteString ?? "",
@@ -332,14 +389,13 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
         )
         do {
             let encoded = try JSONEncoder().encode(payload)
-            try encoded.write(to: cachedResponseURL(for: taskKey), options: .atomic)
+            try encoded.write(to: url, options: .atomic)
         } catch {
-            Self.logger.debug("Failed to persist background response cache for \(taskKey, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            Self.logger.debug("Failed to persist background response cache for \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    private func loadCachedResponse(for taskKey: String, fallbackURL: URL?) -> (Data, URLResponse)? {
-        let url = cachedResponseURL(for: taskKey)
+    private func loadResponse(at url: URL, fallbackURL: URL?) -> (Data, URLResponse)? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         do {
             let raw = try Data(contentsOf: url)
@@ -356,7 +412,7 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
             }
             return (body, response)
         } catch {
-            Self.logger.debug("Failed to read background response cache for \(taskKey, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            Self.logger.debug("Failed to read background response cache for \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
             return nil
         }
     }
