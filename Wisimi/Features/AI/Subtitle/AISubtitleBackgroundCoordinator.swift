@@ -1,3 +1,4 @@
+@preconcurrency import BackgroundTasks
 import Foundation
 import Network
 import os
@@ -105,6 +106,7 @@ private nonisolated enum NetworkPathWaiter {
 
 @MainActor
 protocol AISubtitleBackgroundExecuting: AnyObject {
+    var hasContinuedTask: Bool { get }
     func preparePermissionIfNeeded()
     func beginRun(
         title: String,
@@ -127,6 +129,13 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
 
     private nonisolated static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "AISubtitleBackground")
 
+    var hasContinuedTask: Bool { activeContinuedTask != nil }
+    private var activeContinuedTask: BGContinuedProcessingTask?
+    private var pendingTaskIdentifier: String?
+    private var submission: Task<Void, Never>?
+    private var currentTitle = ""
+    private var currentSubtitle = ""
+    private var currentFraction = 0.0
     private var isRunActive = false
     private var activeRunToken: UUID?
     private var uiBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
@@ -165,11 +174,15 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
         self.onExpire = onExpire
 
         startUIBackgroundGraceTask(for: runToken)
+        guard UIApplication.shared.applicationState == .active else { return }
+        updateProgress(fraction: 0, title: title, subtitle: subtitle)
+        scheduleContinuedProcessingTask(for: runToken, title: title, subtitle: subtitle)
     }
 
     func ensureGraceWindowIfNeeded() {
         guard isRunActive,
               let runToken = activeRunToken,
+              activeContinuedTask == nil,
               uiBackgroundTaskID == .invalid,
               UIApplication.shared.applicationState != .active else {
             return
@@ -177,7 +190,19 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
         startUIBackgroundGraceTask(for: runToken)
     }
 
-    func updateProgress(fraction: Double, title: String, subtitle: String) {}
+    func updateProgress(fraction: Double, title: String, subtitle: String) {
+        let clamped = min(max(fraction, 0), 1)
+        currentFraction = clamped
+        currentTitle = title
+        currentSubtitle = subtitle
+
+        guard let task = activeContinuedTask else { return }
+        if task.progress.totalUnitCount != 1000 {
+            task.progress.totalUnitCount = 1000
+        }
+        task.progress.completedUnitCount = Int64((clamped * 1000).rounded())
+        task.updateTitle(title, subtitle: subtitle)
+    }
 
     func endRun(success: Bool) {
         guard isRunActive else { return }
@@ -186,6 +211,18 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
         onExpire = nil
         isAudioPlaybackActive = nil
         shouldSuspendOnExpire = nil
+        submission?.cancel()
+        submission = nil
+        if let pendingTaskIdentifier {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: pendingTaskIdentifier)
+            self.pendingTaskIdentifier = nil
+        }
+        if let task = activeContinuedTask {
+            activeContinuedTask = nil
+            task.expirationHandler = nil
+            if success { task.progress.completedUnitCount = task.progress.totalUnitCount }
+            task.setTaskCompleted(success: success)
+        }
         endUIBackgroundTask()
     }
 
@@ -242,7 +279,7 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
                 }
                 // Keep running when audio playback is keeping the app alive, or when a
                 // background-managed OpenRouter URLSession task is waiting for nsurlsessiond wakeup.
-                if (self.isAudioPlaybackActive?() ?? false) || !(self.shouldSuspendOnExpire?() ?? true) {
+                if self.hasContinuedTask || (self.isAudioPlaybackActive?() ?? false) || !(self.shouldSuspendOnExpire?() ?? true) {
                     Self.logger.debug("Grace window expired; keeping background-managed or playback-active work alive")
                     self.endUIBackgroundTask()
                     return
@@ -260,5 +297,44 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
         let id = uiBackgroundTaskID
         uiBackgroundTaskID = .invalid
         UIApplication.shared.endBackgroundTask(id)
+    }
+
+    private func scheduleContinuedProcessingTask(for token: UUID, title: String, subtitle: String) {
+        guard let bundle = Bundle.main.bundleIdentifier else { return }
+        let identifier = "\(bundle).aiSubtitle.\(token.uuidString)"
+        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { [weak self] task in
+            MainActor.assumeIsolated {
+                guard let self, self.activeRunToken == token, let continued = task as? BGContinuedProcessingTask else {
+                    task.setTaskCompleted(success: false)
+                    return
+                }
+                self.pendingTaskIdentifier = nil
+                self.activeContinuedTask = continued
+                continued.expirationHandler = { [weak self] in
+                    Task { @MainActor in
+                        guard let self, self.activeRunToken == token else { return }
+                        let expire = self.onExpire
+                        self.endRun(success: false)
+                        expire?()
+                    }
+                }
+                self.updateProgress(fraction: self.currentFraction, title: self.currentTitle, subtitle: self.currentSubtitle)
+                self.endUIBackgroundTask()
+            }
+        }
+        guard registered else { return }
+        pendingTaskIdentifier = identifier
+        submission = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: title, subtitle: subtitle)
+            request.strategy = .fail
+            do {
+                try await BGTaskScheduler.shared.submitTaskRequest(request)
+                if Task.isCancelled { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier) }
+            } catch {
+                if self?.pendingTaskIdentifier == identifier { self?.pendingTaskIdentifier = nil }
+                Self.logger.notice("持续处理不可用，沿用后台宽限期：\(error.localizedDescription)")
+            }
+        }
     }
 }

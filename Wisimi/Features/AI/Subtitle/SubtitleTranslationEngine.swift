@@ -46,6 +46,8 @@ nonisolated struct SubtitleRefusal: LocalizedError {
 }
 
 nonisolated enum SubtitleTranslationBatchRunner {
+    typealias Batch = (lines: [SubtitleLine], degradedCount: Int, key: String?)
+
     static func run(
         lines: [SubtitleLine],
         batchSize: Int,
@@ -56,7 +58,8 @@ nonisolated enum SubtitleTranslationBatchRunner {
         onCheckpoint: @escaping @Sendable (AITranslationCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void,
         transport: (any AIRequestTransport)? = nil,
-        translateBatch: @Sendable (_ slice: [SubtitleLine], _ batchStart: Int) async throws -> (lines: [SubtitleLine], degradedCount: Int, key: String?)
+        prefetch: Bool = false,
+        translateBatch: @escaping @Sendable (_ slice: [SubtitleLine], _ batchStart: Int) async throws -> Batch
     ) async throws -> TranslationBatchResult {
         var output: [SubtitleLine]
         var degradedCount: Int
@@ -96,30 +99,48 @@ nonisolated enum SubtitleTranslationBatchRunner {
             onProgress(Double(startIndex) / Double(lines.count))
         }
 
-        if startIndex < lines.count {
-            for batchStart in stride(from: startIndex, to: lines.count, by: batchSize) {
-                try Task.checkCancellation()
-                let batchEnd = min(batchStart + batchSize, lines.count)
-                let slice = Array(lines[batchStart..<batchEnd])
-                let batchResult = try await translateBatch(slice, batchStart)
-                try Task.checkCancellation()
-                output.append(contentsOf: batchResult.lines)
-                degradedCount += batchResult.degradedCount
+        @Sendable func fetch(_ start: Int) async throws -> Batch {
+            try Task.checkCancellation()
+            return try await translateBatch(Array(lines[start..<min(start + batchSize, lines.count)]), start)
+        }
 
-                let updatedCheckpoint = AITranslationCheckpoint(
-                    completedCount: output.count,
-                    totalCount: lines.count,
-                    translatedLines: output,
-                    degradedCount: degradedCount,
-                    engine: engine,
-                    sourceLanguage: sourceLanguage
-                )
-                if !batchResult.lines.isEmpty { try await onCheckpoint(updatedCheckpoint) }
-                if let key = batchResult.key { await transport?.clearCachedResponse(for: key) }
-                guard output.count == batchEnd else {
-                    throw SubtitleRefusal(index: output.count, message: "模型拒绝处理或漏译第 \(output.count + 1) 句，请更换模型重试")
-                }
-                onProgress(Double(batchEnd) / Double(lines.count))
+        func save(_ batchResult: Batch, from start: Int, through end: Int? = nil) async throws {
+            let batchEnd = end ?? min(start + batchSize, lines.count)
+            try Task.checkCancellation()
+            output.append(contentsOf: batchResult.lines)
+            degradedCount += batchResult.degradedCount
+
+            let updatedCheckpoint = AITranslationCheckpoint(
+                completedCount: output.count,
+                totalCount: lines.count,
+                translatedLines: output,
+                degradedCount: degradedCount,
+                engine: engine,
+                sourceLanguage: sourceLanguage
+            )
+            if !batchResult.lines.isEmpty { try await onCheckpoint(updatedCheckpoint) }
+            if let key = batchResult.key { await transport?.clearCachedResponse(for: key) }
+            guard output.count == batchEnd else {
+                let refusal = SubtitleRefusal(index: output.count, message: "模型拒绝处理或漏译第 \(output.count + 1) 句，请更换模型重试")
+                throw SubtitleRequestFailure.wrap(refusal, key: batchResult.key)
+            }
+            onProgress(Double(batchEnd) / Double(lines.count))
+        }
+
+        if startIndex < lines.count, startIndex % batchSize != 0 {
+            let boundary = min(lines.count, startIndex + batchSize - startIndex % batchSize)
+            let partial = try await translateBatch(Array(lines[startIndex..<boundary]), startIndex)
+            try await save(partial, from: startIndex, through: boundary)
+            startIndex = boundary
+        }
+        for start in stride(from: startIndex, to: lines.count, by: prefetch ? batchSize * 2 : batchSize) {
+            let next = start + batchSize
+            if prefetch, next < lines.count {
+                async let following = fetch(next)
+                try await save(fetch(start), from: start)
+                try await save(following, from: next)
+            } else {
+                try await save(fetch(start), from: start)
             }
         }
 
@@ -261,7 +282,8 @@ nonisolated struct AppleTranslationEngine: SubtitleTranslating {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                return (slice, slice.count, nil)
+                try Task.checkCancellation()
+                throw error
             }
         }
     }
@@ -323,7 +345,8 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
             skipNextUnit: skipNextUnit,
             onCheckpoint: onCheckpoint,
             onProgress: onProgress,
-            transport: transport
+            transport: transport,
+            prefetch: transport is BackgroundAIRequestTransport
         ) { batch, batchStart in
             let contextStart = max(0, batchStart - 2)
             let contextLines = Array(lines[contextStart..<batchStart]).map(\.originalText)
@@ -394,29 +417,29 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
             throw error
         }
         try Task.checkCancellation()
-        guard let http = response as? HTTPURLResponse else {
-            throw AISubtitleError.translationFailed("无效响应")
-        }
-        switch http.statusCode {
-        case 200..<300:
-            break
-        case 401:
-            throw AISubtitleError.cloudInvalidCredential
-        case 402:
-            throw AISubtitleError.cloudInsufficientCredit
-        case 404:
-            throw AISubtitleError.translationFailed("所选模型不可用或已下线（HTTP 404）")
-        case 429:
-            throw AISubtitleError.cloudRateLimited
-        default:
-            throw AISubtitleError.translationFailed("HTTP \(http.statusCode)")
-        }
-
         do {
+            guard let http = response as? HTTPURLResponse else {
+                throw AISubtitleError.translationFailed("无效响应")
+            }
+            switch http.statusCode {
+            case 200..<300:
+                break
+            case 401:
+                throw AISubtitleError.cloudInvalidCredential
+            case 402:
+                throw AISubtitleError.cloudInsufficientCredit
+            case 404:
+                throw AISubtitleError.translationFailed("所选模型不可用或已下线（HTTP 404）")
+            case 429:
+                throw AISubtitleError.cloudRateLimited
+            default:
+                throw AISubtitleError.translationFailed("HTTP \(http.statusCode)")
+            }
+
             return try (Self.parseTranslationResponse(data: data, wireProtocol: endpoint.profile.wireProtocol), taskKey)
         } catch {
             await transport.clearCachedResponse(for: taskKey)
-            throw error
+            throw SubtitleRequestFailure.wrap(error, key: taskKey)
         }
     }
 

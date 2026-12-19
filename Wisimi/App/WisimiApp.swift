@@ -29,6 +29,7 @@ final class WisimiAppRuntime {
         AISubtitleStore.shared.isAudioPlaybackActiveProvider = { [weak player] in
             player?.playbackState.wantsPlayback ?? false
         }
+        player.onPlaybackIntentChanged = { AISubtitleStore.shared.handlePlaybackStateChanged(wantsPlayback: $0) }
         self.client = client
         self.source = source
         self.narrationSettings = narrationSettings
@@ -59,7 +60,8 @@ final class WisimiAppDelegate: NSObject, UIApplicationDelegate {
         if identifier == DownloadStore.sessionIdentifier {
             DownloadStore.shared.backgroundCompletion = completionHandler
         } else if identifier == BackgroundAIRequestTransport.sessionIdentifier {
-            BackgroundAIRequestTransport.shared.attachBackgroundCompletion(completionHandler)
+            let store = AISubtitleStore.shared
+            BackgroundAIRequestTransport.shared.attachBackgroundCompletion(store: store, completionHandler)
         } else {
             completionHandler()
         }

@@ -19,7 +19,14 @@ final class WorkAudioPlayer {
     private(set) var coverURL: URL?
     private(set) var position: TimeInterval = 0
     private(set) var duration: TimeInterval = 0
-    private(set) var playbackState: PlaybackState = .paused
+    @ObservationIgnored var onPlaybackIntentChanged: ((Bool) -> Void)?
+    private(set) var playbackState: PlaybackState = .paused {
+        didSet {
+            if oldValue.wantsPlayback != playbackState.wantsPlayback {
+                onPlaybackIntentChanged?(playbackState.wantsPlayback)
+            }
+        }
+    }
     private(set) var playbackError: String?
     private(set) var sleepTimer: SleepTimer = .off
     private(set) var repeatMode: PlaybackRepeatMode
@@ -465,6 +472,9 @@ final class WorkAudioPlayer {
         clearNowPlayingState()
     }
 
+}
+
+extension WorkAudioPlayer {
     private func observePlayerAndSettings() {
         playerStatusCancellable = player.publisher(for: \.timeControlStatus)
             .sink { [weak self] _ in

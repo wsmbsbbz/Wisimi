@@ -109,6 +109,8 @@ struct AISubtitleQueueSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                @Bindable var store = store
+                Toggle("生成字幕时保持屏幕常亮", isOn: $store.keepScreenAwake)
                 if scopedJobs.isEmpty {
                     ContentUnavailableView("暂无 AI 字幕任务", systemImage: "captions.bubble")
                 } else {

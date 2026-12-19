@@ -125,9 +125,6 @@ struct WorksListView: View {
                 AISubtitleStore.shared.handleAppDidBecomeActive()
             }
         }
-        .onChange(of: player.playbackState.wantsPlayback) { _, wantsPlayback in
-            AISubtitleStore.shared.handlePlaybackStateChanged(wantsPlayback: wantsPlayback)
-        }
         .task { await loadInitialContent() }
     }
 

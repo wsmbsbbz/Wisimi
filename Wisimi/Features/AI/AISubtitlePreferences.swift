@@ -8,6 +8,7 @@ final class AISubtitlePreferences {
     static let shared = AISubtitlePreferences()
 
     private enum Keys {
+        static let keepScreenAwake = "AISubtitlePreferences.keepScreenAwake"
         static let sourceLanguage = "AISubtitlePreferences.sourceLanguage"
         static let translateToChinese = "AISubtitlePreferences.translateToChinese"
         static let asrEngine = "AISubtitlePreferences.asrEngine"
@@ -21,6 +22,10 @@ final class AISubtitlePreferences {
         static let translationStyle = "AISubtitlePreferences.translationStyle"
         static let temperature = "AISubtitlePreferences.temperature"
         static let providerSort = "AISubtitlePreferences.providerSort"
+    }
+
+    var keepScreenAwake: Bool {
+        didSet { defaults.set(keepScreenAwake, forKey: Keys.keepScreenAwake) }
     }
 
     var defaultSourceLanguage: AISubtitleLanguage {
@@ -86,6 +91,7 @@ final class AISubtitlePreferences {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        keepScreenAwake = defaults.bool(forKey: Keys.keepScreenAwake)
         self.defaultSourceLanguage = defaults.string(forKey: Keys.sourceLanguage)
             .flatMap(AISubtitleLanguage.init(rawValue:)) ?? .japanese
         if defaults.object(forKey: Keys.translateToChinese) == nil {

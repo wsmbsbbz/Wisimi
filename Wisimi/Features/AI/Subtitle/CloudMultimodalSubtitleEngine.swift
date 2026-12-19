@@ -25,8 +25,8 @@ nonisolated protocol MultimodalSubtitleProviding: Sendable {
     ) async throws -> [SubtitleLine]
 }
 nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProviding, Sendable {
-    typealias ChunkScanner = @Sendable (URL) async throws -> ScannedAudioPlan
-    typealias ChunkEncoder = @Sendable (URL, PlannedAudioWindow, Int) async throws -> EncodedAudioChunk
+    typealias ChunkScanner = @Sendable (URL, @escaping @Sendable (Double) -> Void) async throws -> ScannedAudioPlan
+    typealias ChunkEncoder = @Sendable (URL, PlannedAudioWindow, Int, @escaping @Sendable (Double) -> Void) async throws -> EncodedAudioChunk
     typealias WordTokenExtractor = @Sendable (URL, AISubtitleLanguage) async throws -> [WordLevelSpeechToken]
 
     private let transport: any AIRequestTransport
@@ -60,11 +60,11 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         self.adapterFactory = adapterFactory ?? { wireProtocol in
             AIWireAdapterFactory.multimodalAdapter(for: wireProtocol)
         }
-        self.scanWindows = scanWindows ?? { url in
-            try await AcousticChunker.scanAudioWindows(from: url)
+        self.scanWindows = scanWindows ?? { url, progress in
+            try await AcousticChunker.scanAudioWindows(from: url, onProgress: progress)
         }
-        self.encodeChunk = encodeChunk ?? { url, window, totalCount in
-            try await AcousticChunker.encodeM4AChunk(from: url, window: window, totalCount: totalCount)
+        self.encodeChunk = encodeChunk ?? { url, window, totalCount, progress in
+            try await AcousticChunker.encodeM4AChunk(from: url, window: window, totalCount: totalCount, onProgress: progress)
         }
         self.extractWordTokens = extractWordTokens ?? { url, language in
             try await AppleSpeechTranscriber().extractWordTokens(audioURL: url, language: language)
@@ -98,7 +98,7 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
 
         onProgress(0.04)
         onStageDetail(Self.scanStageDetail(for: checkpoint))
-        let scanPlan = try await scanWindows(audioURL)
+        let scanPlan = try await scanWindows(audioURL) { onProgress(0.04 + $0 * 0.04) }
         let windows = scanPlan.windows
         guard !windows.isEmpty else {
             throw AISubtitleError.audioExtractionFailed
@@ -140,12 +140,17 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         }
 
         if startIndex < windows.count {
+            let firstIndex = startIndex
+            var encoded = try await encodeChunk(audioURL, windows[startIndex], windows.count) { fraction in
+                onProgress(0.08 + 0.86 * (Double(firstIndex) + fraction * 0.2) / Double(windows.count))
+            }
             for index in startIndex..<windows.count {
                 try Task.checkCancellation()
                 onStageDetail(Self.chunkStageDetail(index: index, total: windows.count, cueCount: accumulated.count))
+                async let next = prepareNextChunk(audioURL, windows: windows, index: index + 1, progress: onProgress)
                 let (vadAligned, taskKey) = try await transcribeAndAlignChunk(
                     audioURL: audioURL,
-                    window: windows[index],
+                    chunk: encoded,
                     index: index,
                     totalChunks: windows.count,
                     language: language,
@@ -182,6 +187,7 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
 
                 let fraction = 0.08 + 0.86 * (Double(index + 1) / Double(windows.count))
                 onProgress(min(0.94, fraction))
+                if let next = try await next { encoded = next }
             }
         }
 
@@ -193,6 +199,15 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         }
         try Task.checkCancellation()
 
+        let cleaned = try Self.finalize(accumulated, preserving: preserved, wordTokens: wordTokens, scanPlan: scanPlan, language: language)
+        onProgress(1.0)
+        return cleaned
+    }
+
+    private static func finalize(
+        _ accumulated: [SubtitleLine], preserving preserved: [SubtitleLine], wordTokens: [WordLevelSpeechToken],
+        scanPlan: ScannedAudioPlan, language: AISubtitleLanguage
+    ) throws -> [SubtitleLine] {
         let fresh = Array(accumulated.dropFirst(preserved.count))
         let hybridAligned = HybridSubtitleAligner.align(
             cues: fresh,
@@ -207,7 +222,6 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
             vadSegments: scanPlan.vadSegments
         )
 
-        onProgress(1.0)
         let cleaned = preserved + segmented.filter { SubtitlePostProcessor.isMeaningfulText($0.originalText) }
         guard !cleaned.isEmpty else {
             throw AISubtitleError.noSpeechDetected
@@ -231,9 +245,19 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         }
     }
 
+    private func prepareNextChunk(
+        _ url: URL, windows: [PlannedAudioWindow], index: Int, progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> EncodedAudioChunk? {
+        guard index < windows.count else { return nil }
+        try Task.checkCancellation()
+        return try await encodeChunk(url, windows[index], windows.count) { fraction in
+            progress(0.08 + 0.86 * (Double(index - 1) + 0.2 + fraction * 0.25) / Double(windows.count))
+        }
+    }
+
     private func transcribeAndAlignChunk(
         audioURL: URL,
-        window: PlannedAudioWindow,
+        chunk: EncodedAudioChunk,
         index: Int,
         totalChunks: Int,
         language: AISubtitleLanguage,
@@ -244,7 +268,6 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         endpoint: AIResolvedEndpoint,
         wireAdapter: any MultimodalAudioWireAdapter
     ) async throws -> ([SubtitleLine], String) {
-        let chunk = try await encodeChunk(audioURL, window, totalChunks)
         try Task.checkCancellation()
 
         let request = try wireAdapter.makeRequest(
@@ -273,17 +296,22 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
                 String(totalChunks)
             ].joined(separator: "|")
         )
-        let rawLines = try await performRequest(
-            request,
-            wireAdapter: wireAdapter,
-            taskKey: taskKey,
-            chunkIndex: index + 1,
-            totalChunks: totalChunks,
-            chunkDuration: chunk.duration,
-            chunkByteCount: chunk.m4aData.count,
-            modelID: options.modelID,
-            translateToChinese: translateToChinese
-        )
+        let rawLines: [RawMultimodalCue]
+        do {
+            rawLines = try await performRequest(
+                request,
+                wireAdapter: wireAdapter,
+                taskKey: taskKey,
+                chunkIndex: index + 1,
+                totalChunks: totalChunks,
+                chunkDuration: chunk.duration,
+                chunkByteCount: chunk.m4aData.count,
+                modelID: options.modelID,
+                translateToChinese: translateToChinese
+            )
+        } catch {
+            throw SubtitleRequestFailure.wrap(error, key: taskKey)
+        }
         let normalized = OpenAICompatibleAudioWireAdapter.normalizeChunkCues(rawLines, chunk: chunk)
         return (HybridSubtitleAligner.dpVADAlignChunk(
             normalized,

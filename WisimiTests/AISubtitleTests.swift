@@ -29,8 +29,8 @@ struct AISubtitleTests {
         let engine = CloudMultimodalSubtitleEngine(
             transport: recorder,
             endpointProvider: { try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "stub") },
-            scanWindows: { _ in ScannedAudioPlan(windows: windows, totalDuration: 2120, vadSegments: []) },
-            encodeChunk: { _, window, total in
+            scanWindows: { _, _ in ScannedAudioPlan(windows: windows, totalDuration: 2120, vadSegments: []) },
+            encodeChunk: { _, window, total, _ in
                 EncodedAudioChunk(index: window.index, totalCount: total, startOffset: window.startOffset,
                                   duration: 20, overlapLeadSeconds: 0, m4aData: Data([1]), speechIntervals: [])
             },
@@ -83,6 +83,11 @@ struct AISubtitleTests {
         request.httpBody = Data("new".utf8)
         _ = try await transport.send(request, taskKey: key)
         #expect(old.state == .completed)
+        let relaunched = BackgroundAIRequestTransport(cacheDirectory: root, configuration: config)
+        defer { relaunched.getOrCreateSession().invalidateAndCancel() }
+        let (refusal, _) = try await relaunched.send(request, taskKey: key)
+        #expect(String(bytes: refusal, encoding: .utf8)?.contains("content_filter") == true)
+        relaunched.acknowledgeDelivery(for: key)
         #expect(calls == 1)
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
     }
@@ -113,15 +118,42 @@ struct AISubtitleTests {
         #expect(await second.taskKeys.count == 1)
     }
 
+    @Test func prefetchedTranslationCommitsInOrderAndStopsOnWriteFailure() async throws {
+        let lines = (0..<5).map { SubtitleLine(start: Double($0), end: Double($0)+0.8, text: "line-\($0)") }
+        let checkpoints = TranslationCheckpointRecorder()
+        let started = OSAllocatedUnfairLock(initialState: Set<Int>())
+        do {
+            _ = try await SubtitleTranslationBatchRunner.run(
+                lines: lines, batchSize: 2, engine: .cloudAI, sourceLanguage: .english, checkpoint: nil,
+                onCheckpoint: { value in
+                    await checkpoints.append(value)
+                    if value.completedCount == 4 { throw CocoaError(.fileWriteOutOfSpace) }
+                }, onProgress: { _ in }, prefetch: true
+            ) { slice, start in
+                _ = started.withLock { $0.insert(start) }
+                if start == 0 { try await Task.sleep(for: .milliseconds(30)) }
+                return (slice, 0, nil)
+            }
+            Issue.record("Expected checkpoint write error")
+        } catch let error as CocoaError {
+            #expect(error.code == .fileWriteOutOfSpace)
+        }
+        #expect(started.withLock { $0 } == [0, 2])
+        #expect(await checkpoints.items.map(\.completedCount) == [2, 4])
+    }
+
     @Test func skipOneTranslationOnly() async throws {
         let lines = (0..<30).map { SubtitleLine(start: Double($0), end: Double($0)+0.8, text: "line-\($0)") }
+        let starts = OSAllocatedUnfairLock(initialState: [Int]())
         let result = try await SubtitleTranslationBatchRunner.run(
             lines: lines, batchSize: 25, engine: .cloudAI, sourceLanguage: .english,
             checkpoint: nil, skipNextUnit: true, onCheckpoint: { _ in }, onProgress: { _ in }
-        ) { slice, _ in
-            (slice.map { SubtitleLine(id: $0.id, start: $0.start, end: $0.end, originalText: $0.originalText, translatedText: "译文") }, 0, nil)
+        ) { slice, start in
+            starts.withLock { $0.append(start) }
+            return (slice.map { SubtitleLine(id: $0.id, start: $0.start, end: $0.end, originalText: $0.originalText, translatedText: "译文") }, 0, nil)
         }
         #expect(result.degradedCount == 1)
+        #expect(starts.withLock { $0 } == [1, 25])
         #expect(result.lines.filter { $0.translatedText == nil } == [lines[0]])
         #expect(result.lines.map(\.id) == lines.map(\.id))
     }
@@ -549,6 +581,13 @@ struct AISubtitleTests {
 
         let source = WorkSource(client: makeStubClient(), library: LocalWorkLibrary(directory: libraryDir, requiresSecurityScope: false))
         let player = WorkAudioPlayer(source: source, narrationSettings: AINarrationSettings(), subtitleStorage: storage)
+        var intents: [Bool] = []
+        player.onPlaybackIntentChanged = { intents.append($0) }
+        player.updatePlaybackProgress(state: .preparing)
+        player.updatePlaybackProgress(state: .playing)
+        player.updatePlaybackProgress(state: .paused)
+        #expect(intents == [true, false])
+        player.onPlaybackIntentChanged = nil
         player.play(queue: siblings.playableTracks, start: siblings[0], siblings: siblings, work: work)
 
         try await waitUntil { !player.subtitles.isEmpty }
@@ -1220,8 +1259,8 @@ struct AISubtitleTests {
             endpointProvider: {
                 try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "sk-or-test")
             },
-            scanWindows: { _ in ScannedAudioPlan(windows: windows, totalDuration: 53.5, vadSegments: fullVAD) },
-            encodeChunk: { _, window, total in
+            scanWindows: { _, _ in ScannedAudioPlan(windows: windows, totalDuration: 53.5, vadSegments: fullVAD) },
+            encodeChunk: { _, window, total, _ in
                 EncodedAudioChunk(
                     index: window.index,
                     totalCount: total,
@@ -1376,6 +1415,9 @@ struct AISubtitleTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let prefs = AISubtitlePreferences(defaults: defaults)
+        #expect(!prefs.keepScreenAwake)
+        prefs.keepScreenAwake = true
+        #expect(AISubtitlePreferences(defaults: defaults).keepScreenAwake)
         #expect(prefs.defaultASREngine == .appleOffline)
         #expect(prefs.effectiveMultimodalModelID == "google/gemini-3.8-flash")
         prefs.defaultASREngine = .cloudAI
@@ -1703,7 +1745,7 @@ struct AISubtitleTests {
         )
         try await waitUntil { cloudStore.jobs.first?.status == .paused && cloudStore.jobs.first?.pauseReason == .systemSuspended }
         #expect(cloudStore.jobs.first?.errorMessage == nil)
-        #expect(bgStub.lastShouldSuspendOnExpire == false)
+        #expect(bgStub.lastShouldSuspendOnExpire)
 
         // Foreground return waits for network readiness gate before resuming
         cloudStore.handleAppDidBecomeActive()
@@ -1746,6 +1788,27 @@ struct AISubtitleTests {
         #expect(!FileManager.default.fileExists(atPath: orphanReq.path))
 
         let request = URLRequest(url: url)
+        let rejected = try #require(HTTPURLResponse(url: url, statusCode: 402, httpVersion: nil, headerFields: nil))
+        transport.handleCompletedTask(taskID: 43, taskDescription: "\(key2):\(UUID())", response: rejected, error: nil)
+        let jobID = UUID()
+        let second = key2 + "-prefetched"
+        transport.handleCompletedTask(taskID: 44, taskDescription: "\(second):\(UUID())", response: rejected, error: nil)
+        for attempt in 1...2 {
+            let restored = BackgroundAIRequestTransport(cacheDirectory: root, configuration: .ephemeral)
+            defer { restored.getOrCreateSession().invalidateAndCancel() }
+            let (_, delivered) = try await BackgroundAIRequestTransport.$jobID.withValue(jobID) {
+                try await restored.send(request, taskKey: key2)
+            }
+            #expect((delivered as? HTTPURLResponse)?.statusCode == 402)
+            if attempt == 2 {
+                _ = try await restored.send(request, taskKey: second)
+                restored.acknowledgeDelivery(for: key2)
+                let pending = try FileManager.default.contentsOfDirectory(atPath: root.path)
+                #expect(pending.contains("\(second).pending.json"))
+                #expect(!pending.contains("\(key2).pending.json"))
+                restored.acknowledgeDelivery(for: second)
+            }
+        }
         let (cachedData, cachedResponse) = try await transport.send(request, taskKey: key1)
         #expect((cachedResponse as? HTTPURLResponse)?.statusCode == 200)
         #expect(String(bytes: cachedData, encoding: .utf8)?.contains("choices") == true)
@@ -1961,14 +2024,14 @@ struct AISubtitleTests {
         let engine = CloudMultimodalSubtitleEngine(
             transport: recorder,
             endpointProvider: { await cursor.next() },
-            scanWindows: { _ in
+            scanWindows: { _, _ in
                 ScannedAudioPlan(
                     windows: [PlannedAudioWindow(index: 0, startOffset: 0, duration: 10, overlapLeadSeconds: 0, speechIntervals: [])],
                     totalDuration: 10,
                     vadSegments: []
                 )
             },
-            encodeChunk: { _, window, total in
+            encodeChunk: { _, window, total, _ in
                 EncodedAudioChunk(
                     index: window.index,
                     totalCount: total,
@@ -2353,6 +2416,7 @@ private final class StubBackgroundExecutor: AISubtitleBackgroundExecuting {
     private(set) var graceWindowRequestCount = 0
     private(set) var endRunSuccessHistory: [Bool] = []
     private(set) var completedNotifications: [(workTitle: String, trackTitle: String, count: Int)] = []
+    var hasContinuedTask = false
     private(set) var lastShouldSuspendOnExpire = true
     private var expireHandler: (@MainActor () -> Void)?
 

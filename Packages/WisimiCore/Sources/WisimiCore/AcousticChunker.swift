@@ -174,8 +174,8 @@ public enum AcousticChunker {
         }
     }
 
-    public static func scanAudioWindows(from url: URL) async throws -> ScannedAudioPlan {
-        let (vadSegments, totalDuration) = try await SileroVADEngine.detectSpeechIntervals(from: url)
+    public static func scanAudioWindows(from url: URL, onProgress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> ScannedAudioPlan {
+        let (vadSegments, totalDuration) = try await SileroVADEngine.detectSpeechIntervals(from: url, onProgress: onProgress)
         let windows = planWindows(vadSegments: vadSegments, totalDuration: totalDuration)
         return ScannedAudioPlan(windows: windows, totalDuration: totalDuration, vadSegments: vadSegments)
     }
@@ -183,7 +183,8 @@ public enum AcousticChunker {
     public static func encodeM4AChunk(
         from url: URL,
         window: PlannedAudioWindow,
-        totalCount: Int
+        totalCount: Int,
+        onProgress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async throws -> EncodedAudioChunk {
         let asset = AVURLAsset(url: url)
         guard let audioTrack = try? await asset.loadTracks(withMediaType: .audio).first else {
@@ -253,7 +254,10 @@ public enum AcousticChunker {
                 box.input.requestMediaDataWhenReady(on: queue) {
                     while box.input.isReadyForMoreMediaData {
                         if let sampleBuffer = box.output.copyNextSampleBuffer() {
-                            box.ensureSessionStarted(with: CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+                            let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                            box.ensureSessionStarted(with: timestamp)
+                            let fraction = (timestamp.seconds - window.startOffset) / max(0.1, window.duration)
+                            box.reportProgress(fraction, to: onProgress)
                             if !box.input.append(sampleBuffer) {
                                 box.fail(with: AISubtitleError.audioExtractionFailed)
                                 return
@@ -335,6 +339,16 @@ private final class ChunkTranscodeBox: @unchecked Sendable {
         self.writer = writer
         self.input = input
         self.fallbackStartTime = fallbackStartTime
+    }
+
+    private var lastPercent = 0
+
+    func reportProgress(_ fraction: Double, to report: (Double) -> Void) {
+        guard fraction.isFinite else { return }
+        let percent = Int(min(1, max(0, fraction)) * 100)
+        guard percent > lastPercent else { return }
+        lastPercent = percent
+        report(Double(percent) / 100)
     }
 
     func ensureSessionStarted(with pts: CMTime) {
