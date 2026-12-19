@@ -333,7 +333,7 @@ struct TTSTests {
         HTTPStub.respond = { _ in (200, "") }
         HTTPStub.payload = Data(#"{"data":{"label":"test","limit":10,"limit_remaining":10,"usage":0,"is_free_tier":false}}"#.utf8)
         await accountStore.verifyAndSave(providerID: .openRouter, candidateToken: " test ")
-        #expect(connection.isPaidTTSAvailable && connection.model == .minimaxTurbo)
+        #expect(connection.isPaidTTSAvailable && connection.model == .edge)
         #expect(try credentialStore.load(for: .openRouter) == "test")
 
         HTTPStub.respond = { _ in (200, "") }
@@ -341,7 +341,11 @@ struct TTSTests {
         await connection.testVoicePreview()
         if case .success = connection.voicePreviewState {} else { Issue.record("Valid audio must pass voice preview") }
 
-        // Switching to customOpenAI disables paid TTS, falls back to Edge, and never hits OpenRouter TTS
+        #expect(connection.model == .edge)
+        connection.model = .minimaxTurbo
+        await connection.testVoicePreview()
+        #expect(connection.model == .minimaxTurbo)
+
         HTTPStub.respond = { _ in (200, #"{"data":[{"id":"gpt-4o"}]}"#) }
         HTTPStub.payload = nil
         await accountStore.verifyAndSave(
@@ -365,7 +369,7 @@ struct TTSTests {
 
         // Switch back to OpenRouter restores paid TTS availability
         accountStore.selectProvider(.openRouter)
-        #expect(connection.isPaidTTSAvailable && connection.model == .minimaxTurbo)
+        #expect(connection.isPaidTTSAvailable && connection.model == .edge)
 
         HTTPStub.payload = nil
         HTTPStub.respond = { _ in (401, "") }

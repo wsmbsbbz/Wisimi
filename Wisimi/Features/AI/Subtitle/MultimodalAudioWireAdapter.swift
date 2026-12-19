@@ -52,7 +52,7 @@ nonisolated struct OpenAICompatibleAudioWireAdapter: MultimodalAudioWireAdapter 
        - Timestamps must be strictly monotonic (`start < end`, next `start >= previous start`) and closely aligned to when each line is actually spoken. Do NOT skip the end of the clip.
     5. Style & fidelity:
        - Apply the requested Chinese translation style while staying faithful to the speaker's actual tone, intimacy, and character voice heard in the audio.
-       - Transcribe and translate all spoken dialogue faithfully as instructed without omitting lines.
+       - Do not omit dialogue.
     6. Output strictly valid JSON matching the required schema with no extra commentary.
     """
 
@@ -169,8 +169,8 @@ nonisolated struct OpenAICompatibleAudioWireAdapter: MultimodalAudioWireAdapter 
             : "Task: Transcribe the spoken speech verbatim in the original language only (no translation needed)."
 
         let schemaHint = translateToChinese
-            ? #"Return strictly valid JSON: {"cues": [{"start": 1.2, "end": 4.5, "orig": "...", "zh": "..."}]}"#
-            : #"Return strictly valid JSON: {"cues": [{"start": 1.2, "end": 4.5, "orig": "..."}]}"#
+            ? #"{"cues": [{"start": 1.2, "end": 4.5, "orig": "...", "zh": "..."}]}"#
+            : #"{"cues": [{"start": 1.2, "end": 4.5, "orig": "..."}]}"#
 
         var lines: [String] = [
             String(format: "Audio clip %d/%d, duration: %.1f seconds.", chunk.index + 1, chunk.totalCount, chunk.duration),

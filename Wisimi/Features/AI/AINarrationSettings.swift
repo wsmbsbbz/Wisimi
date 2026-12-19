@@ -184,9 +184,6 @@ final class AINarrationSettings {
 
         do {
             try await openRouterClient.synthesize(request, credential: token, to: outputURL)
-            if model == .edge {
-                model = .minimaxTurbo
-            }
             voicePreviewState = .success("验证成功，当前音色可正常合成")
             runtimeNotice = nil
             credentialRevision += 1
@@ -198,9 +195,6 @@ final class AINarrationSettings {
 
     private func handleCredentialChange() {
         if isPaidTTSAvailable {
-            if model == .edge {
-                model = .minimaxTurbo
-            }
             runtimeNotice = nil
         } else if !accountStore.activeProfile.capabilities.supportsOpenRouterTTS {
             model = .edge

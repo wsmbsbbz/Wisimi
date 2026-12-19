@@ -75,7 +75,7 @@ struct WisimiCoreTests {
         )
         #expect(flash.supportsAudioInput)
         #expect(flash.contextLengthText == "1M ctx")
-        #expect(flash.hourlyMultimodalSubtitlePriceHint?.contains("0.20") == true)
+        #expect(flash.tokenPriceHint(includingAudio: true) == "每百万 Token · 文本输入 $0.825 · 音频输入 $0.825 · 输出 $4.125")
         if case .available(let resolved) = AIModelCatalog.resolveStatus(slug: "google/gemini-3.8-flash", in: [flash]) {
             #expect(resolved.id == flash.id)
         } else {

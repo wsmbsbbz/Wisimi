@@ -44,51 +44,19 @@ public struct AIModelInfo: Codable, Identifiable, Equatable, Sendable {
         inputModalities.contains("audio")
     }
 
-    public var isFree: Bool {
-        guard promptPricePerToken != nil || completionPricePerToken != nil || audioPricePerToken != nil else {
-            return false
+    public func tokenPriceHint(includingAudio: Bool) -> String? {
+        func rate(_ value: Double?) -> String? {
+            guard let value, value.isFinite, value >= 0 else { return nil }
+            return String(format: "$%g", value * 1_000_000)
         }
-        return (promptPricePerToken ?? 0) == 0 && (completionPricePerToken ?? 0) == 0 && (audioPricePerToken ?? 0) == 0
-    }
 
-    /// Estimates hourly multimodal audio subtitle cost in USD (~115.2K audio tokens + ~25K bilingual output tokens/hour).
-    public func estimatedMultimodalCostUSD(forDurationSeconds duration: TimeInterval) -> Double? {
-        guard let prompt = promptPricePerToken, let completion = completionPricePerToken else {
-            return nil
+        guard let input = rate(promptPricePerToken), let output = rate(completionPricePerToken) else { return nil }
+        var prices = "文本输入 \(input)"
+        if includingAudio {
+            guard let audio = rate(audioPricePerToken) else { return nil }
+            prices += " · 音频输入 \(audio)"
         }
-        let audioRate = audioPricePerToken ?? prompt
-        guard audioRate >= 0, completion >= 0 else { return nil }
-        let hours = max(duration, 60) / 3600.0
-        let audioTokens = 115_200.0 * hours
-        let outputTokens = 25_000.0 * hours
-        return audioTokens * audioRate + outputTokens * completion
-    }
-
-    public var hourlyMultimodalSubtitlePriceHint: String? {
-        guard let cost = estimatedMultimodalCostUSD(forDurationSeconds: 3600) else { return nil }
-        if cost == 0 { return "免费" }
-        if cost < 0.001 { return "约 <$0.001/小时" }
-        if cost < 0.01 { return String(format: "约 $%.3f/小时", cost) }
-        return String(format: "约 $%.2f/小时", cost)
-    }
-
-    /// Estimates translation cost in USD using a 60-minute ASMR baseline (~17K prompt + ~8.5K completion tokens).
-    public func estimatedTranslationCostUSD(forDurationSeconds duration: TimeInterval) -> Double? {
-        guard let prompt = promptPricePerToken, let completion = completionPricePerToken else {
-            return nil
-        }
-        let hours = max(duration, 60) / 3600.0
-        let promptTokens = 17_000.0 * hours
-        let completionTokens = 8_500.0 * hours
-        return promptTokens * prompt + completionTokens * completion
-    }
-
-    public var hourlyTranslationPriceHint: String? {
-        guard let cost = estimatedTranslationCostUSD(forDurationSeconds: 3600) else { return nil }
-        if cost == 0 { return "免费" }
-        if cost < 0.001 { return "约 <$0.001/小时" }
-        if cost < 0.01 { return String(format: "约 $%.3f/小时", cost) }
-        return String(format: "约 $%.2f/小时", cost)
+        return "每百万 Token · \(prices) · 输出 \(output)"
     }
 
     public var contextLengthText: String? {

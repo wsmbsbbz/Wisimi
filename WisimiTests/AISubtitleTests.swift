@@ -10,6 +10,21 @@ import WisimiCore
 @Suite("AI Subtitles", .serialized)
 @MainActor
 struct AISubtitleTests {
+    @Test func subtitleUsagePreservesUnknownCountsAndReportedTotals() {
+        let chat = #"{"usage":{"prompt_tokens":213,"completion_tokens":526,"completion_tokens_details":{"reasoning_tokens":487},"prompt_tokens_details":{"cached_tokens":0}}}"#
+        #expect(SubtitleTokenUsage.parse(Data(chat.utf8)) == SubtitleTokenUsage(input: 213, output: 526, reasoning: 487, cached: 0))
+        let responses = #"{"usage":{"input_tokens":155,"output_tokens":48,"output_tokens_details":{"reasoning_tokens":0},"input_tokens_details":{"cached_tokens":10}}}"#
+        #expect(SubtitleTokenUsage.parse(Data(responses.utf8)) == SubtitleTokenUsage(input: 155, output: 48, reasoning: 0, cached: 10))
+        let gemini = #"{"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":11,"thoughtsTokenCount":32,"cachedContentTokenCount":4}}"#
+        #expect(SubtitleTokenUsage.parse(Data(gemini.utf8)) == SubtitleTokenUsage(input: 50, output: 11, reasoning: 32, cached: 4))
+        let partial = #"{"usage":{"input_tokens":577,"output_tokens":413}}"#
+        #expect(SubtitleTokenUsage.parse(Data(partial.utf8)) == SubtitleTokenUsage(input: 577, output: 413, reasoning: nil, cached: nil))
+        let malformed = #"{"usage":{"prompt_tokens":true,"completion_tokens":-1}}"#
+        #expect(SubtitleTokenUsage.parse(Data(malformed.utf8)) == SubtitleTokenUsage(input: nil, output: nil, reasoning: nil, cached: nil))
+        #expect(SubtitleTokenUsage.parse(Data("{}".utf8)) == nil)
+        #expect(SubtitleTokenUsage.parse(Data("invalid".utf8)) == nil)
+    }
+
     @Test func skipChunk80KeepsAll722CuesAndResumesAt81() async throws {
         let root = try Self.makeTempDir()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -871,7 +886,7 @@ struct AISubtitleTests {
         let deepseek = try #require(first.first(where: { $0.id == "deepseek/deepseek-chat" }))
         #expect(deepseek.supportsTextChat)
         #expect(deepseek.contextLengthText == "128K ctx")
-        #expect(deepseek.hourlyTranslationPriceHint?.contains("0.01") == true)
+        #expect(deepseek.tokenPriceHint(includingAudio: false) == "每百万 Token · 文本输入 $0.27 · 输出 $1.1")
         #expect(first.first(where: { $0.id == "openai/dall-e-3" })?.supportsTextChat == false)
 
         // Second call hits TTL cache without hitting network
@@ -1389,7 +1404,6 @@ struct AISubtitleTests {
         let root = try Self.makeTempDir("multimodal-dispatch")
         defer { try? FileManager.default.removeItem(at: root) }
 
-        // Audio catalog filter + pricing estimation
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [AISubtitleHTTPStub.self]
         let session = URLSession(configuration: config)
@@ -1408,7 +1422,7 @@ struct AISubtitleTests {
         let audioModels = models.filter(\.supportsAudioInput)
         #expect(audioModels.count == 1)
         #expect(audioModels[0].id == "google/gemini-3.8-flash")
-        #expect(audioModels[0].hourlyMultimodalSubtitlePriceHint?.contains("0.20") == true)
+        #expect(audioModels[0].tokenPriceHint(includingAudio: true) == "每百万 Token · 文本输入 $0.825 · 音频输入 $0.825 · 输出 $4.125")
 
         // Preferences persistence for multimodal audio model
         let suite = "AISubtitleMultimodalPrefs-\(UUID().uuidString)"
@@ -1864,7 +1878,11 @@ struct AISubtitleTests {
                     SubtitleLine(start: 2, end: 4, originalText: "prev-orig", translatedText: "prev-zh")
                 ]
             )
-            #expect(!prompt.isEmpty)
+            #expect(prompt.contains("[1.00-4.50]"))
+            #expect(prompt.contains("prev-orig -> prev-zh"))
+            #expect(prompt.contains("2.5 seconds overlap"))
+            #expect(prompt.contains(#""zh""#) == (language != .chinese))
+            #expect(prompt.contains(AITranslationStylePreset.faithfulLearning.promptInstruction) == (language != .chinese))
         }
 
         let openRouterEndpoint = try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "sk-or-test")

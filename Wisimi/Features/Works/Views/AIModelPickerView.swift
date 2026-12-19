@@ -132,16 +132,9 @@ private struct AIModelCatalogBrowser: View {
                                 }
 
                                 if supportsRichMetadata {
-                                    HStack(spacing: 8) {
-                                        switch mode {
-                                        case .textChat:
-                                            if let price = model.hourlyTranslationPriceHint {
-                                                Text(price)
-                                            }
-                                        case .audioMultimodal:
-                                            if let price = model.hourlyMultimodalSubtitlePriceHint {
-                                                Text(price)
-                                            }
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        if let price = model.tokenPriceHint(includingAudio: mode == .audioMultimodal) {
+                                            Text(price)
                                         }
                                         if let ctx = model.contextLengthText {
                                             Text(ctx)
@@ -276,8 +269,7 @@ struct AISubtitleAdvancedSettingsView: View {
             AIModelStatusRows(
                 subtitle: preferences.multimodalModelPreset.subtitle,
                 availability: multimodalAvailability,
-                hourlyPriceHint: { $0.hourlyMultimodalSubtitlePriceHint },
-                estimatedCostText: { nil }
+                includingAudio: true
             )
 
             NavigationLink {
@@ -316,8 +308,7 @@ struct AISubtitleAdvancedSettingsView: View {
             AIModelStatusRows(
                 subtitle: preferences.translationModelPreset.subtitle,
                 availability: translationAvailability,
-                hourlyPriceHint: { $0.hourlyTranslationPriceHint },
-                estimatedCostText: { nil }
+                includingAudio: false
             )
 
             NavigationLink {
@@ -404,8 +395,7 @@ struct AISubtitleAdvancedSettingsView: View {
 private struct AIModelStatusRows: View {
     let subtitle: String
     let availability: AIModelAvailability
-    let hourlyPriceHint: (AIModelInfo) -> String?
-    let estimatedCostText: () -> String?
+    let includingAudio: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -415,15 +405,12 @@ private struct AIModelStatusRows: View {
 
             switch availability {
             case .available(let info):
-                HStack(spacing: 6) {
-                    if let hint = hourlyPriceHint(info) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let hint = info.tokenPriceHint(includingAudio: includingAudio) {
                         Text(hint)
                     }
                     if let ctx = info.contextLengthText {
-                        Text("· \(ctx)")
-                    }
-                    if let est = estimatedCostText() {
-                        Text("· 本次\(est)")
+                        Text(ctx)
                     }
                 }
                 .font(.caption2)
