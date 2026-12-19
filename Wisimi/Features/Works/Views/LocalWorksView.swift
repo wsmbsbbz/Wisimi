@@ -24,6 +24,8 @@ struct LocalWorksView: View {
     @State private var importError: String?
     @State private var isShowingAIQueueSheet = false
 
+    @State private var queuedWorkID: UUID?
+
     var body: some View {
         let globalSummary = DownloadSummary(entries: downloads.entries)
         let aiSummary = aiSubtitles.summary()
@@ -128,8 +130,12 @@ struct LocalWorksView: View {
         } message: {
             Text(importError ?? "")
         }
-        .sheet(isPresented: $isShowingAIQueueSheet) {
-            AISubtitleQueueSheet(store: aiSubtitles)
+        .sheet(isPresented: $isShowingAIQueueSheet, onDismiss: {
+            guard let id = queuedWorkID else { return }
+            queuedWorkID = nil
+            openWork(.local(id))
+        }) {
+            AISubtitleQueueSheet(store: aiSubtitles, library: library) { queuedWorkID = $0 }
         }
     }
 
@@ -400,7 +406,7 @@ struct LocalWorkDetailView: View {
                 .presentationDetents([.large])
         }
         .sheet(isPresented: $isShowingAIQueueSheet) {
-            AISubtitleQueueSheet(localWorkID: id, store: aiSubtitles)
+            AISubtitleQueueSheet(localWorkID: id, store: aiSubtitles, library: source.library)
         }
     }
 
