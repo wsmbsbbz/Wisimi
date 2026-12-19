@@ -84,10 +84,9 @@ struct AIModelCatalogAndTokenizerTests {
         #expect(AIModelCatalog.resolveStatus(slug: "free/audio", in: []) == .unknown)
         #expect(AIModelCatalog.resolveStatus(slug: " ", in: catalog) == .notFoundInCatalog)
         #expect(AIModelCatalog.resolveStatus(slug: "paid/model", in: catalog) == .available(paidModel))
-        #expect(AIModelCatalog.estimatedMultimodalCostText(slug: "free/audio", durationSeconds: 3600, in: catalog) == "免费模型")
-        #expect(AIModelCatalog.estimatedMultimodalCostText(slug: "missing", durationSeconds: 3600, in: catalog) == nil)
-        #expect(AIModelCatalog.estimatedCostText(slug: "paid/model", durationSeconds: 3600, in: catalog) != nil)
-        #expect(AIModelCatalog.estimatedCostText(slug: "micro/model", durationSeconds: 60, in: catalog)?.contains("<$0.001") == true)
+        #expect(AIModelCatalog.resolveStatus(slug: "missing", in: catalog) == .notFoundInCatalog)
+        #expect(paidModel.tokenPriceHint(includingAudio: true) == nil)
+        #expect(microModel.tokenPriceHint(includingAudio: false) == "每百万 Token · 文本输入 $0.2 · 输出 $0.4")
     }
 
     @Test

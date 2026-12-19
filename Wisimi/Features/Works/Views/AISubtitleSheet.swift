@@ -201,23 +201,6 @@ struct AISubtitleSheet: View {
         return isTranslationOnlyMode ? totalDuration > 1800 : totalDuration > 900
     }
 
-    private var estimatedCostDescription: String? {
-        guard totalDuration > 0, accountStore.activeProfile.capabilities.supportsRichModelCatalog else { return nil }
-        let providerID = accountStore.activeProviderID
-        if isTranslationOnlyMode {
-            return AIModelCatalog.estimatedCostText(
-                slug: preferences.effectiveTranslationModelID(for: providerID),
-                durationSeconds: totalDuration,
-                in: modelCatalog
-            )
-        }
-        return AIModelCatalog.estimatedMultimodalCostText(
-            slug: preferences.effectiveMultimodalModelID(for: providerID),
-            durationSeconds: totalDuration,
-            in: modelCatalog
-        )
-    }
-
     var body: some View {
         NavigationStack {
             Form {
@@ -278,8 +261,7 @@ struct AISubtitleSheet: View {
                         ServiceModeOptionRow(
                             mode: mode,
                             isTranslationOnly: isTranslationOnlyMode,
-                            isSelected: serviceMode == mode,
-                            estimatedCost: mode == .cloudAI ? estimatedCostDescription : nil
+                            isSelected: serviceMode == mode
                         ) {
                             serviceMode = mode
                         }
@@ -288,7 +270,7 @@ struct AISubtitleSheet: View {
                     Text(isTranslationOnlyMode ? "选择翻译方式" : "选择生成方式")
                 } footer: {
                     if usesCloudService {
-                        Text("当前预设：\(preferences.translationStyle.displayName) · 可在右上角「AI 设置」调整模型与高级参数。")
+                        Text("当前预设：\(preferences.translationStyle.displayName)。费用以服务商实际计费为准。")
                     } else if isTranslationOnlyMode {
                         Text("需已在系统「设置 > 翻译」中下载对应语言包。")
                     }
@@ -503,7 +485,6 @@ private struct ServiceModeOptionRow: View {
     let mode: AISubtitleServiceMode
     let isTranslationOnly: Bool
     let isSelected: Bool
-    let estimatedCost: String?
     let onSelect: () -> Void
 
     var body: some View {
@@ -515,18 +496,9 @@ private struct ServiceModeOptionRow: View {
                     .padding(.top, 1)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(isTranslationOnly ? mode.translationTitle : mode.displayTitle)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-
-                        if let estimatedCost {
-                            Text(estimatedCost)
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                    }
+                    Text(isTranslationOnly ? mode.translationTitle : mode.displayTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
 
                     Text(isTranslationOnly ? mode.translationDescription : mode.subtitleDescription)
                         .font(.caption)

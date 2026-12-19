@@ -29,8 +29,8 @@ public enum AIMultimodalAudioModelPreset: String, CaseIterable, Codable, Sendabl
 
     public var subtitle: String {
         switch self {
-        case .gemini38Flash: "听译一体，约 $0.25–$0.31/小时，ASMR 稳定对齐"
-        case .gemini4Hydrogen: "听写与意译细腻度最高，约 $0.60/小时"
+        case .gemini38Flash: "听译一体，支持 ASMR 字幕对齐"
+        case .gemini4Hydrogen: "适合注重语气与细节的听译"
         case .custom: "从 OpenRouter 音频多模态目录选择或手填"
         }
     }
@@ -236,38 +236,5 @@ public enum AIModelCatalog {
             return .available(found)
         }
         return .notFoundInCatalog
-    }
-
-    public static func estimatedMultimodalCostText(
-        slug: String,
-        durationSeconds: TimeInterval,
-        in catalog: [AIModelInfo]
-    ) -> String? {
-        guard case .available(let info) = resolveStatus(slug: slug, in: catalog),
-              let usd = info.estimatedMultimodalCostUSD(forDurationSeconds: durationSeconds) else {
-            return nil
-        }
-        return formattedCostText(usd: usd)
-    }
-
-    public static func estimatedCostText(
-        slug: String,
-        durationSeconds: TimeInterval,
-        in catalog: [AIModelInfo]
-    ) -> String? {
-        guard case .available(let info) = resolveStatus(slug: slug, in: catalog),
-              let usd = info.estimatedTranslationCostUSD(forDurationSeconds: durationSeconds) else {
-            return nil
-        }
-        return formattedCostText(usd: usd)
-    }
-
-    private static func formattedCostText(usd: Double) -> String {
-        if usd == 0 { return "免费模型" }
-        let rmb = usd * 7.2
-        if usd < 0.001 {
-            return "预估 <$0.001（约 <¥0.01）"
-        }
-        return String(format: "预估约 $%.3f（约 ¥%.2f）", usd, rmb)
     }
 }

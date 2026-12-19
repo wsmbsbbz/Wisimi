@@ -23,11 +23,57 @@ extension AIRequestTransport {
     func clearCachedResponse(for taskKey: String) async {}
 }
 
+nonisolated struct SubtitleTokenUsage: Equatable {
+    let input: Int?
+    let output: Int?
+    let reasoning: Int?
+    let cached: Int?
+
+    private static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "AISubtitle")
+
+    static func parse(_ data: Data) -> Self? {
+        typealias Object = [String: Any]
+        let payload: Object?
+        do {
+            payload = try JSONSerialization.jsonObject(with: data) as? Object
+        } catch {
+            return nil
+        }
+        guard let usage = (payload?["usage"] as? Object) ?? (payload?["usageMetadata"] as? Object) else { return nil }
+
+        func count(_ name: String, in object: Object? = usage) -> Int? {
+            guard let number = object?[name] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  let value = number as? Int, value >= 0 else { return nil }
+            return value
+        }
+
+        return Self(
+            input: count("input_tokens") ?? count("prompt_tokens") ?? count("promptTokenCount"),
+            output: count("output_tokens") ?? count("completion_tokens") ?? count("candidatesTokenCount"),
+            reasoning: count("reasoning_tokens", in: usage["output_tokens_details"] as? Object)
+                ?? count("reasoning_tokens", in: usage["completion_tokens_details"] as? Object)
+                ?? count("thoughtsTokenCount"),
+            cached: count("cached_tokens", in: usage["input_tokens_details"] as? Object)
+                ?? count("cached_tokens", in: usage["prompt_tokens_details"] as? Object)
+                ?? count("cachedContentTokenCount")
+        )
+    }
+
+    static func log(_ data: Data, key: String) {
+        let usage = parse(data)
+        func value(_ count: Int?) -> String { count.map(String.init) ?? "?" }
+        let counts = "input=\(value(usage?.input)) output=\(value(usage?.output)) reasoning=\(value(usage?.reasoning)) cached=\(value(usage?.cached))"
+        logger.info("Subtitle tokens request=\(key, privacy: .private(mask: .hash)) \(counts, privacy: .public)")
+    }
+}
+
 nonisolated struct DirectAIRequestTransport: AIRequestTransport {
     let session: URLSession
 
     func send(_ request: URLRequest, taskKey: String) async throws -> (Data, URLResponse) {
-        try await AISubtitleNetworkSession.performWithTransientRetry(using: session, request: request)
+        let result = try await AISubtitleNetworkSession.performWithTransientRetry(using: session, request: request)
+        SubtitleTokenUsage.log(result.0, key: taskKey)
+        return result
     }
 }
 
@@ -284,6 +330,9 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
             return (collected, fileURL, pendingWaiters, cancelled)
         }
 
+        if error == nil, let identity {
+            SubtitleTokenUsage.log(data, key: identity.key)
+        }
         if let file = reqFile ?? identity.map({ requestFileURL(for: $0.key, attemptID: $0.attempt) }) {
             Self.removeFileIfExists(file)
         }

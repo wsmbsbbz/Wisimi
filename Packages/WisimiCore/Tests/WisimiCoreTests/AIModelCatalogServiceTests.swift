@@ -66,9 +66,8 @@ struct AIModelCatalogServiceTests {
         )
         #expect(freeModel.supportsTextChat)
         #expect(!freeModel.supportsAudioInput)
-        #expect(freeModel.isFree)
-        #expect(freeModel.hourlyMultimodalSubtitlePriceHint == "免费")
-        #expect(freeModel.hourlyTranslationPriceHint == "免费")
+        #expect(freeModel.tokenPriceHint(includingAudio: true) == "每百万 Token · 文本输入 $0 · 音频输入 $0 · 输出 $0")
+        #expect(freeModel.tokenPriceHint(includingAudio: false) == "每百万 Token · 文本输入 $0 · 输出 $0")
         #expect(freeModel.contextLengthText == "512 ctx")
 
         let microModel = AIModelInfo(
@@ -84,9 +83,8 @@ struct AIModelCatalogServiceTests {
         )
         #expect(microModel.supportsTextChat)
         #expect(microModel.supportsAudioInput)
-        #expect(!microModel.isFree)
-        #expect(microModel.hourlyMultimodalSubtitlePriceHint == "约 <$0.001/小时")
-        #expect(microModel.hourlyTranslationPriceHint == "约 <$0.001/小时")
+        #expect(microModel.tokenPriceHint(includingAudio: true) == nil)
+        #expect(microModel.tokenPriceHint(includingAudio: false) == "每百万 Token · 文本输入 $0.001 · 输出 $0.001")
         #expect(microModel.contextLengthText == "32K ctx")
 
         let milliModel = AIModelInfo(
@@ -100,8 +98,8 @@ struct AIModelCatalogServiceTests {
             outputModalities: ["text"],
             supportedParameters: []
         )
-        #expect(milliModel.hourlyMultimodalSubtitlePriceHint == "约 $0.008/小时")
-        #expect(milliModel.hourlyTranslationPriceHint == "约 $0.002/小时")
+        #expect(milliModel.tokenPriceHint(includingAudio: true) == "每百万 Token · 文本输入 $0.05 · 音频输入 $0.05 · 输出 $0.1")
+        #expect(milliModel.tokenPriceHint(includingAudio: false) == "每百万 Token · 文本输入 $0.05 · 输出 $0.1")
         #expect(milliModel.contextLengthText == "2M ctx")
 
         let unpriced = AIModelInfo(
@@ -116,9 +114,8 @@ struct AIModelCatalogServiceTests {
             supportedParameters: []
         )
         #expect(!unpriced.supportsTextChat)
-        #expect(!unpriced.isFree)
-        #expect(unpriced.hourlyMultimodalSubtitlePriceHint == nil)
-        #expect(unpriced.hourlyTranslationPriceHint == nil)
+        #expect(unpriced.tokenPriceHint(includingAudio: true) == nil)
+        #expect(unpriced.tokenPriceHint(includingAudio: false) == nil)
         #expect(unpriced.contextLengthText == nil)
     }
 
@@ -192,7 +189,7 @@ struct AIModelCatalogServiceTests {
         #expect(customModels.map(\.id) == ["deepseek-chat", "gpt-4o"])
         #expect(customModels[0].name == "deepseek-chat")
         #expect(customModels[0].supportsTextChat)
-        #expect(!customModels[0].isFree)
+        #expect(customModels[0].tokenPriceHint(includingAudio: false) == nil)
         #expect(await cachedService.cachedModels(for: .openRouterDefault) == fetched)
     }
 }
