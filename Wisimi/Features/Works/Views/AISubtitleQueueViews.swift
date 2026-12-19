@@ -58,6 +58,7 @@ struct AISubtitleCompactBanner: View {
                 }
             }
             .background(.regularMaterial, in: .rect(cornerRadius: 14))
+            .clipShape(.rect(cornerRadius: 14))
             .overlay {
                 RoundedRectangle(cornerRadius: 14)
                     .strokeBorder(.quaternary, lineWidth: 0.5)
