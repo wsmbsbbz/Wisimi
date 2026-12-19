@@ -1723,7 +1723,9 @@ struct AISubtitleTests {
         // Returning to foreground auto-resumes track1 (systemSuspended) while keeping track2 (userInitiated) paused
         await gatedTranscriber.releaseGate()
         store.handleAppDidBecomeActive()
-        try await waitUntil { store.jobs.first(where: { $0.id == job1ID })?.status == .completed }
+        try await waitUntil {
+            store.jobs.first(where: { $0.id == job1ID })?.status == .completed && store.processingTask == nil
+        }
 
         let finalJob2 = try #require(store.jobs.first(where: { $0.id == job2ID }))
         #expect(finalJob2.status == .paused)
@@ -1767,7 +1769,7 @@ struct AISubtitleTests {
         #expect(cloudStore.jobs.first?.status == .paused)
         await failingCloudEngine.switchToSuccess([SubtitleLine(start: 0, end: 2, originalText: "おかえり", translatedText: "欢迎回来")])
         readinessGates.withLock { $0.removeFirst() }.resume(returning: true)
-        try await waitUntil { cloudStore.jobs.first?.status == .completed }
+        try await waitUntil { cloudStore.jobs.first?.status == .completed && cloudStore.processingTask == nil }
         #expect(bgStub.completedNotifications.count == 2)
 
         // Playback stopping while active triggers grace window hook
