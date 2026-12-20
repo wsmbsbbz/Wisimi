@@ -150,8 +150,12 @@ private struct AINarrationSettingsSection: View {
         switch settings.model {
         case .edge:
             "免费兜底，使用固定晓晓音色并支持基础语速调整。"
-        case .minimaxTurbo:
-            "支持 6 种 ASMR 女音与语速调整。"
+        case .fishS3ProFree:
+            "OpenRouter 免费层（无 SLA 保障），已预设轻柔耳语指令，支持语速调整。"
+        case .qwenAudioFlash:
+            "高性价比中文旁白（龙安风月），已预设轻声细语指令，支持语速调整。"
+        case .seedTTS3:
+            "支持 3 种实测 ASMR 女声与语速调整；「柔美女友」预设轻柔耳语指令。"
         }
     }
 

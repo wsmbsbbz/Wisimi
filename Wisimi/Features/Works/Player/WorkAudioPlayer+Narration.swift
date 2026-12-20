@@ -38,10 +38,24 @@ extension WorkAudioPlayer {
         let subtitle = subtitles[currentSubtitleIndex]
         let text = subtitle.narrationText
         guard !text.isEmpty else {
+            let skipKey = "\(currentTrack.id)|\(subtitle.id)"
+            if lastSkippedNarrationKey != skipKey {
+                lastSkippedNarrationKey = skipKey
+                let hasTranslation = subtitle.translatedText?.isEmpty == false
+                let rawText = (hasTranslation ? subtitle.translatedText : nil) ?? subtitle.originalText
+                if !rawText.isEmpty {
+                    DiagnosticLogService.shared.record(
+                        level: .debug,
+                        category: "TTSNarration",
+                        message: "skipEmptyAfterClean rawChars=\(rawText.count) hasTranslation=\(hasTranslation)"
+                    )
+                }
+            }
             stopNarration(clearLast: true)
             setNarrationState(.enabled)
             return
         }
+        lastSkippedNarrationKey = nil
 
         let synthesisRequest = narrationSettings.synthesisRequest(text: text)
         let narrationID = "\(currentTrack.id)|\(subtitle.start)|\(TTSCache.fingerprint(for: synthesisRequest))"

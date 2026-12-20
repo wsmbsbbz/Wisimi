@@ -30,8 +30,8 @@ Wisimi 专注于为移动端 ASMR 聆听提供更顺滑的原生体验：在兼�
 
 ### 1. AI 中文实时旁白
 - **开箱即用**：读取 VTT / LRC 字幕，在播放原声的同时叠加中文 TTS 旁白（免费方案基于 Edge 语音服务）。
-- **进阶音色支持**：支持填写个人 OpenRouter Token，调用 `minimax/speech-2.8-turbo`、`minimax/speech-2.8-hd` 与 `google/gemini-3.1-flash-tts-preview`。
-- **精细化听感控制**：MiniMax 仅精选 6 种适合 ASMR 的女声，支持 0.5x–2.0x 语速、表达预设，以及句内停顿、呼吸、叹息、哼唱等自然效果；OpenRouter 异常时自动回退免费服务。
+- **进阶音色支持**：支持填写个人 OpenRouter Token，调用 `fish-audio/s3-pro:free`（免费）、`qwen/qwen-audio-3.1-tts-flash`（高性价比）与 `bytedance-seed/seed-tts-3-0`（ASMR 音色）。
+- **精细化听感控制**：Seed-TTS 3.0 精选 3 种实测 ASMR 女声（含「柔美女友」轻柔耳语预设），Qwen 与 Fish Audio S3 Pro 预设轻声细语指令，支持 0.5x–2.0x 语速；OpenRouter 异常时自动回退 Edge 免费服务。
 
 ### 2. 原生影音播放与字幕交互
 - **音视频混合队列**：同目录内的音频与 MP4 视频自动组成连续播放队列，支持上一首 / 下一首、精确进度拖动、断点续播与锁屏后台控制。

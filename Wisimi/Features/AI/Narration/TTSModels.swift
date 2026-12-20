@@ -10,6 +10,13 @@ enum TTSProviderID: String {
 struct TTSVoice: Identifiable, Hashable {
     let id: String
     let displayName: String
+    let instructions: String?
+
+    init(id: String, displayName: String, instructions: String? = nil) {
+        self.id = id
+        self.displayName = displayName
+        self.instructions = instructions
+    }
 }
 
 struct TTSModelCapabilities {
@@ -22,7 +29,9 @@ struct TTSModelCapabilities {
 
 enum TTSModelID: String, CaseIterable, Identifiable {
     case edge = "edge/zh-CN-XiaoxiaoNeural"
-    case minimaxTurbo = "minimax/speech-2.8-turbo"
+    case fishS3ProFree = "fish-audio/s3-pro:free"
+    case qwenAudioFlash = "qwen/qwen-audio-3.1-tts-flash"
+    case seedTTS3 = "bytedance-seed/seed-tts-3-0"
 
     var id: String { rawValue }
     var provider: TTSProviderID { self == .edge ? .edge : .openRouter }
@@ -30,7 +39,9 @@ enum TTSModelID: String, CaseIterable, Identifiable {
     var displayName: String {
         switch self {
         case .edge: "Edge 中文晓晓（免费兜底）"
-        case .minimaxTurbo: "MiniMax Speech 2.8 Turbo"
+        case .fishS3ProFree: "Fish Audio S3 Pro（免费）"
+        case .qwenAudioFlash: "Qwen Audio 3.1 Flash（高性价比）"
+        case .seedTTS3: "Seed-TTS 3.0（ASMR 音色）"
         }
     }
 
@@ -41,15 +52,44 @@ enum TTSModelID: String, CaseIterable, Identifiable {
                 voices: [TTSVoice(id: "zh-CN-XiaoxiaoNeural", displayName: "晓晓")],
                 speechRateRange: 1...1.25
             )
-        case .minimaxTurbo:
+        case .fishS3ProFree:
             TTSModelCapabilities(
                 voices: [
-                    TTSVoice(id: "female-shaonv", displayName: "少女声"),
-                    TTSVoice(id: "Chinese (Mandarin)_Soft_Girl", displayName: "轻柔女声"),
-                    TTSVoice(id: "Chinese (Mandarin)_BashfulGirl", displayName: "害羞女声"),
-                    TTSVoice(id: "Chinese (Mandarin)_Warm_Girl", displayName: "温暖女声"),
-                    TTSVoice(id: "Chinese (Mandarin)_Laid_BackGirl", displayName: "慵懒女声"),
-                    TTSVoice(id: "English_Whispering_girl", displayName: "耳语女声（实验性）")
+                    TTSVoice(
+                        id: "",
+                        displayName: "默认",
+                        instructions: "soft, gentle, intimate whisper in Mandarin Chinese"
+                    )
+                ],
+                speechRateRange: 0.5...2
+            )
+        case .qwenAudioFlash:
+            TTSModelCapabilities(
+                voices: [
+                    TTSVoice(
+                        id: "longanfengyue_v3.1",
+                        displayName: "龙安风月",
+                        instructions: "轻声细语，温柔贴耳，节奏舒缓，避免播音腔。"
+                    )
+                ],
+                speechRateRange: 0.5...2
+            )
+        case .seedTTS3:
+            TTSModelCapabilities(
+                voices: [
+                    TTSVoice(
+                        id: "multi_female_asmrerikoh_v3_uranus_bigtts",
+                        displayName: "ASMR 轻柔女声"
+                    ),
+                    TTSVoice(
+                        id: "multi_female_roumeinvyou_v3_uranus_bigtts",
+                        displayName: "柔美女友",
+                        instructions: "请用贴耳轻柔、舒缓温暖的中文耳语感朗读，语速自然略慢。"
+                    ),
+                    TTSVoice(
+                        id: "multi_female_wenrouxiaoya_v3_uranus_bigtts",
+                        displayName: "温柔小雅"
+                    )
                 ],
                 speechRateRange: 0.5...2
             )
@@ -68,16 +108,15 @@ enum TTSModelID: String, CaseIterable, Identifiable {
         return min(max(speechRate, range.lowerBound), range.upperBound)
     }
 
-    func normalizedVoiceID(_ voiceID: String) -> String {
-        voices.contains(where: { $0.id == voiceID }) ? voiceID : defaultVoiceID
+    func normalizedVoice(_ voiceID: String) -> TTSVoice {
+        voices.first(where: { $0.id == voiceID }) ?? voices[0]
     }
 
-    var adapterMappingVersion: Int {
-        switch self {
-        case .edge: 1
-        case .minimaxTurbo: 2
-        }
+    func normalizedVoiceID(_ voiceID: String) -> String {
+        normalizedVoice(voiceID).id
     }
+
+    var adapterMappingVersion: Int { 1 }
 }
 
 struct TTSSynthesisConfiguration: Equatable {
@@ -104,12 +143,14 @@ struct TTSSynthesisRequest: Hashable {
     let text: String
     let speechRate: Double
 
-    var normalizedVoiceID: String { model.normalizedVoiceID(voiceID) }
+    var effectiveVoice: TTSVoice { model.normalizedVoice(voiceID) }
+    var normalizedVoiceID: String { effectiveVoice.id }
     var effectiveSpeechRate: Double { model.normalizedSpeechRate(speechRate) }
+    var effectiveInstructions: String? { effectiveVoice.instructions }
 }
 
 enum TTSCache {
-    private static let schemaVersion = 5
+    private static let schemaVersion = 6
 
     static func fingerprint(for request: TTSSynthesisRequest) -> String {
         let components = [
@@ -118,6 +159,7 @@ enum TTSCache {
             "model:\(request.model.rawValue)",
             "mapping:\(request.model.adapterMappingVersion)",
             "voice:\(request.normalizedVoiceID)",
+            "instructions:\(request.effectiveInstructions ?? "")",
             "text:\(request.text)",
             "rate:\(String(format: "%.2f", request.effectiveSpeechRate))"
         ].joined(separator: "\n")

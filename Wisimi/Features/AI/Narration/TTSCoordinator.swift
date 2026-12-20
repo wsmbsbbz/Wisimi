@@ -1,4 +1,5 @@
 import Foundation
+import WisimiCore
 
 /// Owns synthesis jobs and session results; playback owns the audio clock.
 @MainActor
@@ -89,16 +90,26 @@ final class TTSCoordinator {
 
     private func resolveAudio(for request: TTSSynthesisRequest, credential: String?, generation id: UUID) async throws -> Audio {
         try checkActive(id)
-        if let url = cached(request) { return Audio(url: url, notice: nil) }
+        if let url = cached(request) {
+            DiagnosticLogService.shared.record(
+                level: .debug,
+                category: "TTSCoordinator",
+                message: "cacheHit model=\(request.model.rawValue) chars=\(request.text.count)"
+            )
+            return Audio(url: url, notice: nil)
+        }
         if request.model == .edge {
             return Audio(url: try await generate(request, using: edge, credential: nil, generation: id), notice: nil)
         }
 
         let message: String
+        let fallbackReason: String
         if credential?.isEmpty != false {
             message = TTSSynthesisError.missingCredential.localizedDescription
+            fallbackReason = "missingCredential"
         } else if session.isCircuitOpen {
-            message = "付费语音旁白已在本次播放中暂停，旁白将使用 Edge TTS"
+            message = "OpenRouter 语音旁白已在本次播放中暂停，旁白将使用 Edge TTS"
+            fallbackReason = "circuitOpen"
         } else {
             var failure = TTSSynthesisError.transport
             for attempt in 0..<TTSRetryPolicy.maximumAttempts {
@@ -115,10 +126,16 @@ final class TTSCoordinator {
                 }
             }
             session.recordFailure(failure)
+            fallbackReason = "\(failure)|circuitOpen=\(session.isCircuitOpen)"
             message = failure.isTransient && session.isCircuitOpen
-                ? "付费语音旁白连续失败，已在本次播放中暂停并使用 Edge TTS"
+                ? "OpenRouter 语音旁白连续失败，已在本次播放中暂停并使用 Edge TTS"
                 : failure.localizedDescription
         }
+        DiagnosticLogService.shared.record(
+            level: .notice,
+            category: "TTSCoordinator",
+            message: "fallback model=\(request.model.rawValue) chars=\(request.text.count) reason=\(fallbackReason)"
+        )
         let fallback = edgeRequest(for: request)
         let url: URL
         if let existing = cached(fallback) {

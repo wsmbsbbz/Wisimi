@@ -41,6 +41,19 @@ struct WisimiCoreTests {
         #expect(SubtitleDisplayMode.bilingual.next == .chineseOnly)
         #expect(SubtitleDisplayMode.chineseOnly.next == .originalOnly)
         #expect(SubtitleDisplayMode.originalOnly.next == .bilingual)
+
+        #expect(SubtitleLine.cleanedForNarration("今天（轻声（笑））过得好吗") == "今天过得好吗")
+        #expect(SubtitleLine.cleanedForNarration("别紧张(吐息）马上就好（小声)") == "别紧张马上就好")
+        #expect(SubtitleLine.cleanedForNarration("【环境音[雨声]】欢迎回来") == "欢迎回来")
+        #expect(SubtitleLine.cleanedForNarration("嗯*轻笑*这样好吗＊呼气＊") == "嗯这样好吗")
+        #expect(SubtitleLine.cleanedForNarration("hello (laugh) world") == "hello world")
+        #expect(SubtitleLine.cleanedForNarration("café au lait") == "café au lait")
+        #expect(SubtitleLine.cleanedForNarration("hello — world") == "hello — world")
+        #expect(SubtitleLine.cleanedForNarration("I love 你好") == "I love 你好")
+        #expect(SubtitleLine.cleanedForNarration("（吐息）") == "")
+        #expect(SubtitleLine.cleanedForNarration("…… —— 、。") == "")
+        #expect(SubtitleLine.cleanedForNarration("...") == "")
+        #expect(SubtitleLine.cleanedForNarration("（没闭合") == "（没闭合")
     }
 
     @Test func subtitleParserSRT() {
