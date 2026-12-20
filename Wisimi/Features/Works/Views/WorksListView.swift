@@ -7,6 +7,7 @@ struct WorksListView: View {
     private let player: WorkAudioPlayer
     private let auth: AuthSession
     private let narrationSettings: AINarrationSettings
+    private let diagnosticLogService: DiagnosticLogService
     private let browser: WorksBrowserState
     @State private var path: [WorksRoute] = []
     @State private var showsLocalLibrary = false
@@ -37,6 +38,7 @@ struct WorksListView: View {
         self.player = runtime.player
         self.auth = runtime.auth
         self.narrationSettings = runtime.narrationSettings
+        self.diagnosticLogService = runtime.diagnosticLogService
         self.browser = runtime.browser
         #if DEBUG
         _path = State(initialValue: runtime.debugInitialState.path)
@@ -102,8 +104,8 @@ struct WorksListView: View {
                     .presentationDetents([.large])
             }
             .sheet(isPresented: $isAboutPresented) {
-                AboutWisimiView()
-                    .presentationDetents([.medium, .large])
+                AboutWisimiView(diagnosticLogService: diagnosticLogService)
+                    .presentationDetents([.large])
             }
         }
         .environment(\.miniPlayerBottomInset, shouldShowMiniPlayer ? miniPlayerHeight : 0)

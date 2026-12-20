@@ -425,9 +425,11 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
     }
 
     private static func logDiagnostic(_ message: String) {
-        let line = "[AISubtitle] \(message)\n"
+        let safeMessage = DiagnosticRedactor.redact(message)
+        let line = "[AISubtitle] \(safeMessage)\n"
         fputs(line, stderr)
         logger.notice("\(line, privacy: .public)")
+        DiagnosticLogService.shared.record(level: .notice, category: "AISubtitle", message: safeMessage)
     }
 
     private static func responsePreview(_ data: Data) -> String {

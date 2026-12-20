@@ -269,7 +269,9 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
                 // Keep running when audio playback is keeping the app alive, or when a
                 // background-managed OpenRouter URLSession task is waiting for nsurlsessiond wakeup.
                 if self.hasContinuedTask || (self.isAudioPlaybackActive?() ?? false) || !(self.shouldSuspendOnExpire?() ?? true) {
-                    Self.logger.debug("Grace window expired; keeping background-managed or playback-active work alive")
+                    let msg = "Grace window expired; keeping background-managed or playback-active work alive"
+                    Self.logger.debug("\(msg, privacy: .public)")
+                    DiagnosticLogService.shared.record(level: .debug, category: "AISubtitleBackground", message: msg)
                     self.endUIBackgroundTask()
                     return
                 }
@@ -322,7 +324,9 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
                 if Task.isCancelled { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier) }
             } catch {
                 if self?.pendingTaskIdentifier == identifier { self?.pendingTaskIdentifier = nil }
-                Self.logger.notice("持续处理不可用，沿用后台宽限期：\(error.localizedDescription)")
+                let msg = "持续处理不可用，沿用后台宽限期：\(error.localizedDescription)"
+                Self.logger.notice("\(msg, privacy: .public)")
+                DiagnosticLogService.shared.record(level: .notice, category: "AISubtitleBackground", message: msg)
             }
         }
     }

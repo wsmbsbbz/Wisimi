@@ -2,6 +2,7 @@ import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
+import WisimiCore
 
 struct WisimiAppMetadata: Equatable, Sendable {
     static let defaultRepositoryURLString = "https://github.com/wsmbsbbz/Wisimi"
@@ -43,12 +44,47 @@ struct WisimiAppMetadata: Equatable, Sendable {
     }
 }
 
+private struct ExportedDiagnosticFile: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 struct AboutWisimiView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.aiProviderAccountStore) private var accountStore
     private let metadata: WisimiAppMetadata
+    private let diagnosticLogService: DiagnosticLogService
 
-    init(metadata: WisimiAppMetadata = WisimiAppMetadata()) {
+    @State private var logByteCount = 0
+    @State private var isExporting = false
+    @State private var exportedFile: ExportedDiagnosticFile?
+    @State private var exportErrorMessage: String?
+
+    init(
+        metadata: WisimiAppMetadata = WisimiAppMetadata(),
+        diagnosticLogService: DiagnosticLogService
+    ) {
         self.metadata = metadata
+        self.diagnosticLogService = diagnosticLogService
+    }
+
+    private var activeProviderLabel: String {
+        accountStore.activeProfile.displayName
+    }
+
+    private var feedbackURL: URL? {
+        DiagnosticLogService.feedbackIssueURL(
+            repositoryURLString: metadata.repositoryURL?.absoluteString ?? WisimiAppMetadata.defaultRepositoryURLString,
+            appName: metadata.name,
+            version: metadata.version,
+            build: metadata.build,
+            activeProvider: activeProviderLabel
+        )
+    }
+
+    private var formattedLogSize: String {
+        guard logByteCount > 0 else { return "0 KB" }
+        return ByteCountFormatter.string(fromByteCount: Int64(logByteCount), countStyle: .file)
     }
 
     var body: some View {
@@ -56,6 +92,7 @@ struct AboutWisimiView: View {
             Form {
                 headerSection
                 projectSection
+                diagnosticsSection
             }
             .navigationTitle("关于 Wisimi")
             .navigationBarTitleDisplayMode(.inline)
@@ -63,6 +100,20 @@ struct AboutWisimiView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { dismiss() }
                 }
+            }
+            .task {
+                logByteCount = await diagnosticLogService.persistedByteCount()
+            }
+            .sheet(item: $exportedFile) { item in
+                DiagnosticShareSheet(items: [item.url])
+            }
+            .alert("导出失败", isPresented: Binding(
+                get: { exportErrorMessage != nil },
+                set: { if !$0 { exportErrorMessage = nil } }
+            )) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(exportErrorMessage ?? "")
             }
         }
     }
@@ -111,6 +162,90 @@ struct AboutWisimiView: View {
         }
     }
 
+    private var diagnosticsSection: some View {
+        Section {
+            Button {
+                exportLogs()
+            } label: {
+                HStack {
+                    Label("导出排障日志", systemImage: "square.and.arrow.up")
+                    Spacer()
+                    if isExporting {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
+            }
+            .disabled(isExporting)
+            .accessibilityHint("生成包含环境摘要与近期关键日志的脱敏文件")
+
+            if let feedbackURL {
+                Link(destination: feedbackURL) {
+                    HStack {
+                        Label("提交问题反馈", systemImage: "exclamationmark.bubble")
+                        Spacer()
+                        Text("GitHub Issues")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Image(systemName: "arrow.up.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .tint(.primary)
+                .accessibilityHint("在浏览器中打开 GitHub Issues 并预填环境信息")
+            }
+
+            Button(role: .destructive) {
+                clearLogs()
+            } label: {
+                HStack {
+                    Label("清空本地日志", systemImage: "trash")
+                        .foregroundStyle(logByteCount == 0 ? Color.secondary : Color.red)
+                    Spacer()
+                    Text(formattedLogSize)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+            .disabled(logByteCount == 0 || isExporting)
+        } header: {
+            Text("排障与反馈")
+        } footer: {
+            Text("日志仅保存于本机（上限约 512 KB），导出前自动脱敏 API Key、Token 与本地路径，不包含音频或字幕正文。")
+        }
+    }
+
+    private func exportLogs() {
+        guard !isExporting else { return }
+        isExporting = true
+        let metadata = self.metadata
+        let activeProvider = self.activeProviderLabel
+        Task {
+            defer { isExporting = false }
+            do {
+                let url = try await diagnosticLogService.prepareExportFile(
+                    appName: metadata.name,
+                    version: metadata.version,
+                    build: metadata.build,
+                    activeProvider: activeProvider
+                )
+                exportedFile = ExportedDiagnosticFile(url: url)
+                logByteCount = await diagnosticLogService.persistedByteCount()
+            } catch {
+                exportErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func clearLogs() {
+        Task {
+            await diagnosticLogService.clearLogs()
+            logByteCount = await diagnosticLogService.persistedByteCount()
+        }
+    }
+
     @ViewBuilder
     private var appIconView: some View {
         if let iconImage = Self.loadAppIcon() {
@@ -139,4 +274,14 @@ struct AboutWisimiView: View {
         }
         return UIImage(named: lastName, in: bundle, with: nil)
     }
+}
+
+private struct DiagnosticShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

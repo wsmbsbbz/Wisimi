@@ -5,6 +5,7 @@ final class WisimiAppRuntime {
     let client: ASMRClient
     let source: WorkSource
     let narrationSettings: AINarrationSettings
+    let diagnosticLogService: DiagnosticLogService
     let browser: WorksBrowserState
     let player: WorkAudioPlayer
     let auth: AuthSession
@@ -33,6 +34,7 @@ final class WisimiAppRuntime {
         self.client = client
         self.source = source
         self.narrationSettings = narrationSettings
+        self.diagnosticLogService = .shared
         self.browser = browser
         self.player = player
         self.auth = AuthSession(client: client)

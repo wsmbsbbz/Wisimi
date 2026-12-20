@@ -45,7 +45,9 @@ final class PlaybackSnapshotStore {
             let snapshot = try JSONDecoder().decode(PlaybackSnapshot.self, from: data)
             return (snapshot, data)
         } catch {
-            Self.logger.warning("解析播放进度快照失败，已忽略：\(error.localizedDescription, privacy: .public)")
+            let msg = "解析播放进度快照失败，已忽略：\(error.localizedDescription)"
+            Self.logger.warning("\(msg, privacy: .public)")
+            DiagnosticLogService.shared.record(level: .warning, category: "PlaybackSnapshotStore", message: msg)
             return nil
         }
     }
@@ -59,7 +61,9 @@ final class PlaybackSnapshotStore {
             let data = try JSONEncoder().encode(snapshot)
             defaults.set(data, forKey: key)
         } catch {
-            Self.logger.error("编码播放进度快照失败：\(error.localizedDescription, privacy: .public)")
+            let msg = "编码播放进度快照失败：\(error.localizedDescription)"
+            Self.logger.error("\(msg, privacy: .public)")
+            DiagnosticLogService.shared.record(level: .error, category: "PlaybackSnapshotStore", message: msg)
         }
     }
 
