@@ -3,7 +3,7 @@ import Foundation
 public enum SubtitleCueSegmenter {
     public static let maxCJKCharacters = 28
     public static let maxCueDuration: TimeInterval = 6.5
-    public static let minCueDuration: TimeInterval = 0.3
+    public static let minCueDuration: TimeInterval = SubtitlePostProcessor.minCueDuration
 
     /// Merges adjacent chunks when an overlap bridge was used, keeping interior (more complete) cues on duplicate matches.
     public static func deduplicateOverlap(
@@ -239,11 +239,7 @@ public enum SubtitleCueSegmenter {
     }
 
     private static func normalizedKey(_ text: String) -> String {
-        String(text.lowercased().unicodeScalars.filter {
-            !CharacterSet.punctuationCharacters.contains($0) &&
-            !CharacterSet.symbols.contains($0) &&
-            !CharacterSet.whitespacesAndNewlines.contains($0)
-        })
+        SubtitlePostProcessor.comparisonKey(text)
     }
 
     private static func splitTextIntoBalancedClauses(
@@ -328,12 +324,6 @@ public enum SubtitleCueSegmenter {
     }
 
     private static func joinClauses(_ a: String, _ b: String) -> String {
-        guard let last = a.unicodeScalars.last, let first = b.unicodeScalars.first else {
-            return a + b
-        }
-        if last.isASCII && first.isASCII {
-            return "\(a) \(b)"
-        }
-        return a + b
+        SubtitlePostProcessor.joinFragments(a, b)
     }
 }

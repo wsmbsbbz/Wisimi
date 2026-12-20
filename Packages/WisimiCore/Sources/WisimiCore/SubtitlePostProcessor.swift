@@ -102,7 +102,7 @@ public enum SubtitlePostProcessor {
         return merged
     }
 
-    private static func joinFragments(_ first: String, _ second: String) -> String {
+    static func joinFragments(_ first: String, _ second: String) -> String {
         guard let firstLast = first.unicodeScalars.last, let secondFirst = second.unicodeScalars.first else {
             return first + second
         }
@@ -112,7 +112,7 @@ public enum SubtitlePostProcessor {
         return first + second
     }
 
-    private static func comparisonKey(_ text: String) -> String {
+    static func comparisonKey(_ text: String) -> String {
         String(text.lowercased().unicodeScalars.filter {
             !CharacterSet.punctuationCharacters.contains($0) &&
             !CharacterSet.symbols.contains($0) &&

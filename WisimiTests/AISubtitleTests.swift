@@ -911,7 +911,7 @@ struct AISubtitleTests {
         #expect(prefs.defaultServiceMode == .onDeviceOffline)
         #expect(prefs.defaultTranslationEngine == .appleOffline)
         #expect(prefs.translationModelPreset == .deepseekChat)
-        #expect(prefs.effectiveTranslationModelID == "deepseek/deepseek-chat")
+        #expect(prefs.effectiveTranslationModelID(for: .openRouter) == "deepseek/deepseek-chat")
         #expect(prefs.temperature == 0.2)
 
         prefs.defaultServiceMode = .cloudAI
@@ -922,7 +922,7 @@ struct AISubtitleTests {
 
         prefs.applySelectedModelSlug("meta-llama/llama-3.3-70b-instruct")
         #expect(prefs.translationModelPreset == .custom)
-        #expect(prefs.effectiveTranslationModelID == "meta-llama/llama-3.3-70b-instruct")
+        #expect(prefs.effectiveTranslationModelID(for: .openRouter) == "meta-llama/llama-3.3-70b-instruct")
 
         prefs.temperature = 5.0
         #expect(prefs.temperature == 0.7)
@@ -936,7 +936,7 @@ struct AISubtitleTests {
 
         let restored = AISubtitlePreferences(defaults: defaults)
         #expect(restored.defaultTranslationEngine == .cloudAI)
-        #expect(restored.effectiveTranslationModelID == "meta-llama/llama-3.3-70b-instruct")
+        #expect(restored.effectiveTranslationModelID(for: .openRouter) == "meta-llama/llama-3.3-70b-instruct")
         #expect(restored.effectiveTranslationModelID(for: .customOpenAI) == "gpt-4o-mini")
         #expect(restored.effectiveMultimodalModelID(for: .customOpenAI) == "gpt-4o-audio-preview")
         #expect(restored.translationOptions(for: .customOpenAI).providerID == .customOpenAI)
@@ -1359,7 +1359,6 @@ struct AISubtitleTests {
         do {
             _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
                 data: reversedBraces,
-                chunkDuration: 10,
                 expectTranslation: false
             )
             Issue.record("Reversed braces should fail JSON decoding without crashing")
@@ -1372,7 +1371,6 @@ struct AISubtitleTests {
         do {
             _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
                 data: blockedWithBoolCode,
-                chunkDuration: 10,
                 expectTranslation: true
             )
             Issue.record("content_filter should throw blocked error even with non-string error fields")
@@ -1385,7 +1383,6 @@ struct AISubtitleTests {
         do {
             _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
                 data: nullPartContent,
-                chunkDuration: 10,
                 expectTranslation: false
             )
             Issue.record("[null] content should report malformedResponse")
@@ -1432,13 +1429,13 @@ struct AISubtitleTests {
         prefs.keepScreenAwake = true
         #expect(AISubtitlePreferences(defaults: defaults).keepScreenAwake)
         #expect(prefs.defaultASREngine == .appleOffline)
-        #expect(prefs.effectiveMultimodalModelID == "google/gemini-3.8-flash")
+        #expect(prefs.effectiveMultimodalModelID(for: .openRouter) == "google/gemini-3.8-flash")
         prefs.defaultASREngine = .cloudAI
         prefs.applySelectedMultimodalModelSlug("google/gemini-4-hydrogen")
         let restored = AISubtitlePreferences(defaults: defaults)
         #expect(restored.defaultASREngine == .cloudAI)
         #expect(restored.multimodalModelPreset == .gemini4Hydrogen)
-        #expect(restored.effectiveMultimodalModelID == "google/gemini-4-hydrogen")
+        #expect(restored.effectiveMultimodalModelID(for: .openRouter) == "google/gemini-4-hydrogen")
 
         // AISubtitleStore dispatches .cloudAI jobs to multimodalEngine in single pass (zero calls to appleTranscriber/translator)
         let importInput = root.appendingPathComponent("input/作品", isDirectory: true)
@@ -1924,7 +1921,6 @@ struct AISubtitleTests {
         do {
             _ = try adapter.parseResponse(
                 data: Data(#"{"choices":[]}"#.utf8),
-                chunkDuration: 20,
                 expectTranslation: true
             )
             Issue.record("Expected malformedResponse")
@@ -1949,7 +1945,6 @@ struct AISubtitleTests {
         do {
             _ = try adapter.parseResponse(
                 data: Data(blockedJSON.utf8),
-                chunkDuration: 20,
                 expectTranslation: true
             )
             Issue.record("Expected blocked error")
@@ -1962,7 +1957,6 @@ struct AISubtitleTests {
         do {
             _ = try adapter.parseResponse(
                 data: Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"   "}}]}"#.utf8),
-                chunkDuration: 20,
                 expectTranslation: false
             )
             Issue.record("Expected malformedResponse for empty content")
@@ -1987,7 +1981,6 @@ struct AISubtitleTests {
         """
         let parsed = try adapter.parseResponse(
             data: Data(fencedJSON.utf8),
-            chunkDuration: 20,
             expectTranslation: true
         )
         #expect(parsed.count == 2)
@@ -2006,7 +1999,6 @@ struct AISubtitleTests {
         do {
             _ = try adapter.parseResponse(
                 data: Data(zhRefusalJSON.utf8),
-                chunkDuration: 20,
                 expectTranslation: true
             )
             Issue.record("Expected blocked error on zh refusal")

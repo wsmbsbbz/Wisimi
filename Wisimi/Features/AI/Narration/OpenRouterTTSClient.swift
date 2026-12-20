@@ -52,13 +52,12 @@ final class OpenRouterTTSClient: TTSProviderSynthesizing {
             responseFormat: "mp3",
             speed: synthesis.model.supportsSpeechRate ? synthesis.effectiveSpeechRate : nil
         )
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 45
-        request.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
-        return request
+        return try AICloudRequestHelper.makeBearerJSONPost(
+            url: endpoint,
+            bearerToken: credential,
+            timeoutInterval: 45,
+            body: JSONEncoder().encode(body)
+        )
     }
 
     static func error(for statusCode: Int, responseBody: Data? = nil) -> TTSSynthesisError {

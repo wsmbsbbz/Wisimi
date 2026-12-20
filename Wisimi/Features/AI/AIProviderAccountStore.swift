@@ -181,25 +181,12 @@ final class AIProviderAccountStore {
         candidateToken: String? = nil
     ) async {
         let targetProvider = providerID ?? activeProviderID
-        let resolvedToken: String
-        let hasNewToken: Bool
-
-        let trimmedCandidate = candidateToken?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let trimmedCandidate, !trimmedCandidate.isEmpty {
-            resolvedToken = trimmedCandidate
-            hasNewToken = true
-        } else {
-            do {
-                guard let stored = try credentialStore.load(for: targetProvider), !stored.isEmpty else {
-                    validationState = .invalid("请先输入 \(targetProvider.displayName) API Key")
-                    return
-                }
-                resolvedToken = stored
-                hasNewToken = false
-            } catch {
-                validationState = .invalid(error.userFacingMessage)
-                return
-            }
+        guard let (resolvedToken, hasNewToken) = resolveToken(
+            for: targetProvider,
+            candidate: candidateToken,
+            missingMessage: "请先输入 \(targetProvider.displayName) API Key"
+        ) else {
+            return
         }
 
         validationState = .verifying
@@ -259,24 +246,12 @@ final class AIProviderAccountStore {
             return
         }
 
-        let resolvedToken: String
-        let hasNewToken: Bool
-        let trimmedCandidate = candidateToken?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let trimmedCandidate, !trimmedCandidate.isEmpty {
-            resolvedToken = trimmedCandidate
-            hasNewToken = true
-        } else {
-            do {
-                guard let stored = try credentialStore.load(for: .customOpenAI), !stored.isEmpty else {
-                    validationState = .invalid("请先输入 API Key")
-                    return
-                }
-                resolvedToken = stored
-                hasNewToken = false
-            } catch {
-                validationState = .invalid(error.userFacingMessage)
-                return
-            }
+        guard let (resolvedToken, hasNewToken) = resolveToken(
+            for: .customOpenAI,
+            candidate: candidateToken,
+            missingMessage: "请先输入 API Key"
+        ) else {
+            return
         }
 
         validationState = .verifying
@@ -343,6 +318,27 @@ final class AIProviderAccountStore {
         }
         validationState = .idle
         notifyCredentialChange()
+    }
+
+    private func resolveToken(
+        for providerID: AIProviderID,
+        candidate: String?,
+        missingMessage: String
+    ) -> (token: String, hasNewToken: Bool)? {
+        let trimmedCandidate = candidate?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedCandidate, !trimmedCandidate.isEmpty {
+            return (trimmedCandidate, true)
+        }
+        do {
+            guard let stored = try credentialStore.load(for: providerID), !stored.isEmpty else {
+                validationState = .invalid(missingMessage)
+                return nil
+            }
+            return (stored, false)
+        } catch {
+            validationState = .invalid(error.userFacingMessage)
+            return nil
+        }
     }
 
     private func notifyCredentialChange() {
@@ -444,12 +440,12 @@ final class AIProviderAccountStore {
             "max_tokens": 1,
             "messages": [["role": "user", "content": "hi"]]
         ]
-        var request = URLRequest(url: profile.chatCompletionsURL)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 25
-        request.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        let request = try AICloudRequestHelper.makeBearerJSONPost(
+            url: profile.chatCompletionsURL,
+            bearerToken: credential,
+            timeoutInterval: 25,
+            body: JSONSerialization.data(withJSONObject: payload)
+        )
 
         let (_, http) = try await executeRequest(request, providerName: profile.displayName)
         switch http.statusCode {

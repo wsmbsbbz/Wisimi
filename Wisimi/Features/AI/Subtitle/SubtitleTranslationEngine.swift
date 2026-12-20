@@ -310,13 +310,7 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
         model: String = AITranslationOptions.default.modelID,
         endpointProvider: (@Sendable () async throws -> AIResolvedEndpoint)? = nil
     ) {
-        if let transport {
-            self.transport = transport
-        } else if let session {
-            self.transport = DirectAIRequestTransport(session: session)
-        } else {
-            self.transport = BackgroundAIRequestTransport.shared
-        }
+        self.transport = AICloudRequestHelper.resolveTransport(transport: transport, session: session)
         self.defaultOptions = AITranslationOptions(modelID: model)
         self.endpointProvider = endpointProvider ?? {
             try await MainActor.run { try AIProviderAccountStore.shared.resolvedActiveEndpoint() }
@@ -498,17 +492,16 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
             ],
             provider: providerRouting
         )
-        var request = URLRequest(url: endpoint.profile.chatCompletionsURL)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 90
-        request.setValue("Bearer \(endpoint.apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
-        return request
+        return try AICloudRequestHelper.makeBearerJSONPost(
+            url: endpoint.profile.chatCompletionsURL,
+            bearerToken: endpoint.apiKey,
+            timeoutInterval: 90,
+            body: JSONEncoder().encode(body)
+        )
     }
 
     static func parseTranslatedItems(from rawContent: String) throws -> [Int: String] {
-        let cleaned = stripCodeFences(rawContent)
+        let cleaned = AICloudRequestHelper.stripCodeFences(rawContent)
         guard let start = cleaned.firstIndex(of: "["),
               let end = cleaned.lastIndex(of: "]"),
               start <= end else {
@@ -521,11 +514,5 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
             map[item.i] = item.t.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return map
-    }
-
-    private static func stripCodeFences(_ raw: String) -> String {
-        raw.replacingOccurrences(of: "```json", with: "")
-            .replacingOccurrences(of: "```", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

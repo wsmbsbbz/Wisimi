@@ -4,6 +4,34 @@ import OSLog
 import UIKit
 import WisimiCore
 
+nonisolated struct AISubtitleRequestItem: Sendable {
+    let localWorkID: UUID
+    let workTitle: String
+    let track: TrackNode
+    let existingSubtitleURL: URL?
+    let mode: AISubtitleTaskMode
+
+    init(
+        localWorkID: UUID,
+        workTitle: String = "",
+        track: TrackNode,
+        existingSubtitleURL: URL?,
+        mode: AISubtitleTaskMode
+    ) {
+        self.localWorkID = localWorkID
+        self.workTitle = workTitle
+        self.track = track
+        self.existingSubtitleURL = existingSubtitleURL
+        self.mode = mode
+    }
+}
+
+nonisolated extension AISubtitleKey {
+    static func trackKey(for track: TrackNode) -> String {
+        trackKey(raw: track.hash ?? track.playbackURL?.lastPathComponent ?? track.title)
+    }
+}
+
 @MainActor
 @Observable
 final class AISubtitleStore {
@@ -358,26 +386,20 @@ final class AISubtitleStore {
     }
 
     func cancelJobs(forLocalWork id: UUID, trackID: String? = nil) {
-        var cancelledActive = false
-        jobs.removeAll { job in
-            let matches = job.localWorkID == id && (trackID == nil || job.trackID == trackID)
-            if matches, job.id == activeJobID {
-                cancelledActive = true
-            }
-            return matches
-        }
-        if cancelledActive {
-            processingTask?.cancel()
-            startProcessingIfNeeded()
-        }
-        persistQueue()
+        cancelJobs(matching: { $0.localWorkID == id && (trackID == nil || $0.trackID == trackID) })
     }
 
     private func cancelMatchingJobs(localWorkID: UUID, trackKey: String) {
+        cancelJobs(matching: { $0.localWorkID == localWorkID && $0.trackKey == trackKey })
+    }
+
+    private func cancelJobs(matching predicate: (AISubtitleJob) -> Bool) {
         var cancelledActive = false
         jobs.removeAll { job in
-            let matches = job.localWorkID == localWorkID && job.trackKey == trackKey
-            if matches, job.id == activeJobID { cancelledActive = true }
+            let matches = predicate(job)
+            if matches, job.id == activeJobID {
+                cancelledActive = true
+            }
             return matches
         }
         if cancelledActive {
