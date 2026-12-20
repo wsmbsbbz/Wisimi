@@ -212,9 +212,9 @@ extension AISubtitleStore {
             Self.logDebug("云端听译开始（\(trackHash)）")
         }
         syncBackgroundProgress()
-        let workContext = AISubtitleWorkContext(workTitle: job.workTitle, trackTitle: job.trackTitle)
-        let localWorkID = job.localWorkID
-        let trackKey = job.trackKey
+        let workContext = await library?.subtitleWorkContext(for: job.localWorkID, workTitle: job.workTitle, trackTitle: job.trackTitle) ?? AISubtitleWorkContext(workTitle: job.workTitle, trackTitle: job.trackTitle)
+        try Task.checkCancellation()
+        let (localWorkID, trackKey) = (job.localWorkID, job.trackKey)
         let completed = checkpoint?.completedChunkCount ?? 0
         if let target = job.skipIndex, completed < target { throw AISubtitleError.transcriptionFailed("缺少跳过位置之前的断点") }
         let runID = activeRunID

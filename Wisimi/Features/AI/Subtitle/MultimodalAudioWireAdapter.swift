@@ -207,6 +207,12 @@ nonisolated struct OpenAICompatibleAudioWireAdapter: MultimodalAudioWireAdapter 
             taskLine
         ]
 
+        let contextLines = context.formattedPromptLines()
+        if !contextLines.isEmpty {
+            lines.append("")
+            lines.append(contentsOf: contextLines)
+        }
+
         if !chunk.speechIntervals.isEmpty {
             let formatted = chunk.speechIntervals.prefix(40).map {
                 String(format: "[%.2f-%.2f]", $0.start, $0.end)
