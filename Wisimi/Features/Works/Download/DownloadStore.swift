@@ -22,18 +22,13 @@ struct DownloadEntry: DownloadQueueItem, Codable, Identifiable {
     }
 }
 
-struct DownloadedWork: Codable, Identifiable {
+struct DownloadedWork: Identifiable {
     let localWorkID: UUID
     var importedAt: Date
     let work: WorkDetail
     var tracks: [TrackNode]
     var coverFilename: String?
     var id: Int { work.id }
-}
-
-struct DownloadManifest: Codable {
-    var entries: [DownloadEntry] = []
-    var works: [DownloadedWork] = []
 }
 
 @MainActor
@@ -67,20 +62,11 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
         let resolvedDirectory = directory ?? LocalWorkLibrary.shared.directory
         self.directory = resolvedDirectory
         self.library = library ?? (directory == nil ? LocalWorkLibrary.shared : nil)
-        self.availableCapacityProvider = availableCapacity ?? { Self.defaultAvailableCapacity(at: resolvedDirectory) }
+        self.availableCapacityProvider = availableCapacity ?? { LocalWorkLibrary.availableCapacity(at: resolvedDirectory) }
         super.init()
         do {
-            try FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
-            var excluded = self.directory
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try excluded.setResourceValues(values)
-            let index = self.directory.appendingPathComponent(".downloads.json")
-            if FileManager.default.fileExists(atPath: index.path) {
-                let manifest = try JSONDecoder().decode(DownloadManifest.self, from: Data(contentsOf: index))
-                entries = manifest.entries
-                works = manifest.works
-            }
+            try LocalWorkLibrary.prepareExcludedDirectory(at: self.directory)
+            try loadPersistedManifests()
         } catch {
             message = "无法读取下载目录：\(error.localizedDescription)"
             return
@@ -240,7 +226,7 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
 
     func pause(_ id: UUID) {
         guard let index = DownloadQueueCore.pause(id: id, in: &entries) else { return }
-        guard persist() else {
+        guard persist(localWorkIDs: [entries[index].localWorkID]) else {
             entries[index].state = .downloading
             return
         }
@@ -251,7 +237,8 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
         let snapshot = entries
         let targets = DownloadQueueCore.pauseAll(localWorkID: localWorkID, in: &entries)
         guard !targets.isEmpty else { return }
-        guard persist() else {
+        let affectedWorkIDs = Set(targets.map { entries[$0].localWorkID })
+        guard persist(localWorkIDs: affectedWorkIDs) else {
             entries = snapshot
             return
         }
@@ -260,7 +247,7 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
 
     func resume(_ id: UUID) {
         guard let index = DownloadQueueCore.resume(id: id, in: &entries) else { return }
-        guard persist() else {
+        guard persist(localWorkIDs: [entries[index].localWorkID]) else {
             entries[index].state = .paused
             return
         }
@@ -274,7 +261,8 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
         let snapshot = entries
         let targets = DownloadQueueCore.resumeAll(localWorkID: localWorkID, in: &entries)
         guard !targets.isEmpty else { return }
-        guard persist() else {
+        let affectedWorkIDs = Set(targets.map { entries[$0].localWorkID })
+        guard persist(localWorkIDs: affectedWorkIDs) else {
             entries = snapshot
             return
         }
@@ -329,10 +317,19 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
             let remaining = entries.filter { $0.workID == workID }
             if remaining.isEmpty {
                 if let saved = savedWork(id: workID) {
-                    coverTasks.removeValue(forKey: saved.localWorkID)?.cancel()
-                    try? FileManager.default.removeItem(at: workDirectory(for: saved.localWorkID))
+                    let workDir = workDirectory(for: saved.localWorkID)
+                    do {
+                        if FileManager.default.fileExists(atPath: workDir.path) {
+                            try FileManager.default.removeItem(at: workDir)
+                        }
+                        coverTasks.removeValue(forKey: saved.localWorkID)?.cancel()
+                        works.removeAll { $0.id == workID }
+                    } catch {
+                        message = "删除失败：\(error.localizedDescription)"
+                    }
+                } else {
+                    works.removeAll { $0.id == workID }
                 }
-                works.removeAll { $0.id == workID }
             } else if let idx = works.firstIndex(where: { $0.id == workID }) {
                 let remainingKeys = Set(remaining.map(\.key))
                 works[idx].tracks = Self.pruneRemainingTracks(works[idx].tracks, workID: workID, keepingKeys: remainingKeys)
@@ -353,6 +350,15 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
     func removeWork(localWorkID: UUID) {
         let matching = entries.filter { $0.localWorkID == localWorkID }
         guard !matching.isEmpty || works.contains(where: { $0.localWorkID == localWorkID }) else { return }
+        let workDir = workDirectory(for: localWorkID)
+        do {
+            if FileManager.default.fileExists(atPath: workDir.path) {
+                try FileManager.default.removeItem(at: workDir)
+            }
+        } catch {
+            message = "删除失败：\(error.localizedDescription)"
+            return
+        }
         for entry in matching {
             tasks.removeValue(forKey: entry.id)?.cancel()
             lastProgressUpdate.removeValue(forKey: entry.id)
@@ -360,8 +366,6 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
         coverTasks.removeValue(forKey: localWorkID)?.cancel()
         entries.removeAll { $0.localWorkID == localWorkID }
         works.removeAll { $0.localWorkID == localWorkID }
-        try? FileManager.default.removeItem(at: workDirectory(for: localWorkID))
-        persist()
         notifyCatalogChanged()
     }
 

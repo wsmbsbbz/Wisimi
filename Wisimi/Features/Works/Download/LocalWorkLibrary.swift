@@ -1,10 +1,12 @@
 import Foundation
+import os
 import OSLog
 import WisimiCore
 
 actor LocalWorkLibrary {
     static let shared = LocalWorkLibrary()
     nonisolated static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "LocalWorkLibrary")
+    nonisolated static let manifestLock = OSAllocatedUnfairLock()
 
     private struct ManifestHeader: Decodable {
         let entry: LocalWorkEntry
@@ -108,15 +110,8 @@ actor LocalWorkLibrary {
 
         let copiedManifest = try coordinatedRead(plan.source) { source in
             let scan = try scan(source, id: id)
-            do {
-                let volume = try directory.resourceValues(forKeys: [.volumeAvailableCapacityKey])
-                if let available = volume.volumeAvailableCapacity, Int64(available) < scan.bytes {
-                    throw LocalLibraryError.insufficientSpace
-                }
-            } catch let error as LocalLibraryError {
-                throw error
-            } catch {
-                Self.logger.warning("读取磁盘可用空间失败，跳过容量预检：\(error.localizedDescription, privacy: .public)")
+            if let available = Self.availableCapacity(at: directory), available < scan.bytes {
+                throw LocalLibraryError.insufficientSpace
             }
             try files.createDirectory(at: destination, withIntermediateDirectories: true)
             try copy(scan.tracks, from: source, to: destination)
@@ -144,9 +139,11 @@ actor LocalWorkLibrary {
     }
 
     func refreshSubtitleAvailability(for id: UUID, storage: AISubtitleStorage = .shared) async {
+        let hasAI = await storage.hasAnySubtitle(for: id)
         let manifest: LocalWorkManifest
         do {
-            manifest = try read(id)
+            let rootDir = directory
+            manifest = try Self.manifestLock.withLock { try Self.readManifest(id, in: rootDir) }
         } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
             return
         } catch {
@@ -164,19 +161,31 @@ actor LocalWorkLibrary {
                 Self.logger.error("刷新字幕可用状态时同步目录失败（\(id.uuidString, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
             }
         }
-        let hasOriginal = Self.containsSubtitleFile(in: updatedTracks)
-        let hasAI = await storage.hasAnySubtitle(for: id)
+        let hasOriginal = updatedTracks.containsSubtitle
         let updatedHasSubtitle = hasOriginal || hasAI
         guard didSyncTracks || updatedHasSubtitle != manifest.entry.hasSubtitle else { return }
-        let updatedEntry = manifest.entry.updating(
-            metadata: manifest.entry.metadata,
-            hasSubtitle: updatedHasSubtitle,
-            needsDLsiteSync: manifest.entry.needsDLsiteSync,
-            warning: manifest.entry.metadataWarning
-        )
         do {
-            let updatedManifest = LocalWorkManifest(entry: updatedEntry, tracks: updatedTracks)
-            try persistUpdatedEntry(updatedEntry, manifest: updatedManifest)
+            let rootDir = directory
+            let updatedEntry = try Self.manifestLock.withLock {
+                // Re-read inside lock so concurrent DownloadStore updates are never clobbered.
+                let fresh = try Self.readManifest(id, in: rootDir)
+                let entry = fresh.entry.updating(
+                    metadata: fresh.entry.metadata,
+                    hasSubtitle: updatedHasSubtitle,
+                    needsDLsiteSync: fresh.entry.needsDLsiteSync,
+                    warning: fresh.entry.metadataWarning
+                )
+                let updatedManifest = LocalWorkManifest(
+                    entry: entry,
+                    tracks: didSyncTracks ? updatedTracks : fresh.tracks,
+                    downloadRecord: fresh.downloadRecord
+                )
+                try Self.writeManifest(updatedManifest, in: rootDir)
+                return entry
+            }
+            if let index = catalog?.firstIndex(where: { $0.id == updatedEntry.id }) {
+                catalog?[index] = updatedEntry
+            }
         } catch {
             Self.logger.error("保存字幕可用状态失败（\(id.uuidString, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
         }
@@ -233,30 +242,56 @@ actor LocalWorkLibrary {
         return result
     }
 
-    private nonisolated static func containsSubtitleFile(in tracks: [TrackNode]) -> Bool {
-        tracks.contains { track in
-            if track.isSubtitle { return true }
-            return track.children.map(containsSubtitleFile(in:)) ?? false
-        }
-    }
-
     func persistUpdatedEntry(_ updated: LocalWorkEntry, manifest: LocalWorkManifest? = nil) throws {
-        let currentManifest = try manifest ?? read(updated.id)
-        let updatedManifest = LocalWorkManifest(entry: updated, tracks: currentManifest.tracks)
-        let indexURL = workDirectory(updated.id).appendingPathComponent("index.json")
-        try JSONEncoder().encode(updatedManifest).write(to: indexURL, options: .atomic)
+        let rootDir = directory
+        try Self.manifestLock.withLock {
+            let currentManifest = try manifest ?? Self.readManifest(updated.id, in: rootDir)
+            let updatedManifest = LocalWorkManifest(
+                entry: updated,
+                tracks: currentManifest.tracks,
+                downloadRecord: currentManifest.downloadRecord
+            )
+            try Self.writeManifest(updatedManifest, in: rootDir)
+        }
         if let index = catalog?.firstIndex(where: { $0.id == updated.id }) {
             catalog?[index] = updated
         }
     }
 
-    private func prepareDirectory() throws {
-        guard !isPrepared else { return }
-        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+    nonisolated static func readManifest(_ id: UUID, in directory: URL) throws -> LocalWorkManifest {
+        let index = directory.appendingPathComponent(id.uuidString, isDirectory: true).appendingPathComponent("index.json")
+        let manifest = try JSONDecoder().decode(LocalWorkManifest.self, from: Data(contentsOf: index))
+        guard manifest.entry.id == id else { throw CocoaError(.fileReadCorruptFile) }
+        return manifest
+    }
+
+    nonisolated static func writeManifest(_ manifest: LocalWorkManifest, in directory: URL) throws {
+        let indexURL = directory.appendingPathComponent(manifest.entry.id.uuidString, isDirectory: true)
+            .appendingPathComponent("index.json")
+        try JSONEncoder().encode(manifest).write(to: indexURL, options: .atomic)
+    }
+
+    nonisolated static func prepareExcludedDirectory(at directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var root = directory
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try root.setResourceValues(values)
+    }
+
+    nonisolated static func availableCapacity(at directory: URL) -> Int64? {
+        do {
+            let values = try directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+            return values.volumeAvailableCapacityForImportantUsage ?? values.volumeAvailableCapacity.map(Int64.init)
+        } catch {
+            logger.warning("读取磁盘可用空间失败，跳过容量预检：\(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    private func prepareDirectory() throws {
+        guard !isPrepared else { return }
+        try Self.prepareExcludedDirectory(at: directory)
         for url in try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         where url.lastPathComponent.hasPrefix(".import-") || url.lastPathComponent.hasPrefix(".remove-") {
             removeItemBestEffort(url, context: "stale-staging")

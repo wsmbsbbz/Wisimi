@@ -51,7 +51,7 @@ extension LocalWorkLibrary {
                     let coverData = try await dlsiteClient.downloadCover(from: coverURL)
                     try Task.checkCancellation()
                     guard files.fileExists(atPath: workDirectory(entry.id).path) else { return false }
-                    let ext = coverURL.pathExtension.isEmpty ? "jpg" : coverURL.pathExtension.lowercased()
+                    let ext = DownloadQueueCore.safeCoverExtension(from: coverURL)
                     let coverName = "cover.\(ext)"
                     try coverData.write(to: root.appendingPathComponent(coverName), options: .atomic)
                     merged.cover = coverName

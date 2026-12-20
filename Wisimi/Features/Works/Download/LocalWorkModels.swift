@@ -76,9 +76,17 @@ nonisolated struct LocalImportPlan: Sendable {
     let bytes: Int64
 }
 
+nonisolated struct DownloadWorkRecord: Codable, Sendable {
+    var work: WorkDetail
+    var tracks: [TrackNode]
+    var coverFilename: String?
+    var entries: [DownloadEntry]
+}
+
 nonisolated struct LocalWorkManifest: Codable, Sendable {
     let entry: LocalWorkEntry
     let tracks: [TrackNode]
+    var downloadRecord: DownloadWorkRecord?
 }
 
 enum LocalLibraryError: LocalizedError {

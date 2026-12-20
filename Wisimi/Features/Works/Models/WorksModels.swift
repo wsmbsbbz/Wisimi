@@ -223,6 +223,12 @@ nonisolated struct MatchedTrackSubtitles: Sendable {
 }
 
 nonisolated extension Array where Element == TrackNode {
+    var containsSubtitle: Bool {
+        contains { node in
+            node.isSubtitle || (node.children?.containsSubtitle ?? false)
+        }
+    }
+
     func matchingSubtitles(for audio: TrackNode) -> MatchedTrackSubtitles {
         let base = SubtitleFileNaming.stemForAudioFileName(audio.title).lowercased()
         let subtitleFiles = filter(\.isSubtitle)

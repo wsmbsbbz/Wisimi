@@ -519,7 +519,6 @@ struct LocalWorkDetailView: View {
             }
         } else {
             await source.library.refreshSubtitleAvailability(for: id)
-            await source.library.invalidateCatalog()
             await reloadPreservingPath()
         }
     }

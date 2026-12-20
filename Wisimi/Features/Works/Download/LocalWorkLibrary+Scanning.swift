@@ -50,7 +50,7 @@ extension LocalWorkLibrary {
             warning = "wisimi.json 的封面未找到，已使用默认封面。"
             metadata.cover = nil
         }
-        metadata.cover = metadata.cover ?? ["cover.jpg", "cover.png"].first(where: scan.images.contains)
+        metadata.cover = metadata.cover ?? DownloadQueueCore.rootCoverFilenames.first(where: scan.images.contains)
         let folderName = root.lastPathComponent
         let needsSync = !hasLocalJSON && RJCodeExtractor.extract(from: folderName) != nil
         let entry = LocalWorkEntry(id: id, importedAt: Date(), folderName: folderName, metadata: metadata,
