@@ -176,6 +176,12 @@ struct AISubtitleAdvancedSettingsView: View {
     @Bindable var preferences: AISubtitlePreferences
     let catalog: [AIModelInfo]
     var accountStore: AIProviderAccountStore
+    @Environment(\.aiModelCatalogService) private var catalogService
+    @State private var loadedCatalog: [AIModelInfo] = []
+
+    private var activeCatalog: [AIModelInfo] {
+        catalog.isEmpty ? loadedCatalog : catalog
+    }
 
     private var profile: AIProviderProfile {
         accountStore.activeProfile
@@ -186,11 +192,11 @@ struct AISubtitleAdvancedSettingsView: View {
     }
 
     private var multimodalAvailability: AIModelAvailability {
-        AIModelCatalog.resolveStatus(slug: preferences.effectiveMultimodalModelID(for: profile.id), in: catalog)
+        AIModelCatalog.resolveStatus(slug: preferences.effectiveMultimodalModelID(for: profile.id), in: activeCatalog)
     }
 
     private var translationAvailability: AIModelAvailability {
-        AIModelCatalog.resolveStatus(slug: preferences.effectiveTranslationModelID(for: profile.id), in: catalog)
+        AIModelCatalog.resolveStatus(slug: preferences.effectiveTranslationModelID(for: profile.id), in: activeCatalog)
     }
 
     var body: some View {
@@ -234,6 +240,13 @@ struct AISubtitleAdvancedSettingsView: View {
         }
         .navigationTitle("高级模型与参数")
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: "\(accountStore.activeProviderID.rawValue)|\(accountStore.credentialRevision)") {
+            guard catalog.isEmpty else { return }
+            loadedCatalog = await catalogService.loadModels(
+                for: accountStore.activeProfile,
+                apiKey: accountStore.activeAPIKeyOrNil()
+            )
+        }
     }
 
     @ViewBuilder

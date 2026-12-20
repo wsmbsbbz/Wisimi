@@ -125,12 +125,12 @@ struct AudioPlayerIntegrationTests {
         #expect(player.playbackError == nil)
 
         let surface = VideoSurfaceView()
-        surface.playerLayer.player = player.videoPlayer
+        surface.playerLayer.player = player.player
         #expect(surface.playerLayer.player === player.player)
         surface.playerLayer.player = nil
         #expect(player.playbackState.wantsPlayback)
         #expect(player.player.currentItem === originalItem)
-        surface.playerLayer.player = player.videoPlayer
+        surface.playerLayer.player = player.player
         #expect(player.player.currentItem === originalItem)
 
         let subtitle = SubtitleLine(start: 2, end: 4, text: "视频字幕")

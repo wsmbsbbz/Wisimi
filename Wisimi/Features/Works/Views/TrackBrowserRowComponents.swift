@@ -120,7 +120,7 @@ private struct TrackNodeMenuModifier: ViewModifier {
                         .disabled(!downloads.isReady)
                 }
 
-                if let localWorkID, node.isPlayable, node.playbackURL != nil {
+                if let localWorkID, (node.isPlayable && node.playbackURL != nil) || node.isSubtitle {
                     if let aiJob {
                         if aiJob.status.isActive {
                             Button("暂停字幕任务", systemImage: "pause") {
@@ -135,43 +135,19 @@ private struct TrackNodeMenuModifier: ViewModifier {
                             aiSubtitles.cancel(jobID: aiJob.id)
                         }
                     } else if let onRequestAISubtitle {
-                        if hasAISubtitle {
-                            Button("重新生成 AI 字幕", systemImage: "arrow.clockwise") {
+                        if node.isPlayable && node.playbackURL != nil {
+                            Button(hasAISubtitle ? "重新生成 AI 字幕" : "AI 生成字幕",
+                                   systemImage: hasAISubtitle ? "arrow.clockwise" : "captions.bubble") {
                                 onRequestAISubtitle(node, .transcribeAudio)
                             }
-                        } else {
-                            Button("AI 生成字幕", systemImage: "captions.bubble") {
-                                onRequestAISubtitle(node, .transcribeAudio)
+                        } else if let parsedSubtitle, !parsedSubtitle.isChinese {
+                            Button("翻译为中文", systemImage: "character.bubble") {
+                                onRequestAISubtitle(node, .translateExistingSubtitle)
                             }
                         }
                     }
 
-                    if hasAISubtitle {
-                        Button("删除 AI 字幕", systemImage: "trash", role: .destructive) {
-                            onDeleteAISubtitle(localWorkID, node)
-                        }
-                    }
-                } else if let localWorkID, node.isSubtitle {
-                    if let aiJob {
-                        if aiJob.status.isActive {
-                            Button("暂停字幕任务", systemImage: "pause") {
-                                aiSubtitles.pause(jobID: aiJob.id)
-                            }
-                        } else if aiJob.status == .paused || aiJob.status == .failed {
-                            Button(aiJob.status == .failed ? "重试字幕任务" : "继续字幕任务", systemImage: "arrow.clockwise") {
-                                aiSubtitles.resume(jobID: aiJob.id)
-                            }
-                        }
-                        Button("取消字幕任务", systemImage: "xmark.circle", role: .destructive) {
-                            aiSubtitles.cancel(jobID: aiJob.id)
-                        }
-                    } else if let onRequestAISubtitle, let parsedSubtitle, !parsedSubtitle.isChinese {
-                        Button("翻译为中文", systemImage: "character.bubble") {
-                            onRequestAISubtitle(node, .translateExistingSubtitle)
-                        }
-                    }
-
-                    if parsedSubtitle?.origin == .ai {
+                    if (node.isPlayable && hasAISubtitle) || (node.isSubtitle && parsedSubtitle?.origin == .ai) {
                         Button("删除 AI 字幕", systemImage: "trash", role: .destructive) {
                             onDeleteAISubtitle(localWorkID, node)
                         }

@@ -12,7 +12,7 @@ struct PlayerVideoContent: View {
                 if isFullscreen {
                     Color.black
                 } else {
-                    VideoSurface(player: player.videoPlayer)
+                    VideoSurface(player: player.player)
                 }
             }
             .clipShape(.rect(cornerRadius: 16))
@@ -58,7 +58,7 @@ struct VideoFullscreenView: View {
             Button {
                 withAnimation(.easeOut(duration: 0.2)) { isShowingControls.toggle() }
             } label: {
-                VideoSurface(player: player.videoPlayer)
+                VideoSurface(player: player.player)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(.rect)
             }

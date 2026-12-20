@@ -4,17 +4,17 @@ struct MasonryGrid: View {
     private let columnSpacing: CGFloat = 12
     private let rowSpacing: CGFloat = 12
 
-    let works: [WorkCardSummary]
+    let works: [WorkPresentation]
     let onSelect: (WorkReference) -> Void
     @State private var availableWidth: CGFloat = 0
 
-    private var leftColumn: [WorkCardSummary] {
+    private var leftColumn: [WorkPresentation] {
         works.enumerated().compactMap { index, work in
             index.isMultiple(of: 2) ? work : nil
         }
     }
 
-    private var rightColumn: [WorkCardSummary] {
+    private var rightColumn: [WorkPresentation] {
         works.enumerated().compactMap { index, work in
             index.isMultiple(of: 2) ? nil : work
         }
@@ -45,7 +45,7 @@ struct MasonryGrid: View {
         }
     }
 
-    private func column(_ works: [WorkCardSummary]) -> some View {
+    private func column(_ works: [WorkPresentation]) -> some View {
         LazyVStack(spacing: rowSpacing) {
             ForEach(works) { work in
                 Button {

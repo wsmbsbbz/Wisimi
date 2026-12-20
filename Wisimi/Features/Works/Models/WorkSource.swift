@@ -1,45 +1,13 @@
 import Foundation
 
-nonisolated struct WorkCardSummary: Identifiable, Sendable {
-    let id: WorkReference
-    let title: String
-    let circle: String?
-    let duration: Double?
-    let rating: Double?
-    let hasSubtitle: Bool
-    let coverURL: URL?
-    let tags: [NameItem]
-    let voiceActors: [NameItem]
-}
-
-extension WorkSummary {
-    var card: WorkCardSummary {
-        WorkCardSummary(id: .asmrOne(id), title: title, circle: name, duration: duration,
-                        rating: rateAverage, hasSubtitle: hasSubtitle, coverURL: thumbnailCoverURL,
-                        tags: tags, voiceActors: vas)
-    }
-}
-
-extension WorkPresentation {
-    nonisolated var card: WorkCardSummary {
-        WorkCardSummary(id: reference, title: title, circle: circle, duration: duration,
-                        rating: rating, hasSubtitle: hasSubtitle, coverURL: coverURL,
-                        tags: tags, voiceActors: voiceActors)
-    }
-}
-
 nonisolated struct WorkCatalogPage: Sendable {
-    let works: [WorkCardSummary]
+    let works: [WorkPresentation]
     let pagination: WorksPagination
     let unreadableCount: Int
     var totalBytes: Int64 = 0
 }
 
-protocol WorkCatalog: Sendable {
-    func page(_ number: Int, pageSize: Int, refresh: Bool) async throws -> WorkCatalogPage
-}
-
-nonisolated struct WorkPresentation: Sendable {
+nonisolated struct WorkPresentation: Identifiable, Sendable {
     let reference: WorkReference
     let title: String
     let circle: String?
@@ -51,13 +19,43 @@ nonisolated struct WorkPresentation: Sendable {
     let coverURL: URL?
     let tags: [NameItem]
     let voiceActors: [NameItem]
+
+    var id: WorkReference { reference }
+}
+
+extension WorkSummary {
+    var presentation: WorkPresentation {
+        WorkPresentation(
+            reference: .asmrOne(id),
+            title: title,
+            circle: name,
+            duration: duration,
+            rating: rateAverage,
+            sales: nil,
+            catalogCode: nil,
+            hasSubtitle: hasSubtitle,
+            coverURL: thumbnailCoverURL,
+            tags: tags,
+            voiceActors: vas
+        )
+    }
 }
 
 extension WorkDetail {
     var presentation: WorkPresentation {
-        WorkPresentation(reference: .asmrOne(id), title: title, circle: name, duration: duration,
-                         rating: rateAverage, sales: dlCount, catalogCode: rjCode, hasSubtitle: hasSubtitle,
-                         coverURL: mainCoverURL, tags: tags, voiceActors: vas)
+        WorkPresentation(
+            reference: .asmrOne(id),
+            title: title,
+            circle: name,
+            duration: duration,
+            rating: rateAverage,
+            sales: dlCount,
+            catalogCode: rjCode,
+            hasSubtitle: hasSubtitle,
+            coverURL: mainCoverURL,
+            tags: tags,
+            voiceActors: vas
+        )
     }
 }
 

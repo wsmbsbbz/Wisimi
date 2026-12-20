@@ -2,7 +2,7 @@ import Foundation
 import OSLog
 import WisimiCore
 
-actor LocalWorkLibrary: WorkCatalog {
+actor LocalWorkLibrary {
     static let shared = LocalWorkLibrary()
     nonisolated static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "LocalWorkLibrary")
 
@@ -34,7 +34,7 @@ actor LocalWorkLibrary: WorkCatalog {
         let currentPage = min(max(number, 1), pageCount)
         let start = (currentPage - 1) * pageSize
         let works = entries.dropFirst(start).prefix(pageSize).map { entry in
-            entry.presentation(in: contentDirectory(for: entry.id)).card
+            entry.presentation(in: contentDirectory(for: entry.id))
         }
         let totalBytes = entries.reduce(Int64(0)) { $0 + max($1.byteCount, 0) }
         return WorkCatalogPage(works: works,

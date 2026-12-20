@@ -27,7 +27,7 @@ struct SimilarWorksSection: View {
                 retryNotice
             }
 
-            MasonryGrid(works: state.displayedWorks.map(\.card), onSelect: onSelect)
+            MasonryGrid(works: state.displayedWorks.map(\.presentation), onSelect: onSelect)
 
             if state.isExpanded {
                 if state.page.works.isEmpty && !state.page.isLoading && state.page.errorMessage == nil {

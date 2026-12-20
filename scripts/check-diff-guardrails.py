@@ -57,8 +57,7 @@ CORE_STATE_MACHINE_SCOPES = (
         name="app",
         patterns=(
             "Wisimi/Features/Works/State/*.swift",
-            "Wisimi/Features/Works/Player/PlaybackState.swift",
-            "Wisimi/Features/Works/Player/SleepTimer.swift",
+            "Wisimi/Features/Works/Player/WorkAudioPlayer.swift",
             "Wisimi/Features/Works/Player/SubtitleTrackController.swift",
             "Wisimi/Features/Works/Player/WorkAudioPlayer*.swift",
             "Wisimi/Features/Works/Download/DownloadStore*.swift",
