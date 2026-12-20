@@ -20,10 +20,6 @@ struct AIProviderModelsTests {
         #expect(!openAICaps.supportsOpenRouterReasoning)
         #expect(!openAICaps.supportsOpenRouterTTS)
 
-        let responsesCaps = AIProviderCapabilities.for(.openAIResponses)
-        #expect(responsesCaps == openAICaps)
-
-        #expect(AIWireProtocol.customProtocols == [.openAICompatible, .openAIResponses])
         for wire in AIWireProtocol.allCases {
             #expect(wire.id == wire.rawValue)
             #expect(!wire.displayName.isEmpty)
@@ -50,27 +46,10 @@ struct AIProviderModelsTests {
         #expect(relay.wireProtocol == .openAICompatible)
         #expect(relay.baseURL.absoluteString == "https://relay.example.com/v1")
         #expect(relay.chatCompletionsURL.absoluteString == "https://relay.example.com/v1/chat/completions")
-        #expect(relay.responsesURL.absoluteString == "https://relay.example.com/v1/responses")
         #expect(relay.modelsURL.absoluteString == "https://relay.example.com/v1/models")
         #expect(relay.keyInfoURL == nil)
         #expect(relay.audioSpeechURL == nil)
         #expect(relay.cacheScopeKey == "customOpenAI|openAICompatible|https://relay.example.com/v1")
-
-        let responsesRelay = try AIProviderProfile.customOpenAI(
-            baseURLString: "https://relay.example.com/v1/responses/",
-            wireProtocol: .openAIResponses
-        )
-        #expect(responsesRelay.wireProtocol == .openAIResponses)
-        #expect(responsesRelay.baseURL.absoluteString == "https://relay.example.com/v1")
-        #expect(responsesRelay.responsesURL.absoluteString == "https://relay.example.com/v1/responses")
-        #expect(responsesRelay.cacheScopeKey == "customOpenAI|openAIResponses|https://relay.example.com/v1")
-        #expect(responsesRelay.cacheScopeKey != relay.cacheScopeKey)
-
-        let clampedRelay = try AIProviderProfile.customOpenAI(
-            baseURLString: "https://relay.example.com/v1",
-            wireProtocol: .openRouter
-        )
-        #expect(clampedRelay.wireProtocol == .openAICompatible)
 
         let modelsTrimmed = try AIProviderProfile.customOpenAI(baseURLString: "http://127.0.0.1:8080/v1/models?x=1#frag")
         #expect(modelsTrimmed.baseURL.absoluteString == "http://127.0.0.1:8080/v1")

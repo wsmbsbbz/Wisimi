@@ -67,7 +67,6 @@ struct AISettingsSheet: View {
 private struct AINarrationSettingsSection: View {
     @Bindable var settings: AINarrationSettings
     var accountStore: AIProviderAccountStore
-    @State private var isVoicePreviewConfirmationPresented = false
 
     private var supportsPaidTTS: Bool {
         accountStore.activeProfile.capabilities.supportsOpenRouterTTS
@@ -109,47 +108,8 @@ private struct AINarrationSettingsSection: View {
                     .accessibilityLabel("旁白音色")
                     .accessibilityValue(settings.selectedVoice.displayName)
                 }
-
-                if settings.model.capabilities.supportsExpressionSelection {
-                    Picker("表达", selection: $settings.expressionPreset) {
-                        ForEach(settings.model.capabilities.expressions) { preset in
-                            Text(preset.displayName).tag(preset)
-                        }
-                    }
-                    .accessibilityLabel("表达预设")
-                    .accessibilityValue(settings.expressionPreset.displayName)
-                }
-
-                if settings.model.capabilities.supportsInlineEffectSelection {
-                    Picker("句内效果", selection: $settings.inlineEffectPreset) {
-                        ForEach(settings.model.capabilities.inlineEffects) { effect in
-                            Text(effect.displayName).tag(effect)
-                        }
-                    }
-                    .accessibilityLabel("句内声音效果")
-                    .accessibilityValue(settings.inlineEffectPreset.displayName)
-                }
-
-                if supportsPaidTTS && settings.model.provider == .openRouter && accountStore.isActiveConfigured {
-                    Button {
-                        isVoicePreviewConfirmationPresented = true
-                    } label: {
-                        HStack {
-                            Text("试听当前音色（付费）")
-                            Spacer()
-                            if case .testing = settings.voicePreviewState {
-                                ProgressView()
-                            }
-                        }
-                    }
-                    .disabled(settings.voicePreviewState == .testing)
-                }
-
-                if settings.voicePreviewState != .idle {
-                    VoicePreviewStatusRow(state: settings.voicePreviewState)
-                }
             } header: {
-                Text("音色与表达")
+                Text("音色与语速")
             } footer: {
                 if !supportsPaidTTS {
                     Text("当前服务商（\(accountStore.activeProfile.displayName)）暂不支持付费语音旁白，将使用免费 Edge TTS。")
@@ -158,14 +118,6 @@ private struct AINarrationSettingsSection: View {
                 } else {
                     Text(capabilityText)
                 }
-            }
-            .alert("将消耗少量 OpenRouter 额度", isPresented: $isVoicePreviewConfirmationPresented) {
-                Button("取消", role: .cancel) {}
-                Button("继续试听") {
-                    Task { await settings.testVoicePreview() }
-                }
-            } message: {
-                Text("将使用 \(settings.previewModel.displayName) 的「\(settings.previewVoice.displayName)」音色合成短句，以验证当前模型与音色可用。")
             }
 
             Section {
@@ -199,11 +151,7 @@ private struct AINarrationSettingsSection: View {
         case .edge:
             "免费兜底，使用固定晓晓音色并支持基础语速调整。"
         case .minimaxTurbo:
-            "生成较快，支持 6 种 ASMR 女音、语速和句内声音效果。"
-        case .minimaxHD:
-            "优先保证音质，支持 6 种 ASMR 女音、语速和句内声音效果。"
-        case .geminiFlashPreview:
-            "实验性模型，支持精选音色和有限的表达设置。"
+            "支持 6 种 ASMR 女音与语速调整。"
         }
     }
 
@@ -332,28 +280,4 @@ private struct AIProviderSummarySection: View {
 
 private enum AISettingsRoute: Hashable {
     case providerCredentials
-}
-
-private struct VoicePreviewStatusRow: View {
-    let state: OpenRouterConnectionTestState
-
-    var body: some View {
-        switch state {
-        case .idle:
-            EmptyView()
-        case .testing:
-            HStack(spacing: 10) {
-                ProgressView()
-                Text("正在验证当前旁白音色…")
-            }
-        case .success(let message):
-            Label(message, systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
-                .font(.caption)
-        case .failure(let message):
-            Label(message, systemImage: "xmark.circle.fill")
-                .foregroundStyle(.red)
-                .font(.caption)
-        }
-    }
 }

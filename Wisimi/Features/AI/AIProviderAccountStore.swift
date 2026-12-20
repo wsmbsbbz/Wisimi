@@ -44,26 +44,10 @@ nonisolated enum AIProviderValidationState: Equatable, Sendable {
 nonisolated struct AIProviderStoredConfig: Codable, Equatable, Sendable {
     var activeProviderID: AIProviderID
     var customBaseURLString: String
-    var customWireProtocol: AIWireProtocol
-
-    init(
-        activeProviderID: AIProviderID,
-        customBaseURLString: String,
-        customWireProtocol: AIWireProtocol = .openAICompatible
-    ) {
-        self.activeProviderID = activeProviderID
-        self.customBaseURLString = customBaseURLString
-        self.customWireProtocol = Self.normalizedCustomProtocol(customWireProtocol)
-    }
-
-    static func normalizedCustomProtocol(_ wireProtocol: AIWireProtocol) -> AIWireProtocol {
-        wireProtocol == .openRouter ? .openAICompatible : wireProtocol
-    }
 
     static let `default` = AIProviderStoredConfig(
         activeProviderID: .openRouter,
-        customBaseURLString: "",
-        customWireProtocol: .openAICompatible
+        customBaseURLString: ""
     )
 }
 
@@ -76,7 +60,6 @@ final class AIProviderAccountStore {
 
     private(set) var activeProviderID: AIProviderID
     private(set) var customBaseURLString: String
-    private(set) var customWireProtocol: AIWireProtocol
     private(set) var credentialRevision = 0
     private(set) var keyInfo: AIProviderKeyInfo?
     private(set) var validationState: AIProviderValidationState = .idle
@@ -100,7 +83,6 @@ final class AIProviderAccountStore {
         let restored = Self.loadConfig(from: resolvedConfigURL)
         self.activeProviderID = restored.activeProviderID
         self.customBaseURLString = restored.customBaseURLString
-        self.customWireProtocol = restored.customWireProtocol
 
         do {
             try store.prepareForBackgroundAccess()
@@ -123,10 +105,7 @@ final class AIProviderAccountStore {
             return .openRouterDefault
         case .customOpenAI:
             do {
-                return try AIProviderProfile.customOpenAI(
-                    baseURLString: customBaseURLString,
-                    wireProtocol: customWireProtocol
-                )
+                return try AIProviderProfile.customOpenAI(baseURLString: customBaseURLString)
             } catch {
                 var fallbackComponents = URLComponents()
                 fallbackComponents.scheme = "https"
@@ -136,7 +115,7 @@ final class AIProviderAccountStore {
                 return AIProviderProfile(
                     id: .customOpenAI,
                     displayName: AIProviderID.customOpenAI.displayName,
-                    wireProtocol: customWireProtocol,
+                    wireProtocol: .openAICompatible,
                     baseURL: fallbackURL
                 )
             }
@@ -179,10 +158,7 @@ final class AIProviderAccountStore {
         case .openRouter:
             resolvedProfile = .openRouterDefault
         case .customOpenAI:
-            resolvedProfile = try AIProviderProfile.customOpenAI(
-                baseURLString: customBaseURLString,
-                wireProtocol: customWireProtocol
-            )
+            resolvedProfile = try AIProviderProfile.customOpenAI(baseURLString: customBaseURLString)
         }
         guard let rawToken = try credentialStore.load(for: providerID),
               !rawToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -199,19 +175,9 @@ final class AIProviderAccountStore {
         notifyCredentialChange()
     }
 
-    func selectCustomWireProtocol(_ wireProtocol: AIWireProtocol) {
-        let normalized = AIProviderStoredConfig.normalizedCustomProtocol(wireProtocol)
-        guard customWireProtocol != normalized else { return }
-        customWireProtocol = normalized
-        validationState = .idle
-        persistConfig()
-        notifyCredentialChange()
-    }
-
     func verifyAndSave(
         providerID: AIProviderID? = nil,
         baseURLString: String? = nil,
-        wireProtocol: AIWireProtocol? = nil,
         candidateToken: String? = nil
     ) async {
         let targetProvider = providerID ?? activeProviderID
@@ -252,11 +218,7 @@ final class AIProviderAccountStore {
 
             case .customOpenAI:
                 let rawURL = baseURLString ?? customBaseURLString
-                let resolvedProtocol = AIProviderStoredConfig.normalizedCustomProtocol(wireProtocol ?? customWireProtocol)
-                let validatedProfile = try AIProviderProfile.customOpenAI(
-                    baseURLString: rawURL,
-                    wireProtocol: resolvedProtocol
-                )
+                let validatedProfile = try AIProviderProfile.customOpenAI(baseURLString: rawURL)
                 let modelCount = try await validateCustomModelsEndpoint(
                     profile: validatedProfile,
                     credential: resolvedToken
@@ -265,7 +227,6 @@ final class AIProviderAccountStore {
                     try credentialStore.save(resolvedToken, for: .customOpenAI)
                 }
                 customBaseURLString = validatedProfile.baseURL.absoluteString
-                customWireProtocol = resolvedProtocol
                 activeProviderID = .customOpenAI
                 let summary = modelCount > 0 ? "连接成功（发现 \(modelCount) 个模型）" : "连接成功"
                 validationState = .valid(summary: summary, keyInfo: nil)
@@ -289,7 +250,6 @@ final class AIProviderAccountStore {
 
     func probeChatCompletion(
         baseURLString: String,
-        wireProtocol: AIWireProtocol? = nil,
         candidateToken: String?,
         modelID: String
     ) async {
@@ -321,11 +281,7 @@ final class AIProviderAccountStore {
 
         validationState = .verifying
         do {
-            let resolvedProtocol = AIProviderStoredConfig.normalizedCustomProtocol(wireProtocol ?? customWireProtocol)
-            let validatedProfile = try AIProviderProfile.customOpenAI(
-                baseURLString: baseURLString,
-                wireProtocol: resolvedProtocol
-            )
+            let validatedProfile = try AIProviderProfile.customOpenAI(baseURLString: baseURLString)
             try await sendMinimalChatProbe(
                 profile: validatedProfile,
                 credential: resolvedToken,
@@ -335,7 +291,6 @@ final class AIProviderAccountStore {
                 try credentialStore.save(resolvedToken, for: .customOpenAI)
             }
             customBaseURLString = validatedProfile.baseURL.absoluteString
-            customWireProtocol = resolvedProtocol
             activeProviderID = .customOpenAI
             validationState = .valid(summary: "最小请求测试通过，已保存配置", keyInfo: nil)
             persistConfig()
@@ -398,8 +353,7 @@ final class AIProviderAccountStore {
     private func persistConfig() {
         let snapshot = AIProviderStoredConfig(
             activeProviderID: activeProviderID,
-            customBaseURLString: customBaseURLString,
-            customWireProtocol: customWireProtocol
+            customBaseURLString: customBaseURLString
         )
         do {
             try FileManager.default.createDirectory(
@@ -485,33 +439,12 @@ final class AIProviderAccountStore {
         credential: String,
         modelID: String
     ) async throws {
-        let targetURL: URL
-        let payload: [String: Any]
-        switch profile.wireProtocol {
-        case .openAIResponses:
-            targetURL = profile.responsesURL
-            payload = [
-                "model": modelID,
-                "max_output_tokens": 16,
-                "input": [
-                    [
-                        "role": "user",
-                        "content": [
-                            ["type": "input_text", "text": "hi"]
-                        ]
-                    ]
-                ]
-            ]
-        case .openRouter, .openAICompatible:
-            targetURL = profile.chatCompletionsURL
-            payload = [
-                "model": modelID,
-                "max_tokens": 1,
-                "messages": [["role": "user", "content": "hi"]]
-            ]
-        }
-
-        var request = URLRequest(url: targetURL)
+        let payload: [String: Any] = [
+            "model": modelID,
+            "max_tokens": 1,
+            "messages": [["role": "user", "content": "hi"]]
+        ]
+        var request = URLRequest(url: profile.chatCompletionsURL)
         request.httpMethod = "POST"
         request.timeoutInterval = 25
         request.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")

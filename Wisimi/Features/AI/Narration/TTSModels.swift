@@ -14,91 +14,15 @@ struct TTSVoice: Identifiable, Hashable {
 
 struct TTSModelCapabilities {
     let voices: [TTSVoice]
-    let expressions: [TTSExpressionPreset]
-    let inlineEffects: [TTSInlineEffectPreset]
     let speechRateRange: ClosedRange<Double>?
-    let audioFormats: Set<TTSAudioFormat>
-    let preferredAudioFormat: TTSAudioFormat
 
     var supportsVoiceSelection: Bool { voices.count > 1 }
-    var supportsExpressionSelection: Bool { expressions.count > 1 }
-    var supportsInlineEffectSelection: Bool { inlineEffects.count > 1 }
     var supportsSpeechRate: Bool { speechRateRange != nil }
-}
-
-enum TTSExpressionPreset: String, CaseIterable, Identifiable {
-    case automatic
-    case whisper
-    case lively
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .automatic: "自动"
-        case .whisper: "耳语"
-        case .lively: "活泼"
-        }
-    }
-}
-
-enum TTSInlineEffectPreset: String, CaseIterable, Identifiable {
-    case automatic
-    case shortPause
-    case longPause
-    case breath
-    case sigh
-    case inhale
-    case exhale
-    case humming
-    case lipSmacking
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .automatic: "无"
-        case .shortPause: "短停顿（0.5 秒）"
-        case .longPause: "长停顿（1 秒）"
-        case .breath: "呼吸"
-        case .sigh: "叹息"
-        case .inhale: "吸气"
-        case .exhale: "呼气"
-        case .humming: "轻声哼唱"
-        case .lipSmacking: "唇音"
-        }
-    }
-
-    private var minimaxMarker: String? {
-        switch self {
-        case .automatic: nil
-        case .shortPause: "<#0.5#>"
-        case .longPause: "<#1#>"
-        case .breath: "(breath)"
-        case .sigh: "(sighs)"
-        case .inhale: "(inhale)"
-        case .exhale: "(exhale)"
-        case .humming: "(humming)"
-        case .lipSmacking: "(lip-smacking)"
-        }
-    }
-
-    func applyingToMiniMaxText(_ text: String) -> String {
-        guard let marker = minimaxMarker, text.count > 1 else { return text }
-        let punctuation = CharacterSet(charactersIn: "，。！？；：,.!?;:")
-        let interiorIndices = text.indices.dropFirst().dropLast()
-        let insertionIndex = interiorIndices.first { index in
-            text[index].unicodeScalars.allSatisfy(punctuation.contains)
-        }.map(text.index(after:)) ?? text.index(text.startIndex, offsetBy: text.count / 2)
-        return String(text[..<insertionIndex]) + marker + String(text[insertionIndex...])
-    }
 }
 
 enum TTSModelID: String, CaseIterable, Identifiable {
     case edge = "edge/zh-CN-XiaoxiaoNeural"
     case minimaxTurbo = "minimax/speech-2.8-turbo"
-    case minimaxHD = "minimax/speech-2.8-hd"
-    case geminiFlashPreview = "google/gemini-3.1-flash-tts-preview"
 
     var id: String { rawValue }
     var provider: TTSProviderID { self == .edge ? .edge : .openRouter }
@@ -107,8 +31,6 @@ enum TTSModelID: String, CaseIterable, Identifiable {
         switch self {
         case .edge: "Edge 中文晓晓（免费兜底）"
         case .minimaxTurbo: "MiniMax Speech 2.8 Turbo"
-        case .minimaxHD: "MiniMax Speech 2.8 HD"
-        case .geminiFlashPreview: "Gemini 3.1 Flash TTS（实验性）"
         }
     }
 
@@ -117,13 +39,9 @@ enum TTSModelID: String, CaseIterable, Identifiable {
         case .edge:
             TTSModelCapabilities(
                 voices: [TTSVoice(id: "zh-CN-XiaoxiaoNeural", displayName: "晓晓")],
-                expressions: [.automatic],
-                inlineEffects: [.automatic],
-                speechRateRange: 1...1.25,
-                audioFormats: [.mp3],
-                preferredAudioFormat: .mp3
+                speechRateRange: 1...1.25
             )
-        case .minimaxTurbo, .minimaxHD:
+        case .minimaxTurbo:
             TTSModelCapabilities(
                 voices: [
                     TTSVoice(id: "female-shaonv", displayName: "少女声"),
@@ -133,25 +51,7 @@ enum TTSModelID: String, CaseIterable, Identifiable {
                     TTSVoice(id: "Chinese (Mandarin)_Laid_BackGirl", displayName: "慵懒女声"),
                     TTSVoice(id: "English_Whispering_girl", displayName: "耳语女声（实验性）")
                 ],
-                expressions: [.automatic],
-                inlineEffects: TTSInlineEffectPreset.allCases,
-                speechRateRange: 0.5...2,
-                audioFormats: [.mp3],
-                preferredAudioFormat: .mp3
-            )
-        case .geminiFlashPreview:
-            TTSModelCapabilities(
-                voices: [
-                    TTSVoice(id: "Kore", displayName: "Kore（沉稳）"),
-                    TTSVoice(id: "Aoede", displayName: "Aoede（轻柔）"),
-                    TTSVoice(id: "Leda", displayName: "Leda（明亮）"),
-                    TTSVoice(id: "Zephyr", displayName: "Zephyr（自然）")
-                ],
-                expressions: [.automatic, .whisper, .lively],
-                inlineEffects: [.automatic],
-                speechRateRange: nil,
-                audioFormats: [.pcm],
-                preferredAudioFormat: .pcm
+                speechRateRange: 0.5...2
             )
         }
     }
@@ -159,9 +59,6 @@ enum TTSModelID: String, CaseIterable, Identifiable {
     var voices: [TTSVoice] { capabilities.voices }
 
     var defaultVoiceID: String { voices[0].id }
-
-    var supportedExpressions: Set<TTSExpressionPreset> { Set(capabilities.expressions) }
-    var supportedInlineEffects: Set<TTSInlineEffectPreset> { Set(capabilities.inlineEffects) }
 
     var supportsSpeechRate: Bool { capabilities.supportsSpeechRate }
     var speechRateRange: ClosedRange<Double>? { capabilities.speechRateRange }
@@ -178,34 +75,26 @@ enum TTSModelID: String, CaseIterable, Identifiable {
     var adapterMappingVersion: Int {
         switch self {
         case .edge: 1
-        case .minimaxTurbo, .minimaxHD: 2
-        case .geminiFlashPreview: 2
+        case .minimaxTurbo: 2
         }
     }
-}
-
-enum TTSAudioFormat: String {
-    case mp3
-    case pcm
 }
 
 struct TTSSynthesisConfiguration: Equatable {
     var model: TTSModelID
     var voiceID: String
     var speechRate: Double
-    var expression: TTSExpressionPreset
-    var inlineEffect: TTSInlineEffectPreset
 
     var normalized: Self {
-        Self(model: model, voiceID: model.normalizedVoiceID(voiceID),
-             speechRate: model.normalizedSpeechRate(speechRate),
-             expression: model.supportedExpressions.contains(expression) ? expression : .automatic,
-             inlineEffect: model.supportedInlineEffects.contains(inlineEffect) ? inlineEffect : .automatic)
+        Self(
+            model: model,
+            voiceID: model.normalizedVoiceID(voiceID),
+            speechRate: model.normalizedSpeechRate(speechRate)
+        )
     }
 
     func request(text: String) -> TTSSynthesisRequest {
-        TTSSynthesisRequest(model: model, voiceID: voiceID, text: text, speechRate: speechRate,
-                            expression: expression, inlineEffect: inlineEffect)
+        TTSSynthesisRequest(model: model, voiceID: voiceID, text: text, speechRate: speechRate)
     }
 }
 
@@ -214,31 +103,13 @@ struct TTSSynthesisRequest: Hashable {
     let voiceID: String
     let text: String
     let speechRate: Double
-    let expression: TTSExpressionPreset
-    var inlineEffect: TTSInlineEffectPreset = .automatic
-    var format: TTSAudioFormat = .mp3
-
-    var normalizedExpression: TTSExpressionPreset {
-        model.supportedExpressions.contains(expression) ? expression : .automatic
-    }
 
     var normalizedVoiceID: String { model.normalizedVoiceID(voiceID) }
-    var normalizedInlineEffect: TTSInlineEffectPreset {
-        model.supportedInlineEffects.contains(inlineEffect) ? inlineEffect : .automatic
-    }
     var effectiveSpeechRate: Double { model.normalizedSpeechRate(speechRate) }
-    var effectiveFormat: TTSAudioFormat {
-        model.capabilities.audioFormats.contains(format) ? format : model.capabilities.preferredAudioFormat
-    }
-    var cacheFileExtension: String { effectiveFormat == .pcm ? "wav" : "mp3" }
-
-    var cacheURL: URL {
-        TTSCache.url(for: self)
-    }
 }
 
 enum TTSCache {
-    private static let schemaVersion = 4
+    private static let schemaVersion = 5
 
     static func fingerprint(for request: TTSSynthesisRequest) -> String {
         let components = [
@@ -248,11 +119,7 @@ enum TTSCache {
             "mapping:\(request.model.adapterMappingVersion)",
             "voice:\(request.normalizedVoiceID)",
             "text:\(request.text)",
-            "rate:\(String(format: "%.2f", request.effectiveSpeechRate))",
-            "expression:\(request.normalizedExpression.rawValue)",
-            "inline-effect:\(request.normalizedInlineEffect.rawValue)",
-            "transport-format:\(request.effectiveFormat.rawValue)",
-            "cache-container:\(request.cacheFileExtension)"
+            "rate:\(String(format: "%.2f", request.effectiveSpeechRate))"
         ].joined(separator: "\n")
         return SHA256.hash(data: Data(components.utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -260,7 +127,7 @@ enum TTSCache {
     static func url(for request: TTSSynthesisRequest, directory: URL? = nil) -> URL {
         (directory ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("wisimi-tts-v2", isDirectory: true))
-            .appendingPathComponent("\(fingerprint(for: request)).\(request.cacheFileExtension)")
+            .appendingPathComponent("\(fingerprint(for: request)).mp3")
     }
 
     static func containsValidAudio(at url: URL) -> Bool {

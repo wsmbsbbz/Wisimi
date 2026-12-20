@@ -15,7 +15,7 @@ struct AIModelPickerView: View {
         switch (profile.wireProtocol, mode) {
         case (.openRouter, .textChat): "OpenRouter 文本目录"
         case (.openRouter, .audioMultimodal): "OpenRouter 音频模型目录"
-        case (.openAICompatible, _), (.openAIResponses, _): "可用模型列表"
+        case (.openAICompatible, _): "可用模型列表"
         }
     }
 

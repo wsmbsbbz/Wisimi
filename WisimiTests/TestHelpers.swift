@@ -44,18 +44,7 @@ final class SpeechStub: TTSProviderSynthesizing {
         if shouldSuspend { await withCheckedContinuation { pending = $0 } }
         if !failures.isEmpty { throw failures.removeFirst() }
         try FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        var data = Data("RIFF".utf8)
-        func integer<T: FixedWidthInteger>(_ value: T) {
-            var little = value.littleEndian
-            withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
-        }
-        integer(UInt32(4836)); data.append(Data("WAVEfmt ".utf8)); integer(UInt32(16))
-        integer(UInt16(1)); integer(UInt16(1)); integer(UInt32(24000)); integer(UInt32(48000))
-        integer(UInt16(2)); integer(UInt16(16)); data.append(Data("data".utf8)); integer(UInt32(4800))
-        data.append(Data(repeating: 0, count: 4800))
-        if request.cacheFileExtension == "mp3" {
-            data = try Data(contentsOf: TestFixtures.silenceMP3URL)
-        }
+        let data = try Data(contentsOf: TestFixtures.silenceMP3URL)
         try (invalidAudio ? Data("invalid".utf8) : data).write(to: outputURL, options: .atomic)
         #expect(invalidAudio || TTSCache.containsValidAudio(at: outputURL))
     }
