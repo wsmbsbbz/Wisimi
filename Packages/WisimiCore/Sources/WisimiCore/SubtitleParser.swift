@@ -154,14 +154,9 @@ public struct SubtitleLine: Identifiable, Hashable, Codable, Sendable {
     }
 
     public static func cleanedForNarration(_ raw: String) -> String {
-        var result = raw
-        let annotationPatterns = [
-            #"\[[^\]]*\]"#,
-            #"【[^】]*】"#,
-            #"（[^）]*）"#,
-            #"\([^\)]*\)"#
-        ]
-        for pattern in annotationPatterns {
+        var result = stripBalancedAnnotations(raw, openers: ["(", "（"], closers: [")", "）"])
+        result = stripBalancedAnnotations(result, openers: ["[", "【"], closers: ["]", "】"])
+        for pattern in [#"\*[^*]*\*"#, #"＊[^＊]*＊"#] {
             if let regex = try? NSRegularExpression(pattern: pattern) {
                 let range = NSRange(result.startIndex..<result.endIndex, in: result)
                 result = regex.stringByReplacingMatches(in: result, range: range, withTemplate: " ")
@@ -170,10 +165,80 @@ public struct SubtitleLine: Identifiable, Hashable, Codable, Sendable {
         for symbol in ["♪", "♫", "〜", "～"] {
             result = result.replacingOccurrences(of: symbol, with: " ")
         }
-        return result.components(separatedBy: .whitespacesAndNewlines)
+        let collapsed = result.components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+        let normalized = removeSpacesBetweenCJK(collapsed)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard normalized.unicodeScalars.contains(where: { CharacterSet.alphanumerics.contains($0) }) else {
+            return ""
+        }
+        return normalized
+    }
+
+    private static func stripBalancedAnnotations(
+        _ input: String,
+        openers: Set<Character>,
+        closers: Set<Character>
+    ) -> String {
+        var chars = Array(input)
+        var stack: [Int] = []
+        var remove = Array(repeating: false, count: chars.count)
+        var index = 0
+        while index < chars.count {
+            let char = chars[index]
+            if openers.contains(char) {
+                stack.append(index)
+            } else if closers.contains(char), let start = stack.popLast() {
+                for pos in start...index {
+                    remove[pos] = true
+                }
+                if stack.isEmpty {
+                    chars[index] = " "
+                    remove[index] = false
+                }
+            }
+            index += 1
+        }
+        var output = ""
+        output.reserveCapacity(chars.count)
+        for idx in chars.indices where !remove[idx] {
+            output.append(chars[idx])
+        }
+        return output
+    }
+
+    private static func removeSpacesBetweenCJK(_ input: String) -> String {
+        let chars = Array(input)
+        var output = ""
+        output.reserveCapacity(chars.count)
+        for index in chars.indices {
+            if chars[index] == " ",
+               index > 0,
+               index + 1 < chars.count,
+               isCJKScriptOrPunctuation(chars[index - 1]),
+               isCJKScriptOrPunctuation(chars[index + 1]) {
+                continue
+            }
+            output.append(chars[index])
+        }
+        return output
+    }
+
+    private static func isCJKScriptOrPunctuation(_ char: Character) -> Bool {
+        char.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0x3000...0x303F, // CJK Symbols and Punctuation
+                 0x3040...0x30FF, // Hiragana & Katakana
+                 0x3400...0x4DBF, // CJK Unified Ideographs Extension A
+                 0x4E00...0x9FFF, // CJK Unified Ideographs
+                 0xAC00...0xD7AF, // Hangul Syllables
+                 0xFF00...0xFFEF: // Halfwidth and Fullwidth Forms
+                true
+            default:
+                false
+            }
+        }
     }
 }
 

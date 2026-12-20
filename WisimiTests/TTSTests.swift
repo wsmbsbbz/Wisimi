@@ -8,21 +8,38 @@ import WisimiCore
 @MainActor
 struct TTSTests {
     @Test func ttsModelsAndCache() {
-        #expect(TTSModelID.allCases.count == 2)
-        #expect(TTSModelID.minimaxTurbo.provider == .openRouter)
-        #expect(TTSModelID.minimaxTurbo.speechRateRange == (0.5...2))
+        #expect(TTSModelID.allCases == [.edge, .fishS3ProFree, .qwenAudioFlash, .seedTTS3])
+        #expect(TTSModelID.fishS3ProFree.provider == .openRouter)
+        #expect(TTSModelID.qwenAudioFlash.provider == .openRouter)
+        #expect(TTSModelID.seedTTS3.provider == .openRouter)
+        #expect(TTSModelID.seedTTS3.speechRateRange == (0.5...2))
         #expect(TTSModelID.edge.capabilities.supportsVoiceSelection == false)
-        #expect(TTSModelID.minimaxTurbo.capabilities.supportsVoiceSelection)
-        #expect(TTSModelID.minimaxTurbo.voices.count == 6)
-        #expect(TTSModelID.minimaxTurbo.voices.allSatisfy { !$0.id.lowercased().hasPrefix("male-") })
-        #expect(!TTSModelID.minimaxTurbo.voices.contains { $0.id == "female-yujie" })
+        #expect(TTSModelID.fishS3ProFree.capabilities.supportsVoiceSelection == false)
+        #expect(TTSModelID.qwenAudioFlash.capabilities.supportsVoiceSelection == false)
+        #expect(TTSModelID.seedTTS3.capabilities.supportsVoiceSelection)
+        #expect(TTSModelID.seedTTS3.voices.map(\.id) == [
+            "multi_female_asmrerikoh_v3_uranus_bigtts",
+            "multi_female_roumeinvyou_v3_uranus_bigtts",
+            "multi_female_wenrouxiaoya_v3_uranus_bigtts"
+        ])
+        #expect(TTSModelID.qwenAudioFlash.defaultVoiceID == "longanfengyue_v3.1")
+        #expect(TTSModelID(rawValue: "minimax/speech-2.8-turbo") == nil)
 
-        let base = TTSSynthesisRequest(model: .minimaxTurbo, voiceID: "female-shaonv", text: "你好", speechRate: 1)
+        let base = TTSSynthesisRequest(
+            model: .seedTTS3,
+            voiceID: "multi_female_asmrerikoh_v3_uranus_bigtts",
+            text: "你好",
+            speechRate: 1
+        )
         #expect(TTSCache.url(for: base).pathExtension == "mp3")
         #expect(TTSCache.fingerprint(for: base) == TTSCache.fingerprint(for: base))
         #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: .edge, voiceID: base.voiceID, text: base.text, speechRate: base.speechRate)))
-        #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: base.model, voiceID: "Chinese (Mandarin)_Soft_Girl", text: base.text, speechRate: base.speechRate)))
+        #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: base.model, voiceID: "multi_female_roumeinvyou_v3_uranus_bigtts", text: base.text, speechRate: base.speechRate)))
         #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: base.model, voiceID: base.voiceID, text: base.text, speechRate: 1.2)))
+        #expect(base.effectiveInstructions == nil)
+        #expect(TTSSynthesisRequest(model: .seedTTS3, voiceID: "multi_female_roumeinvyou_v3_uranus_bigtts", text: "你好", speechRate: 1).effectiveInstructions != nil)
+        #expect(TTSSynthesisRequest(model: .qwenAudioFlash, voiceID: "", text: "你好", speechRate: 1).effectiveInstructions != nil)
+        #expect(TTSSynthesisRequest(model: .fishS3ProFree, voiceID: "", text: "你好", speechRate: 1).effectiveInstructions != nil)
 
         let invalidAudio = FileManager.default.temporaryDirectory.appendingPathComponent("invalid-audio-\(UUID().uuidString).mp3")
         defer { try? FileManager.default.removeItem(at: invalidAudio) }
@@ -70,21 +87,58 @@ struct TTSTests {
     }
 
     @Test func openRouterTTSClientRequestsAndValidation() throws {
-        let minimaxRequest = TTSSynthesisRequest(model: .minimaxTurbo, voiceID: "female-shaonv", text: "晚安，请休息", speechRate: 1.2)
-        let minimaxURLRequest = try OpenRouterTTSClient.makeRequest(for: minimaxRequest, credential: "redacted-self-check")
-        let minimaxBody = try #require(minimaxURLRequest.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
-        #expect(minimaxURLRequest.url?.path == "/api/v1/audio/speech")
-        #expect(Set(minimaxBody.keys) == ["input", "model", "voice", "response_format", "speed"])
-        #expect(minimaxBody["speed"] as? Double == 1.2)
-        #expect(minimaxBody["input"] as? String == "晚安，请休息")
-        #expect(minimaxBody["response_format"] as? String == "mp3")
-        #expect(minimaxBody["provider"] == nil)
+        let seedPlainRequest = TTSSynthesisRequest(
+            model: .seedTTS3,
+            voiceID: "multi_female_asmrerikoh_v3_uranus_bigtts",
+            text: "晚安，请休息",
+            speechRate: 1.2
+        )
+        let seedPlainURLRequest = try OpenRouterTTSClient.makeRequest(for: seedPlainRequest, credential: "redacted-self-check")
+        let seedPlainBody = try #require(seedPlainURLRequest.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+        #expect(seedPlainURLRequest.url?.path == "/api/v1/audio/speech")
+        #expect(Set(seedPlainBody.keys) == ["input", "model", "voice", "response_format", "speed"])
+        #expect(seedPlainBody["model"] as? String == "bytedance-seed/seed-tts-3-0")
+        #expect(seedPlainBody["voice"] as? String == "multi_female_asmrerikoh_v3_uranus_bigtts")
+        #expect(seedPlainBody["speed"] as? Double == 1.2)
+        #expect(seedPlainBody["input"] as? String == "晚安，请休息")
+        #expect(seedPlainBody["response_format"] as? String == "mp3")
+        #expect(seedPlainBody["instructions"] == nil)
+        #expect(seedPlainBody["provider"] == nil)
 
-        let staleVoiceRequest = TTSSynthesisRequest(model: .minimaxTurbo, voiceID: "invalid-voice", text: "晚安", speechRate: 1.2)
-        let staleVoiceURLRequest = try OpenRouterTTSClient.makeRequest(for: staleVoiceRequest, credential: "redacted-self-check")
-        let staleVoiceBody = try #require(staleVoiceURLRequest.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
-        #expect(staleVoiceBody["voice"] as? String == TTSModelID.minimaxTurbo.defaultVoiceID)
-        #expect(staleVoiceBody["input"] as? String == "晚安")
+        let seedInstRequest = TTSSynthesisRequest(
+            model: .seedTTS3,
+            voiceID: "multi_female_roumeinvyou_v3_uranus_bigtts",
+            text: "晚安",
+            speechRate: 1.0
+        )
+        let seedInstURLRequest = try OpenRouterTTSClient.makeRequest(for: seedInstRequest, credential: "redacted-self-check")
+        let seedInstBody = try #require(seedInstURLRequest.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+        #expect(Set(seedInstBody.keys) == ["input", "model", "voice", "response_format", "speed", "instructions"])
+        #expect((seedInstBody["instructions"] as? String)?.isEmpty == false)
+
+        let qwenRequest = TTSSynthesisRequest(
+            model: .qwenAudioFlash,
+            voiceID: "invalid-voice",
+            text: "晚安",
+            speechRate: 1.1
+        )
+        let qwenURLRequest = try OpenRouterTTSClient.makeRequest(for: qwenRequest, credential: "redacted-self-check")
+        let qwenBody = try #require(qwenURLRequest.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+        #expect(qwenBody["model"] as? String == "qwen/qwen-audio-3.1-tts-flash")
+        #expect(qwenBody["voice"] as? String == TTSModelID.qwenAudioFlash.defaultVoiceID)
+        #expect((qwenBody["instructions"] as? String)?.isEmpty == false)
+
+        let fishRequest = TTSSynthesisRequest(
+            model: .fishS3ProFree,
+            voiceID: "ignored-voice",
+            text: "晚安",
+            speechRate: 1.0
+        )
+        let fishURLRequest = try OpenRouterTTSClient.makeRequest(for: fishRequest, credential: "redacted-self-check")
+        let fishBody = try #require(fishURLRequest.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+        #expect(Set(fishBody.keys) == ["input", "model", "response_format", "speed", "instructions"])
+        #expect(fishBody["model"] as? String == "fish-audio/s3-pro:free")
+        #expect(fishBody["voice"] == nil)
         #expect(OpenRouterTTSClient.error(for: 401) == .invalidCredential)
         #expect(OpenRouterTTSClient.error(for: 402) == .insufficientCredit)
         #expect(OpenRouterTTSClient.error(for: 429) == .rateLimited)
@@ -113,7 +167,7 @@ struct TTSTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let edge = SpeechStub(), paid = SpeechStub()
         let synthesis = TTSCoordinator(edge: edge, cloudProvider: paid, cacheDirectory: directory)
-        func request(_ text: String, model: TTSModelID = .minimaxTurbo) -> TTSSynthesisRequest {
+        func request(_ text: String, model: TTSModelID = .qwenAudioFlash) -> TTSSynthesisRequest {
             TTSSynthesisRequest(model: model, voiceID: model.defaultVoiceID, text: text, speechRate: 1)
         }
 
@@ -249,8 +303,8 @@ struct TTSTests {
             }
         }
         defer { settings.removeChangeObserver(observerID) }
-        settings.model = .minimaxTurbo
-        #expect(changes.count == 1 && changes[0].normalizedVoiceID == TTSModelID.minimaxTurbo.defaultVoiceID)
+        settings.model = .seedTTS3
+        #expect(changes.count == 1 && changes[0].normalizedVoiceID == TTSModelID.seedTTS3.defaultVoiceID)
         settings.maxSpeechRate = 9
         #expect(settings.maxSpeechRate == 2)
         let count = changes.count
@@ -291,8 +345,8 @@ struct TTSTests {
         #expect(connection.isPaidTTSAvailable && connection.model == .edge)
         #expect(try credentialStore.load(for: .openRouter) == "test")
 
-        connection.model = .minimaxTurbo
-        #expect(connection.model == .minimaxTurbo)
+        connection.model = .qwenAudioFlash
+        #expect(connection.model == .qwenAudioFlash)
 
         HTTPStub.respond = { _ in (200, #"{"data":[{"id":"gpt-4o"}]}"#) }
         HTTPStub.payload = nil

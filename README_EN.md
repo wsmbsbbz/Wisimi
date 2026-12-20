@@ -30,8 +30,8 @@ Wisimi is built to provide a smooth, native mobile ASMR listening experience. Al
 
 ### 1. Real-Time AI Chinese Narration
 - **Out-of-the-Box**: Reads VTT / LRC subtitles and overlays Chinese TTS narration on top of the original audio (free fallback powered by Edge Read Aloud).
-- **Custom OpenRouter Voices**: Bring your own OpenRouter Token to use `minimax/speech-2.8-turbo`, `minimax/speech-2.8-hd`, or `google/gemini-3.1-flash-tts-preview`.
-- **Fine-Grained Controls**: MiniMax provides 6 curated ASMR-friendly female voices, 0.5x–2.0x speed, expression presets, and inline cues (pauses, breaths, sighs, humming), automatically falling back to the free service on error.
+- **Custom OpenRouter Voices**: Bring your own OpenRouter Token to use `fish-audio/s3-pro:free` (free tier), `qwen/qwen-audio-3.1-tts-flash` (cost-effective), or `bytedance-seed/seed-tts-3-0` (ASMR voices).
+- **Fine-Grained Controls**: Seed-TTS 3.0 offers 3 verified ASMR-friendly female voices (with whisper instructions on the soft girlfriend voice), Qwen and Fish Audio S3 Pro include gentle whisper instructions, and all support 0.5x–2.0x speed with automatic fallback to free Edge TTS on error.
 
 ### 2. Native Media Playback & Subtitles
 - **Mixed Audio & Video Queue**: Audio tracks and MP4 videos in the same directory form a unified queue with previous/next controls, accurate seeking, progress restoration, and lock-screen playback controls.

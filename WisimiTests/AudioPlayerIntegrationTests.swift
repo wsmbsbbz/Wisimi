@@ -399,7 +399,7 @@ struct AudioPlayerIntegrationTests {
         #expect(player.narrationState == .enabled)
 
         player.setNarrationState(.fallback)
-        settings.model = .minimaxTurbo
+        settings.model = .qwenAudioFlash
         #expect(player.narrationState == .enabled)
 
         settings.isEnabled = false
