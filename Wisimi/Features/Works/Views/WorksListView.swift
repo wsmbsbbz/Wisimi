@@ -24,6 +24,7 @@ struct WorksListView: View {
     @State private var isFilterPresented = false
     @State private var isLoginPresented = false
     @State private var isAISettingsPresented = false
+    @State private var isAboutPresented = false
     @State private var pendingMode: WorksMode?
     @State private var miniPlayerHeight: CGFloat = 0
     @State private var onlineScrollPosition = ScrollPosition()
@@ -41,6 +42,7 @@ struct WorksListView: View {
         _path = State(initialValue: runtime.debugInitialState.path)
         _showsLocalLibrary = State(initialValue: runtime.debugInitialState.showsLocalLibrary)
         _isAISettingsPresented = State(initialValue: runtime.debugInitialState.isNarrationSettingsPresented)
+        _isAboutPresented = State(initialValue: runtime.debugInitialState.isAboutPresented)
         #endif
     }
 
@@ -98,6 +100,10 @@ struct WorksListView: View {
             .sheet(isPresented: $isAISettingsPresented) {
                 AISettingsSheet(narrationSettings: narrationSettings)
                     .presentationDetents([.large])
+            }
+            .sheet(isPresented: $isAboutPresented) {
+                AboutWisimiView()
+                    .presentationDetents([.medium, .large])
             }
         }
         .environment(\.miniPlayerBottomInset, shouldShowMiniPlayer ? miniPlayerHeight : 0)
@@ -201,6 +207,14 @@ struct WorksListView: View {
                     isAISettingsPresented = true
                 } label: {
                     Label("AI 设置", systemImage: "sparkles")
+                }
+
+                Divider()
+
+                Button {
+                    isAboutPresented = true
+                } label: {
+                    Label("关于 Wisimi", systemImage: "info.circle")
                 }
             } label: {
                 Label(auth.username ?? "菜单", systemImage: auth.isLoggedIn ? "person.crop.circle.fill" : "ellipsis.circle")

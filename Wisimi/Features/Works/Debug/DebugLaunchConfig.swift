@@ -23,6 +23,7 @@ struct DebugLaunchConfig {
         var path: [WorksRoute] = []
         var showsLocalLibrary = false
         var isNarrationSettingsPresented = false
+        var isAboutPresented = false
     }
 
     func configureInitialState(player: WorkAudioPlayer) -> InitialState {
@@ -38,12 +39,14 @@ struct DebugLaunchConfig {
         state.isNarrationSettingsPresented = (
             screen == "tts-settings" || screen == "ai-credentials"
         )
+        state.isAboutPresented = (screen == "about")
         if screen?.hasPrefix("download") == true, env["WISIMI_DEBUG_DOWNLOAD_MINIPLAYER"] == "1" {
             try? player.prepareDebugPlayback()
         }
         state.showsLocalLibrary = (
             screen == "local-library" ||
             screen == "tts-settings" ||
+            screen == "about" ||
             screen == "local-detail" ||
             screen?.hasPrefix("downloads") == true ||
             screen == "download-local-detail" ||
