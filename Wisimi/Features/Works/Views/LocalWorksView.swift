@@ -4,14 +4,13 @@ import WisimiCore
 
 struct LocalWorksView: View {
     let library: LocalWorkLibrary
-    let catalog: any WorkCatalog
     let refreshID: Int?
     var importTrigger: Int = 0
     let openWork: (WorkReference) -> Void
 
     @State private var downloads = DownloadStore.shared
     @State private var aiSubtitles = AISubtitleStore.shared
-    @State private var pageState = PagedState<WorkCardSummary>()
+    @State private var pageState = PagedState<WorkPresentation>()
     @State private var unreadableCount = 0
     @State private var totalBytes: Int64 = 0
     @State private var scrollPosition = ScrollPosition()
@@ -153,7 +152,7 @@ struct LocalWorksView: View {
     private func load(_ number: Int, refresh: Bool = false, scrollToTop: Bool = false) async {
         var loadedResult: WorkCatalogPage?
         let didApply = await pageState.load(page: number) {
-            let result = try await catalog.page(number, pageSize: 12, refresh: refresh)
+            let result = try await library.page(number, pageSize: 12, refresh: refresh)
             loadedResult = result
             return PagedResponse(items: result.works, pagination: result.pagination)
         }

@@ -3,7 +3,7 @@ import SwiftUI
 private let maxCardTags = 4
 
 struct WorkRow: View {
-    let work: WorkCardSummary
+    let work: WorkPresentation
     let width: CGFloat
     @State private var downloads = DownloadStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -54,7 +54,7 @@ struct WorkRow: View {
 }
 
 private struct TitleBlock: View {
-    let work: WorkCardSummary
+    let work: WorkPresentation
 
     var body: some View {
         Text(work.title)
@@ -67,7 +67,7 @@ private struct TitleBlock: View {
 }
 
 private struct WorkChipsFlow: View {
-    let work: WorkCardSummary
+    let work: WorkPresentation
     let maxWidth: CGFloat
 
     var body: some View {

@@ -71,7 +71,7 @@ extension WorkAudioPlayer {
 
     func jumpToQueueItem(id: UUID) {
         guard let index = queueItems.firstIndex(where: { $0.id == id }) else { return }
-        if sleepTimer == .endOfTrack { setSleepTimer(.off) }
+        resetEndOfTrackSleepTimerIfNeeded()
         flushCurrentWorkProgress()
         replaceQueue(queueItems, currentIndex: index, syncContext: true)
         resetNarrationSession()
@@ -123,14 +123,14 @@ extension WorkAudioPlayer {
 
     func previous() {
         guard !queueItems.isEmpty else { return }
-        if sleepTimer == .endOfTrack { setSleepTimer(.off) }
+        resetEndOfTrackSleepTimerIfNeeded()
         flushCurrentWorkProgress()
         replaceQueue(queueItems, currentIndex: max(currentIndex - 1, 0), syncContext: true)
         loadCurrent(siblings: siblings, autoPlay: true)
     }
 
     func next(flushingCurrentWorkProgress: Bool = true) {
-        if sleepTimer == .endOfTrack { setSleepTimer(.off) }
+        resetEndOfTrackSleepTimerIfNeeded()
         guard currentIndex + 1 < queueItems.count else {
             pauseCurrent(flushingWorkProgress: flushingCurrentWorkProgress)
             return
@@ -183,7 +183,7 @@ extension WorkAudioPlayer {
 
     private func startQueue(with items: [PlaybackQueueItem]) {
         guard !items.isEmpty else { return }
-        if sleepTimer == .endOfTrack { setSleepTimer(.off) }
+        resetEndOfTrackSleepTimerIfNeeded()
         flushCurrentWorkProgress()
         replaceQueue(items, currentIndex: 0, syncContext: true)
         resetNarrationSession()

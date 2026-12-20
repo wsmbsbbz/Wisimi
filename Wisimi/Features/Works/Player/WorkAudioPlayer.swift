@@ -8,6 +8,36 @@ import MediaPlayer
 import UIKit
 #endif
 
+enum PlaybackState: Equatable {
+    case paused, preparing, playing
+
+    var wantsPlayback: Bool { self != .paused }
+
+    enum Event {
+        case play, pause, outputStarted, waiting, activationFailed, ended, failed
+    }
+
+    func receiving(_ event: Event) -> Self {
+        switch event {
+        case .play: .preparing
+        case .pause, .activationFailed, .ended, .failed: .paused
+        case .outputStarted: wantsPlayback ? .playing : .paused
+        case .waiting: wantsPlayback ? .preparing : .paused
+        }
+    }
+}
+
+enum SleepTimer: Equatable {
+    case off
+    case deadline(Date)
+    case endOfTrack
+
+    func hasExpired(at now: Date = .now) -> Bool {
+        if case .deadline(let deadline) = self { return now >= deadline }
+        return false
+    }
+}
+
 @Observable
 @MainActor
 final class WorkAudioPlayer {
@@ -148,8 +178,6 @@ final class WorkAudioPlayer {
         cancelPrefetchTasks()
     }
 
-    var videoPlayer: AVPlayer { player }
-
     var queue: [TrackNode] {
         queueItems.map(\.track)
     }
@@ -180,6 +208,10 @@ final class WorkAudioPlayer {
         workReference?.localID != nil && currentTrack?.playbackURL != nil
     }
 
+    func resetEndOfTrackSleepTimerIfNeeded() {
+        if sleepTimer == .endOfTrack { setSleepTimer(.off) }
+    }
+
     func play(
         queue: [TrackNode],
         start track: TrackNode,
@@ -188,7 +220,7 @@ final class WorkAudioPlayer {
         onlineWorkID: Int? = nil
     ) {
         guard let index = queue.firstIndex(where: { $0.id == track.id }), queue[index].playbackURL != nil else { return }
-        if sleepTimer == .endOfTrack { setSleepTimer(.off) }
+        resetEndOfTrackSleepTimerIfNeeded()
         flushCurrentWorkProgress()
         let resolvedOnlineID = onlineWorkID ?? work.reference.onlineID
         queueItems = queue.map { item in

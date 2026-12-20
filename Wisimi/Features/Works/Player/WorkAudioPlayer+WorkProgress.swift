@@ -76,7 +76,7 @@ extension WorkAudioPlayer {
         let targetTrack = context.queue[context.index]
         guard targetTrack.playbackURL != nil else { return false }
 
-        if sleepTimer == .endOfTrack { setSleepTimer(.off) }
+        resetEndOfTrackSleepTimerIfNeeded()
         flushCurrentWorkProgress()
 
         let resolvedOnlineID = onlineWorkID ?? work.reference.onlineID
@@ -104,23 +104,6 @@ extension WorkAudioPlayer {
         if let exact = playbackContext(for: progress.trackID, in: nodes) {
             return exact
         }
-        return playbackContext(matchingTitle: progress.trackTitle, in: nodes)
-    }
-
-    private static func playbackContext(
-        matchingTitle title: String,
-        in nodes: [TrackNode]
-    ) -> (queue: [TrackNode], siblings: [TrackNode], index: Int)? {
-        let queue = nodes.playableTracks
-        if let index = queue.firstIndex(where: { $0.title == title }) {
-            return (queue, nodes, index)
-        }
-        for node in nodes {
-            if let children = node.children,
-               let match = playbackContext(matchingTitle: title, in: children) {
-                return match
-            }
-        }
-        return nil
+        return playbackContext(in: nodes, matching: { $0.title == progress.trackTitle })
     }
 }

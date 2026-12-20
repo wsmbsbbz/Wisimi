@@ -256,20 +256,20 @@ class CheckDiffGuardrailsTests(unittest.TestCase):
         # Cross-package mismatch: app state machine with only WisimiCore test still fails.
         mismatch = guardrails.evaluate_state_machine_test_cochange(
             [
-                "Wisimi/Features/Works/Player/PlaybackState.swift",
+                "Wisimi/Features/Works/Player/WorkAudioPlayer.swift",
                 "Packages/WisimiCore/Tests/WisimiCoreTests/DownloadQueueCoreTests.swift",
             ]
         )
-        self.assertEqual([(v.path, v.rule) for v in mismatch], [("Wisimi/Features/Works/Player/PlaybackState.swift", "core-state-machine-tests")])
+        self.assertEqual([(v.path, v.rule) for v in mismatch], [("Wisimi/Features/Works/Player/WorkAudioPlayer.swift", "core-state-machine-tests")])
 
         # Non-Swift file in WisimiTests does not satisfy test co-change.
         non_swift_test = guardrails.evaluate_state_machine_test_cochange(
             [
-                "Wisimi/Features/Works/Player/SleepTimer.swift",
+                "Wisimi/Features/Works/Player/WorkAudioPlayer.swift",
                 "WisimiTests/.swiftlint.yml",
             ]
         )
-        self.assertEqual([v.path for v in non_swift_test], ["Wisimi/Features/Works/Player/SleepTimer.swift"])
+        self.assertEqual([v.path for v in non_swift_test], ["Wisimi/Features/Works/Player/WorkAudioPlayer.swift"])
 
         # App state machine paired with WisimiTests passes.
         self.assertEqual(

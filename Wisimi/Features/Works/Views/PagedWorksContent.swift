@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct PagedWorksContent<EmptyContent: View>: View {
-    let works: [WorkCardSummary]
+    let works: [WorkPresentation]
     let pagination: WorksPagination?
     let currentPage: Int
     let isLoading: Bool

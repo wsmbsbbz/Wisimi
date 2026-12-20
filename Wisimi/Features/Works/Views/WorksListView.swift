@@ -73,7 +73,7 @@ struct WorksListView: View {
                         .opacity(showsLocalLibrary ? 0 : 1)
                         .allowsHitTesting(!showsLocalLibrary)
                         .accessibilityHidden(showsLocalLibrary)
-                    LocalWorksView(library: source.library, catalog: source.library,
+                    LocalWorksView(library: source.library,
                                    refreshID: showsLocalLibrary ? localRevision : nil,
                                    importTrigger: localImportTrigger) { reference in
                         path.append(.detail(reference))
@@ -140,7 +140,7 @@ struct WorksListView: View {
                 )
 
                 PagedWorksContent(
-                    works: works.map(\.card),
+                    works: works.map(\.presentation),
                     pagination: pagination,
                     currentPage: currentPage,
                     isLoading: isLoading,

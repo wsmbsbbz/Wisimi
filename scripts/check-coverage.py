@@ -24,8 +24,6 @@ REQUIRED_APP_MODULES = (
     "AIProviderAccountStore.swift",
     "AISubtitlePreferences.swift",
     "PlaybackSnapshotStore.swift",
-    "PlaybackState.swift",
-    "SleepTimer.swift",
     "TrackBrowserSupport.swift",
     "WorksPageState.swift",
     "LocalWorkModels.swift",

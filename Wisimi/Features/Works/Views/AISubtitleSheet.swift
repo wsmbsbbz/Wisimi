@@ -83,12 +83,10 @@ struct AISubtitleSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.aiProviderAccountStore) private var accountStore
     @Environment(\.aiSubtitlePreferences) private var preferences
-    @Environment(\.aiModelCatalogService) private var catalogService
     @State private var selectedTrackIDs: Set<String>
     @State private var sourceLanguage: AISubtitleLanguage
     @State private var translateToChinese: Bool
     @State private var serviceMode: AISubtitleServiceMode
-    @State private var modelCatalog: [AIModelInfo] = []
     @State private var isConfirmingLongPaidTask = false
     @State private var isSubmitting = false
     @State private var isShowingCredentials = false
@@ -305,7 +303,7 @@ struct AISubtitleSheet: View {
             }
             .navigationTitle(isTranslationOnlyMode ? "翻译字幕" : "AI 字幕")
             .navigationBarTitleDisplayMode(.inline)
-            .task(id: "\(accountStore.activeProviderID.rawValue)|\(accountStore.credentialRevision)") {
+            .task {
                 if !hasInitializedDefaults {
                     hasInitializedDefaults = true
                     sourceLanguage = Self.initialSourceLanguage(
@@ -317,11 +315,6 @@ struct AISubtitleSheet: View {
                     translateToChinese = context.forcedMode == .translateExistingSubtitle ? true : preferences.defaultTranslateToChinese
                     serviceMode = preferences.defaultServiceMode
                 }
-                modelCatalog = await catalogService.loadModels(
-                    for: accountStore.activeProfile,
-                    apiKey: accountStore.activeAPIKeyOrNil()
-                )
-                await accountStore.refreshKeyInfoIfConfigured()
             }
             .navigationDestination(isPresented: $isShowingCredentials) {
                 AIProviderCredentialsView(accountStore: accountStore) {
@@ -331,7 +324,7 @@ struct AISubtitleSheet: View {
             .navigationDestination(isPresented: $isShowingAdvancedSettings) {
                 AISubtitleAdvancedSettingsView(
                     preferences: preferences,
-                    catalog: modelCatalog,
+                    catalog: [],
                     accountStore: accountStore
                 )
             }

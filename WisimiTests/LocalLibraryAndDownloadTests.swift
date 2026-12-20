@@ -63,7 +63,7 @@ struct LocalLibraryAndDownloadTests {
         let storage = root.appendingPathComponent("Library")
         let library = LocalWorkLibrary(directory: storage, requiresSecurityScope: false)
         let source = WorkSource(client: ASMRClient(), library: library)
-        let catalog: any WorkCatalog = library
+        let catalog = library
         let emptyPage = try await catalog.page(1, pageSize: 2, refresh: false)
         #expect(emptyPage.works.isEmpty && emptyPage.pagination.currentPage == 1)
 

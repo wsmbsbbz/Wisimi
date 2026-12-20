@@ -185,13 +185,20 @@ extension WorkAudioPlayer {
     }
 
     static func playbackContext(for trackID: String, in nodes: [TrackNode]) -> (queue: [TrackNode], siblings: [TrackNode], index: Int)? {
+        playbackContext(in: nodes, matching: { $0.id == trackID })
+    }
+
+    static func playbackContext(
+        in nodes: [TrackNode],
+        matching predicate: (TrackNode) -> Bool
+    ) -> (queue: [TrackNode], siblings: [TrackNode], index: Int)? {
         let queue = nodes.playableTracks
-        if let index = queue.firstIndex(where: { $0.id == trackID }) {
+        if let index = queue.firstIndex(where: predicate) {
             return (queue, nodes, index)
         }
         for node in nodes {
             if let children = node.children,
-               let context = playbackContext(for: trackID, in: children) {
+               let context = playbackContext(in: children, matching: predicate) {
                 return context
             }
         }
