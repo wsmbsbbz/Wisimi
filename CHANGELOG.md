@@ -1,5 +1,15 @@
 # 更新记录
 
+## 1.13.0
+
+- AI 旁白混音模型升级（`WSM-39`）：移除高价 `minimax/speech-2.8-turbo`，改为免费层 `edge/zh-CN-XiaoxiaoNeural` / `fish-audio/s3-pro:free` 与付费 `qwen/qwen-audio-3.1-tts-flash` / `bytedance-seed/seed-tts-3-0`；补齐嵌套与动作括号、纯标点残留及中文多余空格清洗，并接入脱敏排障日志。同步修复非 `OpenRouterTTSClient` 路径的音频响应校验。
+- AI 字幕安全上下文注入（`WSM-10`）：按需注入清洗并限长的社团、声优、中性标签与同目录轻量 `.txt` 摘录，绝不发送原始作品名或音轨名（防 `v1.7.2` `content_filter` 回归）；无安全元数据时不增加额外 token。
+- AI 字幕用量与稳定性（`WSM-37`）：按响应真实记录 token 用量并保留旁白选择。
+- 新增应用内排障日志（`WSM-33`）与「关于 Wisimi」页面（`WSM-32`）：支持脱敏环形日志采集、导出和 GitHub 反馈入口，在顶栏菜单中可查看版本号与仓库地址。
+- 架构与存储收敛：移除自定义 OpenAI Responses（`/responses`）协议适配与冗余兼容代码，统一本地作品与下载清单为 `index.json`，并收敛 `AGENTS.md` / `REVIEW.md`（`WSM-20`）。
+
+GitHub Release 提供未签名 IPA，需自行签名后侧载。
+
 ## 1.12.0
 
 - 模型拒绝处理时，字幕任务会保留已有进度。可以切换模型后重试，也可以跳过失败的音频片段或单句翻译。跳过一句不会丢弃同批的其他句子（`WSM-35`）。
