@@ -13,13 +13,6 @@ public enum PlaybackRepeatMode: String, CaseIterable, Codable, Sendable, Identif
         }
     }
 
-    public var shortLabel: String {
-        switch self {
-        case .sequential: "顺序"
-        case .singleTrack: "单曲循环"
-        }
-    }
-
     public var systemImageName: String {
         switch self {
         case .sequential: "repeat"

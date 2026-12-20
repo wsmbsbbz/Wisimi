@@ -14,7 +14,7 @@ struct AISettingsSheet: View {
         self.narrationSettings = narrationSettings
         #if DEBUG
         let debugScreen = ProcessInfo.processInfo.environment["WISIMI_DEBUG_SCREEN"]
-        let startsAtCredentials = debugScreen == "openrouter-credentials" || debugScreen == "ai-credentials"
+        let startsAtCredentials = debugScreen == "ai-credentials"
         _path = State(initialValue: startsAtCredentials ? [.providerCredentials] : [])
         #else
         _path = State(initialValue: [])

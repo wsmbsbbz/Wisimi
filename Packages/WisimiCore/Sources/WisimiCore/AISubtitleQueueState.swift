@@ -32,14 +32,6 @@ public struct AISubtitleQueueBannerState: Equatable, Sendable {
         case .retryFailed: "重试"
         }
     }
-
-    public var actionButtonSymbol: String {
-        switch primaryAction {
-        case .pauseAll: "pause"
-        case .resumeAll: "play"
-        case .retryFailed: "arrow.clockwise"
-        }
-    }
 }
 
 public struct AISubtitleSummary: Equatable, Sendable {

@@ -10,7 +10,6 @@ public struct AIModelInfo: Codable, Identifiable, Equatable, Sendable {
     public let audioPricePerToken: Double?
     public let inputModalities: [String]
     public let outputModalities: [String]
-    public let supportedParameters: [String]
 
     public init(
         id: String,
@@ -20,8 +19,7 @@ public struct AIModelInfo: Codable, Identifiable, Equatable, Sendable {
         completionPricePerToken: Double?,
         audioPricePerToken: Double?,
         inputModalities: [String],
-        outputModalities: [String],
-        supportedParameters: [String]
+        outputModalities: [String]
     ) {
         self.id = id
         self.name = name
@@ -31,7 +29,6 @@ public struct AIModelInfo: Codable, Identifiable, Equatable, Sendable {
         self.audioPricePerToken = audioPricePerToken
         self.inputModalities = inputModalities
         self.outputModalities = outputModalities
-        self.supportedParameters = supportedParameters
     }
 
     public var supportsTextChat: Bool {
@@ -166,8 +163,7 @@ public actor AIModelCatalogService {
                 completionPricePerToken: item.pricing?.completion.flatMap(Double.init),
                 audioPricePerToken: item.pricing?.audio.flatMap(Double.init),
                 inputModalities: item.architecture?.inputModalities ?? [],
-                outputModalities: item.architecture?.outputModalities ?? [],
-                supportedParameters: item.supportedParameters ?? []
+                outputModalities: item.architecture?.outputModalities ?? []
             )
         }
     }
@@ -227,12 +223,10 @@ private struct AIModelsEnvelope: Decodable {
         let contextLength: Int?
         let pricing: Pricing?
         let architecture: Architecture?
-        let supportedParameters: [String]?
 
         enum CodingKeys: String, CodingKey {
             case id, name, pricing, architecture
             case contextLength = "context_length"
-            case supportedParameters = "supported_parameters"
         }
     }
 

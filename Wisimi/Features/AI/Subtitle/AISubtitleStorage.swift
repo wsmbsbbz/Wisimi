@@ -178,10 +178,6 @@ actor AISubtitleStorage {
         loadJSON(AITranslationCheckpoint.self, from: translationCheckpointFileURL(for: localWorkID, trackKey: trackKey))
     }
 
-    func clearTranslationCheckpoint(for localWorkID: UUID, trackKey: String) {
-        try? files.removeItem(at: translationCheckpointFileURL(for: localWorkID, trackKey: trackKey))
-    }
-
     private func saveJSON<T: Encodable>(_ value: T, to url: URL, localWorkID: UUID) throws {
         let dir = subtitleDirectory(for: localWorkID)
         try files.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -214,13 +210,6 @@ actor AISubtitleStorage {
             }
         }
         try writeManifest(manifest, for: localWorkID)
-    }
-
-    func removeAll(for localWorkID: UUID) throws {
-        let dir = subtitleDirectory(for: localWorkID)
-        if files.fileExists(atPath: dir.path) {
-            try files.removeItem(at: dir)
-        }
     }
 
     private func readManifest(for localWorkID: UUID) -> AISubtitleWorkManifest {

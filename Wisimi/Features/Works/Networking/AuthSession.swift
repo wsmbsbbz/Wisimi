@@ -49,9 +49,6 @@ struct AuthResponse: Codable {
 }
 
 struct AuthUser: Codable {
-    let loggedIn: Bool?
     let name: String?
-    let group: String?
-    let email: String?
     let recommenderUuid: String?
 }

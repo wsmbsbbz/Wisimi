@@ -24,6 +24,6 @@ make snap-suite
 | AI 字幕任务队列表单 | `Wisimi/Features/Works/Views/AISubtitleSheet.swift`、`LocalWorksView.swift` | `ai-subtitle-sheet` | `make snap SCREEN=ai-subtitle-sheet` | 打开本地下载作品的 AI 字幕面板 |
 | 本地作品库与下载队列 | `Wisimi/Features/Works/Views/LocalWorksView.swift` | `local-library`、`downloads`、`downloads-many`、`downloads-empty` | `make snap SCREEN=downloads` | `downloads-many` 填充 80 条记录 |
 | 本地作品详情 | `Wisimi/Features/Works/Views/LocalWorksView.swift`（`LocalWorkDetailView`）、`TrackBrowserView.swift` | `download-local-detail`、`local-detail` | `make snap SCREEN=download-local-detail` | `local-detail` 需传 `SIMCTL_CHILD_WISIMI_DEBUG_LOCAL_ID` |
-| AI 旁白 / 服务商设置 | `Wisimi/Features/Works/Views/AISettingsView.swift`、`AIProviderCredentialsView.swift`、`AIModelPickerView.swift` | `tts-settings`、`ai-credentials`、`openrouter-credentials` | `make snap SCREEN=tts-settings` | — |
+| AI 旁白 / 服务商设置 | `Wisimi/Features/Works/Views/AISettingsView.swift`、`AIProviderCredentialsView.swift`、`AIModelPickerView.swift` | `tts-settings`、`ai-credentials` | `make snap SCREEN=tts-settings` | — |
 | 相似作品与操作区 | `Wisimi/Features/Works/Views/WorkDetailView.swift` | `similar`、`similar-empty`、`similar-error`、`similar-page-error`、`similar-pagination`、`work-actions` | `make snap SCREEN=similar` | 可叠加 `SIMCTL_CHILD_WISIMI_DEBUG_SIMILAR_EXPANDED=1` |
 | 作品列表错误恢复态 | `Wisimi/Features/Works/Views/WorksListView.swift` | `list-error` | `make snap SCREEN=list-error` | 保留首页数据时翻页失败状态 |

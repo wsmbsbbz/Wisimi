@@ -114,10 +114,6 @@ public struct SubtitleLine: Identifiable, Hashable, Codable, Sendable {
         return !translatedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    public var text: String {
-        displayText(for: .bilingual)
-    }
-
     public init(id: UUID = UUID(), start: TimeInterval, end: TimeInterval, text: String) {
         self.id = id
         self.start = start

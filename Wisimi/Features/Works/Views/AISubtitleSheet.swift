@@ -5,19 +5,7 @@ struct AISubtitleCandidate: Identifiable {
     let track: TrackNode
     let existingSubtitleURL: URL?
     let aiRecord: AISubtitleTrackRecord?
-    let siblingAITrack: TrackNode?
-
-    init(
-        track: TrackNode,
-        existingSubtitleURL: URL?,
-        aiRecord: AISubtitleTrackRecord?,
-        siblingAITrack: TrackNode? = nil
-    ) {
-        self.track = track
-        self.existingSubtitleURL = existingSubtitleURL
-        self.aiRecord = aiRecord
-        self.siblingAITrack = siblingAITrack
-    }
+    var siblingAITrack: TrackNode?
 
     var id: String { track.id }
 
@@ -90,13 +78,11 @@ struct AISubtitleSheetContext: Identifiable {
 struct AISubtitleSheet: View {
     let context: AISubtitleSheetContext
     let store: AISubtitleStore
-    private let accountStoreOverride: AIProviderAccountStore?
-    private let preferencesOverride: AISubtitlePreferences?
     var onSubmitted: (() -> Void)?
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.aiProviderAccountStore) private var envAccountStore
-    @Environment(\.aiSubtitlePreferences) private var envPreferences
+    @Environment(\.aiProviderAccountStore) private var accountStore
+    @Environment(\.aiSubtitlePreferences) private var preferences
     @Environment(\.aiModelCatalogService) private var catalogService
     @State private var selectedTrackIDs: Set<String>
     @State private var sourceLanguage: AISubtitleLanguage
@@ -109,39 +95,26 @@ struct AISubtitleSheet: View {
     @State private var isShowingAdvancedSettings = false
     @State private var hasInitializedDefaults = false
 
-    private var accountStore: AIProviderAccountStore {
-        accountStoreOverride ?? envAccountStore
-    }
-
-    private var preferences: AISubtitlePreferences {
-        preferencesOverride ?? envPreferences
-    }
-
     init(
         context: AISubtitleSheetContext,
         store: AISubtitleStore,
-        accountStore: AIProviderAccountStore? = nil,
-        preferences: AISubtitlePreferences? = nil,
         onSubmitted: (() -> Void)? = nil
     ) {
         self.context = context
         self.store = store
-        self.accountStoreOverride = accountStore
-        self.preferencesOverride = preferences
         self.onSubmitted = onSubmitted
         _selectedTrackIDs = State(initialValue: context.preselectedTrackIDs)
         let isTranslation = context.forcedMode == .translateExistingSubtitle
-        let defaultLang = preferences?.defaultSourceLanguage ?? .japanese
         _sourceLanguage = State(
             initialValue: Self.initialSourceLanguage(
                 isTranslationOnly: isTranslation,
                 candidates: context.candidates,
                 preselectedIDs: context.preselectedTrackIDs,
-                defaultLanguage: defaultLang
+                defaultLanguage: .japanese
             )
         )
-        _translateToChinese = State(initialValue: isTranslation ? true : (preferences?.defaultTranslateToChinese ?? true))
-        _serviceMode = State(initialValue: preferences?.defaultServiceMode ?? .onDeviceOffline)
+        _translateToChinese = State(initialValue: true)
+        _serviceMode = State(initialValue: .onDeviceOffline)
     }
 
     private static func initialSourceLanguage(

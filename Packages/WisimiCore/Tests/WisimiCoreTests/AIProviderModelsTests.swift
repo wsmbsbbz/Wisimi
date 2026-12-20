@@ -11,7 +11,6 @@ struct AIProviderModelsTests {
         #expect(openRouterCaps.supportsRichModelCatalog)
         #expect(openRouterCaps.supportsProviderRoutingSort)
         #expect(openRouterCaps.supportsOpenRouterReasoning)
-        #expect(openRouterCaps.supportsAudioChatInput)
         #expect(openRouterCaps.supportsOpenRouterTTS)
 
         let openAICaps = AIProviderCapabilities.for(.openAICompatible)
@@ -19,7 +18,6 @@ struct AIProviderModelsTests {
         #expect(!openAICaps.supportsRichModelCatalog)
         #expect(!openAICaps.supportsProviderRoutingSort)
         #expect(!openAICaps.supportsOpenRouterReasoning)
-        #expect(openAICaps.supportsAudioChatInput)
         #expect(!openAICaps.supportsOpenRouterTTS)
 
         let responsesCaps = AIProviderCapabilities.for(.openAIResponses)
@@ -38,8 +36,6 @@ struct AIProviderModelsTests {
             #expect(providerID.id == providerID.rawValue)
             #expect(!providerID.displayName.isEmpty)
         }
-        #expect(AIProviderID.openRouter.defaultWireProtocol == .openRouter)
-        #expect(AIProviderID.customOpenAI.defaultWireProtocol == .openAICompatible)
 
         let openRouter = AIProviderProfile.openRouterDefault
         #expect(openRouter.baseURL.absoluteString == "https://openrouter.ai/api/v1")

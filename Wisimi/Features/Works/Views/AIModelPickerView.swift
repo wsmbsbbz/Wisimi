@@ -9,28 +9,7 @@ struct AIModelPickerView: View {
     let onSelect: (AIModelInfo) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.aiModelCatalogService) private var envCatalogService
-    private let catalogServiceOverride: AIModelCatalogService?
-
-    init(
-        profile: AIProviderProfile,
-        apiKey: String?,
-        selectedSlug: String,
-        mode: AIModelCatalogBrowserMode,
-        catalogService: AIModelCatalogService? = nil,
-        onSelect: @escaping (AIModelInfo) -> Void
-    ) {
-        self.profile = profile
-        self.apiKey = apiKey
-        self.selectedSlug = selectedSlug
-        self.mode = mode
-        self.catalogServiceOverride = catalogService
-        self.onSelect = onSelect
-    }
-
-    private var catalogService: AIModelCatalogService {
-        catalogServiceOverride ?? envCatalogService
-    }
+    @Environment(\.aiModelCatalogService) private var catalogService
 
     private var title: String {
         switch (profile.wireProtocol, mode) {

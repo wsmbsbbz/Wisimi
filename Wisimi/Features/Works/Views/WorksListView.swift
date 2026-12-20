@@ -29,9 +29,6 @@ struct WorksListView: View {
     @State private var onlineScrollPosition = ScrollPosition()
     @FocusState private var isSearchFocused: Bool
     @Environment(\.scenePhase) private var scenePhase
-    #if DEBUG
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    #endif
 
     init(runtime: WisimiAppRuntime) {
         self.client = runtime.client
@@ -56,7 +53,6 @@ struct WorksListView: View {
                 browserContent
             }
         }
-        .environment(\.dynamicTypeSize, DebugLaunchConfig.current.usesLargeText ? .accessibility3 : dynamicTypeSize)
         #else
         browserContent
         #endif

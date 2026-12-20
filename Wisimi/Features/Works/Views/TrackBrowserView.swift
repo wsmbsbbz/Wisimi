@@ -27,42 +27,6 @@ struct TrackBrowserView: View {
     @State private var submissionMessage: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    init(
-        work: WorkPresentation,
-        onlineWork: WorkDetail? = nil,
-        tracks: [TrackNode],
-        currentPath: Binding<[TrackNode]>,
-        isPathMenuExpanded: Binding<Bool>,
-        player: WorkAudioPlayer,
-        localWorkID: UUID? = nil,
-        downloadManagedWorkID: UUID? = nil,
-        resolvedOnlineWorkID: Int? = nil,
-        resumedProgress: WorkPlaybackProgress? = nil,
-        onOpenLocalLibrary: (() -> Void)? = nil,
-        onDeleteEntries: (([DownloadEntry]) -> Void)? = nil,
-        onRequestAISubtitle: ((TrackNode, AISubtitleTaskMode?) -> Void)? = nil,
-        onBatchAISubtitleSelection: (([TrackNode]) -> Void)? = nil,
-        batchSubtitleActionTitle: String? = nil,
-        onOpenBatchAISubtitle: (() -> Void)? = nil
-    ) {
-        self.work = work
-        self.onlineWork = onlineWork
-        self.tracks = tracks
-        self._currentPath = currentPath
-        self._isPathMenuExpanded = isPathMenuExpanded
-        self.player = player
-        self.localWorkID = localWorkID
-        self.downloadManagedWorkID = downloadManagedWorkID
-        self.resolvedOnlineWorkID = resolvedOnlineWorkID
-        self.resumedProgress = resumedProgress
-        self.onOpenLocalLibrary = onOpenLocalLibrary
-        self.onDeleteEntries = onDeleteEntries
-        self.onRequestAISubtitle = onRequestAISubtitle
-        self.onBatchAISubtitleSelection = onBatchAISubtitleSelection
-        self.batchSubtitleActionTitle = batchSubtitleActionTitle
-        self.onOpenBatchAISubtitle = onOpenBatchAISubtitle
-    }
-
     private var support: TrackBrowserSupport {
         TrackBrowserSupport(
             tracks: tracks,

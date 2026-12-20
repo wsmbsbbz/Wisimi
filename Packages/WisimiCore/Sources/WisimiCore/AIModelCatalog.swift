@@ -103,10 +103,6 @@ public enum AITranslationModelPreset: String, CaseIterable, Codable, Sendable, I
         [.deepseekChat, .qwenPlus, .geminiFlash, .claudeSonnet]
     }
 
-    public var defaultModelID: String? {
-        self == .custom ? nil : rawValue
-    }
-
     public var displayName: String {
         switch self {
         case .deepseekChat: "DeepSeek Chat（性价比推荐）"

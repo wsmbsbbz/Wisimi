@@ -12,13 +12,6 @@ public enum AIProviderID: String, CaseIterable, Codable, Sendable, Identifiable 
         case .customOpenAI: "自定义 OpenAI 兼容"
         }
     }
-
-    public var defaultWireProtocol: AIWireProtocol {
-        switch self {
-        case .openRouter: .openRouter
-        case .customOpenAI: .openAICompatible
-        }
-    }
 }
 
 public enum AIWireProtocol: String, CaseIterable, Codable, Sendable, Identifiable {
@@ -44,7 +37,6 @@ public struct AIProviderCapabilities: Equatable, Sendable {
     public let supportsRichModelCatalog: Bool
     public let supportsProviderRoutingSort: Bool
     public let supportsOpenRouterReasoning: Bool
-    public let supportsAudioChatInput: Bool
     public let supportsOpenRouterTTS: Bool
 
     public init(
@@ -52,14 +44,12 @@ public struct AIProviderCapabilities: Equatable, Sendable {
         supportsRichModelCatalog: Bool,
         supportsProviderRoutingSort: Bool,
         supportsOpenRouterReasoning: Bool,
-        supportsAudioChatInput: Bool,
         supportsOpenRouterTTS: Bool
     ) {
         self.supportsKeyBalanceCheck = supportsKeyBalanceCheck
         self.supportsRichModelCatalog = supportsRichModelCatalog
         self.supportsProviderRoutingSort = supportsProviderRoutingSort
         self.supportsOpenRouterReasoning = supportsOpenRouterReasoning
-        self.supportsAudioChatInput = supportsAudioChatInput
         self.supportsOpenRouterTTS = supportsOpenRouterTTS
     }
 
@@ -71,7 +61,6 @@ public struct AIProviderCapabilities: Equatable, Sendable {
                 supportsRichModelCatalog: true,
                 supportsProviderRoutingSort: true,
                 supportsOpenRouterReasoning: true,
-                supportsAudioChatInput: true,
                 supportsOpenRouterTTS: true
             )
         case .openAICompatible, .openAIResponses:
@@ -80,7 +69,6 @@ public struct AIProviderCapabilities: Equatable, Sendable {
                 supportsRichModelCatalog: false,
                 supportsProviderRoutingSort: false,
                 supportsOpenRouterReasoning: false,
-                supportsAudioChatInput: true,
                 supportsOpenRouterTTS: false
             )
         }

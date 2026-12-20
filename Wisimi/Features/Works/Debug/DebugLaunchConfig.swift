@@ -11,10 +11,6 @@ struct DebugLaunchConfig {
 
     static let current = DebugLaunchConfig()
 
-    var usesLargeText: Bool {
-        ProcessInfo.processInfo.environment["WISIMI_DEBUG_LARGE_TEXT"] == "1"
-    }
-
     var isWorkActionsPreview: Bool {
         screen == "work-actions"
     }
@@ -40,7 +36,7 @@ struct DebugLaunchConfig {
             }
         }
         state.isNarrationSettingsPresented = (
-            screen == "tts-settings" || screen == "openrouter-credentials" || screen == "ai-credentials"
+            screen == "tts-settings" || screen == "ai-credentials"
         )
         if screen?.hasPrefix("download") == true, env["WISIMI_DEBUG_DOWNLOAD_MINIPLAYER"] == "1" {
             try? player.prepareDebugPlayback()

@@ -79,8 +79,6 @@ final class WorkAudioPlayer {
     @ObservationIgnored var remoteCommandTargets: [(command: MPRemoteCommand, target: Any)] = []
     #endif
 
-    static let subtitleEndGraceSeconds: TimeInterval = PlayerTimelineIndex.subtitleEndGraceSeconds
-
     static func currentSubtitleIndex(at position: TimeInterval, in subtitles: [SubtitleLine]) -> Int? {
         PlayerTimelineIndex.currentSubtitleIndex(at: position, in: subtitles)
     }
@@ -389,6 +387,7 @@ final class WorkAudioPlayer {
         activeSubtitleSource = active
     }
 
+    #if DEBUG
     func setDebugMetadata(
         queue: [TrackNode]? = nil,
         siblings: [TrackNode]? = nil,
@@ -419,6 +418,7 @@ final class WorkAudioPlayer {
             }
         }
     }
+    #endif
 
     func applyRestoredPlayback(
         context: (queue: [TrackNode], siblings: [TrackNode], index: Int),

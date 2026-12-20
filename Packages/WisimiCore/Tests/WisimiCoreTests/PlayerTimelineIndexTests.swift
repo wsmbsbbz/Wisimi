@@ -127,8 +127,6 @@ struct PlayerTimelineIndexTests {
         #expect(PlaybackRepeatMode.singleTrack.next == .sequential)
         #expect(PlaybackRepeatMode.sequential.displayName == "顺序播放")
         #expect(PlaybackRepeatMode.singleTrack.displayName == "单曲循环")
-        #expect(PlaybackRepeatMode.sequential.shortLabel == "顺序")
-        #expect(PlaybackRepeatMode.singleTrack.shortLabel == "单曲循环")
         #expect(PlaybackRepeatMode.sequential.systemImageName == "repeat")
         #expect(PlaybackRepeatMode.singleTrack.systemImageName == "repeat.1")
 

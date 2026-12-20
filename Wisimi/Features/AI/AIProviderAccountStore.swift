@@ -4,18 +4,14 @@ import OSLog
 import WisimiCore
 
 nonisolated struct AIProviderKeyInfo: Codable, Equatable, Sendable {
-    let label: String?
     let limit: Double?
     let limitRemaining: Double?
-    let limitReset: String?
     let usage: Double?
     let isFreeTier: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case label
         case limit
         case limitRemaining = "limit_remaining"
-        case limitReset = "limit_reset"
         case usage
         case isFreeTier = "is_free_tier"
     }
@@ -50,12 +46,6 @@ nonisolated struct AIProviderStoredConfig: Codable, Equatable, Sendable {
     var customBaseURLString: String
     var customWireProtocol: AIWireProtocol
 
-    enum CodingKeys: String, CodingKey {
-        case activeProviderID
-        case customBaseURLString
-        case customWireProtocol
-    }
-
     init(
         activeProviderID: AIProviderID,
         customBaseURLString: String,
@@ -64,14 +54,6 @@ nonisolated struct AIProviderStoredConfig: Codable, Equatable, Sendable {
         self.activeProviderID = activeProviderID
         self.customBaseURLString = customBaseURLString
         self.customWireProtocol = Self.normalizedCustomProtocol(customWireProtocol)
-    }
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        activeProviderID = try container.decodeIfPresent(AIProviderID.self, forKey: .activeProviderID) ?? .openRouter
-        customBaseURLString = try container.decodeIfPresent(String.self, forKey: .customBaseURLString) ?? ""
-        let decodedProtocol = try container.decodeIfPresent(AIWireProtocol.self, forKey: .customWireProtocol) ?? .openAICompatible
-        customWireProtocol = Self.normalizedCustomProtocol(decodedProtocol)
     }
 
     static func normalizedCustomProtocol(_ wireProtocol: AIWireProtocol) -> AIWireProtocol {
