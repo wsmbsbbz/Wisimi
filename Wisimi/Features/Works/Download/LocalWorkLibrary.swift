@@ -90,6 +90,117 @@ actor LocalWorkLibrary {
                           metadataWarning: manifest.entry.metadataWarning, onlineWorkID: manifest.entry.onlineWorkID)
     }
 
+    func subtitleWorkContext(for id: UUID, workTitle: String, trackTitle: String) -> AISubtitleWorkContext {
+        let manifest: LocalWorkManifest
+        do {
+            manifest = try read(id)
+        } catch {
+            Self.logWarning("读取 AI 字幕上下文清单失败（\(id.uuidString)）：\(error.localizedDescription)")
+            return AISubtitleWorkContext(workTitle: workTitle, trackTitle: trackTitle)
+        }
+        let metadata = manifest.entry.metadata
+        let excerpt = readLightweightReferenceExcerpt(in: contentDirectory(for: id))
+        return AISubtitleWorkContext(
+            workTitle: workTitle,
+            trackTitle: trackTitle,
+            circle: metadata.circle,
+            voiceActors: metadata.voiceActors ?? [],
+            tags: metadata.tags ?? [],
+            referenceExcerpt: excerpt
+        )
+    }
+
+    private static let referencePriorityKeywords = ["readme", "read me", "script", "台本", "台詞", "脚本", "说明", "説明", "notes"]
+    private static let maxReferenceScanDepth = 3
+    private static let maxReferenceScanEntries = 200
+    private static let maxReferenceReadBytes = 16_384
+
+    private func readLightweightReferenceExcerpt(in root: URL) -> String? {
+        guard files.fileExists(atPath: root.path) else { return nil }
+        var candidates: [URL] = []
+        var visited = 0
+        collectReferenceTextFiles(in: root, depth: 0, visited: &visited, results: &candidates)
+        let ranked = candidates.sorted { lhs, rhs in
+            let lName = lhs.lastPathComponent
+            let rName = rhs.lastPathComponent
+            let lPriority = Self.referenceFilePriority(lName)
+            let rPriority = Self.referenceFilePriority(rName)
+            if lPriority != rPriority { return lPriority < rPriority }
+            if lName.count != rName.count { return lName.count < rName.count }
+            return lName.localizedStandardCompare(rName) == .orderedAscending
+        }
+        for url in ranked.prefix(2) {
+            if let text = readBoundedUTF8Text(from: url, maxBytes: Self.maxReferenceReadBytes),
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return text
+            }
+        }
+        return nil
+    }
+
+    private func collectReferenceTextFiles(in folder: URL, depth: Int, visited: inout Int, results: inout [URL]) {
+        guard depth <= Self.maxReferenceScanDepth, visited < Self.maxReferenceScanEntries else { return }
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
+        let items: [URL]
+        do {
+            items = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: .skipsHiddenFiles)
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        } catch {
+            Self.logWarning("扫描 AI 字幕参考文本目录失败（\(folder.lastPathComponent)）：\(error.localizedDescription)")
+            return
+        }
+        for url in items {
+            guard visited < Self.maxReferenceScanEntries else { return }
+            visited += 1
+            let values: URLResourceValues
+            do { values = try url.resourceValues(forKeys: Set(keys)) } catch {
+                Self.logWarning("读取参考文件属性失败（\(url.lastPathComponent)）：\(error.localizedDescription)")
+                continue
+            }
+            guard values.isSymbolicLink == false else { continue }
+            if values.isDirectory == true, depth < Self.maxReferenceScanDepth {
+                collectReferenceTextFiles(in: url, depth: depth + 1, visited: &visited, results: &results)
+            } else if values.isRegularFile == true, url.pathExtension.lowercased() == "txt" {
+                results.append(url)
+            }
+        }
+    }
+
+    private nonisolated static func referenceFilePriority(_ fileName: String) -> Int {
+        let lowercased = fileName.lowercased()
+        return referencePriorityKeywords.contains { lowercased.contains($0) } ? 0 : 1
+    }
+
+    private func readBoundedUTF8Text(from url: URL, maxBytes: Int) -> String? {
+        let handle: FileHandle
+        do { handle = try FileHandle(forReadingFrom: url) } catch {
+            Self.logWarning("打开参考文本失败（\(url.lastPathComponent)）：\(error.localizedDescription)")
+            return nil
+        }
+        defer {
+            do { try handle.close() } catch {
+                Self.logWarning("关闭参考文本句柄失败（\(url.lastPathComponent)）：\(error.localizedDescription)")
+            }
+        }
+        do {
+            guard var data = try handle.read(upToCount: maxBytes), !data.isEmpty else { return nil }
+            for _ in 0..<4 {
+                if let text = String(bytes: data, encoding: .utf8) { return text }
+                guard !data.isEmpty else { break }
+                data.removeLast()
+            }
+            return nil
+        } catch {
+            Self.logWarning("读取参考文本失败（\(url.lastPathComponent)）：\(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    private nonisolated static func logWarning(_ message: String) {
+        logger.warning("\(message, privacy: .public)")
+        DiagnosticLogService.shared.record(level: .warning, category: "LocalWorkLibrary", message: message)
+    }
+
     nonisolated func contentDirectory(for id: UUID) -> URL {
         directory.appendingPathComponent(id.uuidString).appendingPathComponent("files", isDirectory: true)
     }

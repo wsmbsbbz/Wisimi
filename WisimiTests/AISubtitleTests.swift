@@ -25,6 +25,334 @@ struct AISubtitleTests {
         #expect(SubtitleTokenUsage.parse(Data("invalid".utf8)) == nil)
     }
 
+    @Test func buildUserPromptInjectsSanitizedContextAndNeverEmitsRawTitles() {
+        let chunk = EncodedAudioChunk(
+            index: 0,
+            totalCount: 2,
+            startOffset: 0,
+            duration: 15,
+            overlapLeadSeconds: 0,
+            m4aData: Data([1]),
+            speechIntervals: []
+        )
+        let context = AISubtitleWorkContext(
+            workTitle: "SECRET_RAW_WORK_TITLE",
+            trackTitle: "SECRET_RAW_TRACK_TITLE",
+            circle: "  月影\tスタジオ  ",
+            voiceActors: ["花澤香菜", "花澤香菜", "早見沙織"],
+            tags: ["耳かき", "癒し", "安眠", "Whisper", "ASMR", "small"],
+            referenceExcerpt: "登場人物：アカリ\n\t優しいお姉さん\n"
+        )
+        let prompt = OpenAICompatibleAudioWireAdapter.buildUserPrompt(
+            chunk: chunk,
+            language: .japanese,
+            translateToChinese: true,
+            style: .naturalSpoken,
+            context: context,
+            previousCues: []
+        )
+        #expect(prompt.contains("Optional work metadata & reference excerpt"))
+        #expect(prompt.contains("- Circle: 月影 スタジオ"))
+        #expect(prompt.contains("- Voice actors: 花澤香菜, 早見沙織"))
+        #expect(prompt.contains("- Tags: 耳かき, 癒し, 安眠, Whisper, ASMR, small"))
+        #expect(prompt.contains("- Reference excerpt: 登場人物：アカリ 優しいお姉さん"))
+        #expect(!prompt.contains("SECRET_RAW_WORK_TITLE"))
+        #expect(!prompt.contains("SECRET_RAW_TRACK_TITLE"))
+    }
+
+    @Test func contextFiltersSensitiveSafetyTermsWhileKeepingBenignASMR() {
+        let chunk = EncodedAudioChunk(
+            index: 0,
+            totalCount: 1,
+            startOffset: 0,
+            duration: 10,
+            overlapLeadSeconds: 0,
+            m4aData: Data([1]),
+            speechIntervals: []
+        )
+        let context = AISubtitleWorkContext(
+            workTitle: "UnsafeWork R-18",
+            trackTitle: "01_Track_NSFW.mp3",
+            circle: "NSFW Studio",
+            voiceActors: ["18禁ボイス", "蒼井さん"],
+            tags: [
+                "R-18", "NSFW", "explicit", "hentai", "NTR", "BDSM", "SM",
+                "18禁", "調教", "痴漢", "ロリ", "调教", "强奸", "色情", "淫语",
+                "耳かき", "癒し", "安眠", "Whisper", "ASMR", "small", "control", "grape"
+            ],
+            referenceExcerpt: [
+                "登場人物：ミサキ（優しい店員）",
+                "This line mentions NSFW_tag explicitly.",
+                "痴漢や調教を含む行は除外",
+                "包含色情和强奸的行也要过滤",
+                "今日もリラックスしてください。"
+            ].joined(separator: "\n")
+        )
+        let prompt = OpenAICompatibleAudioWireAdapter.buildUserPrompt(
+            chunk: chunk,
+            language: .japanese,
+            translateToChinese: false,
+            style: .naturalSpoken,
+            context: context,
+            previousCues: []
+        )
+        #expect(!prompt.contains("- Circle:"))
+        #expect(prompt.contains("- Voice actors: 蒼井さん"))
+        #expect(!prompt.contains("18禁ボイス"))
+        #expect(prompt.contains("- Tags: 耳かき, 癒し, 安眠, Whisper, ASMR, small, control, grape"))
+        #expect(prompt.contains("- Reference excerpt: 登場人物：ミサキ（優しい店員） 今日もリラックスしてください。"))
+        #expect(!prompt.contains("NSFW"))
+        #expect(!prompt.contains("explicit"))
+        #expect(!prompt.contains("痴漢"))
+        #expect(!prompt.contains("调教"))
+        #expect(!prompt.contains("色情"))
+        #expect(!prompt.contains("UnsafeWork"))
+        #expect(!prompt.contains("01_Track_NSFW.mp3"))
+    }
+
+    @Test func contextEnforcesStrictLengthAndCountBudgets() throws {
+        let context = AISubtitleWorkContext(
+            workTitle: "W",
+            trackTitle: "T",
+            circle: String(repeating: "社", count: 90),
+            voiceActors: (0..<10).map { "声優\($0)-" + String(repeating: "名", count: 60) },
+            tags: (0..<12).map { "タグ\($0)-" + String(repeating: "音", count: 40) },
+            referenceExcerpt: String(repeating: "安眠の音声です。", count: 80)
+        )
+        let lines = context.formattedPromptLines()
+        #expect(lines.count == 5)
+        let circleValue = try #require(lines[1].split(separator: ": ", maxSplits: 1).last.map(String.init))
+        #expect(circleValue.count == AISubtitleWorkContext.maxCircleLength)
+        #expect(circleValue.hasSuffix("..."))
+
+        let actorsValue = try #require(lines[2].split(separator: ": ", maxSplits: 1).last.map(String.init))
+        let actors = actorsValue.components(separatedBy: ", ")
+        #expect(actors.count == AISubtitleWorkContext.maxVoiceActorsCount)
+        #expect(actors.allSatisfy { $0.count == AISubtitleWorkContext.maxVoiceActorLength && $0.hasSuffix("...") })
+
+        let tagsValue = try #require(lines[3].split(separator: ": ", maxSplits: 1).last.map(String.init))
+        let tags = tagsValue.components(separatedBy: ", ")
+        #expect(tags.count == AISubtitleWorkContext.maxTagsCount)
+        #expect(tags.allSatisfy { $0.count == AISubtitleWorkContext.maxTagLength && $0.hasSuffix("...") })
+
+        let excerptValue = try #require(lines[4].split(separator: ": ", maxSplits: 1).last.map(String.init))
+        #expect(excerptValue.count == AISubtitleWorkContext.maxReferenceExcerptLength)
+        #expect(excerptValue.hasSuffix("..."))
+    }
+
+    @Test func emptyOrAllFilteredContextProducesZeroExtraPromptBytes() {
+        let chunk = EncodedAudioChunk(
+            index: 0,
+            totalCount: 1,
+            startOffset: 0,
+            duration: 12,
+            overlapLeadSeconds: 0,
+            m4aData: Data([1]),
+            speechIntervals: [SpeechInterval(start: 1, end: 4)]
+        )
+        let minimalContext = AISubtitleWorkContext(workTitle: "Raw Work", trackTitle: "Raw Track.mp3")
+        let filteredContext = AISubtitleWorkContext(
+            workTitle: "Raw Work",
+            trackTitle: "Raw Track.mp3",
+            circle: "R-18 Circle",
+            voiceActors: ["18禁CV"],
+            tags: ["NSFW", "エロ", "淫语"],
+            referenceExcerpt: "explicit line\n调教\n痴漢"
+        )
+        let baseline = OpenAICompatibleAudioWireAdapter.buildUserPrompt(
+            chunk: chunk,
+            language: .japanese,
+            translateToChinese: true,
+            style: .naturalSpoken,
+            context: minimalContext,
+            previousCues: []
+        )
+        let filtered = OpenAICompatibleAudioWireAdapter.buildUserPrompt(
+            chunk: chunk,
+            language: .japanese,
+            translateToChinese: true,
+            style: .naturalSpoken,
+            context: filteredContext,
+            previousCues: []
+        )
+        #expect(baseline == filtered)
+        #expect(!baseline.contains("Optional work metadata"))
+        #expect(!baseline.contains("Raw Work"))
+        #expect(!baseline.contains("Raw Track.mp3"))
+    }
+
+    @Test func localWorkLibrarySubtitleWorkContextReadsMetadataAndBoundsREADME() async throws {
+        let root = try Self.makeTempDir("subtitle-context")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let workID = UUID()
+        let workDir = root.appendingPathComponent(workID.uuidString, isDirectory: true)
+        let filesDir = workDir.appendingPathComponent("files", isDirectory: true)
+        try FileManager.default.createDirectory(at: filesDir, withIntermediateDirectories: true)
+
+        let metadata = LocalWorkMetadata(
+            title: "Test Work",
+            circle: "Calm Studio",
+            tags: ["耳かき", "R-18", "安眠"],
+            voiceActors: ["テスト声優"]
+        )
+        let entry = LocalWorkEntry(
+            id: workID,
+            importedAt: Date(),
+            folderName: "Test Work",
+            metadata: metadata,
+            hasSubtitle: false,
+            metadataWarning: nil
+        )
+        let manifest = LocalWorkManifest(entry: entry, tracks: [])
+        try JSONEncoder().encode(manifest).write(to: workDir.appendingPathComponent("index.json"), options: .atomic)
+
+        try "ignore-me".write(to: filesDir.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let readmeContent = "README_HEADER キャラクター：ユキ\n" + String(repeating: "静かな森で休む物語です。\n", count: 1_200)
+        #expect(readmeContent.utf8.count > 32_768)
+        try readmeContent.write(to: filesDir.appendingPathComponent("README.txt"), atomically: true, encoding: .utf8)
+
+        let library = LocalWorkLibrary(directory: root, requiresSecurityScope: false)
+        let ctx = await library.subtitleWorkContext(for: workID, workTitle: "Raw Title", trackTitle: "01.mp3")
+        #expect(ctx.circle == "Calm Studio")
+        #expect(ctx.voiceActors == ["テスト声優"])
+        #expect(ctx.tags == ["耳かき", "R-18", "安眠"])
+        let excerpt = try #require(ctx.referenceExcerpt)
+        #expect(excerpt.hasPrefix("README_HEADER"))
+        #expect(!excerpt.contains("ignore-me"))
+        #expect(excerpt.utf8.count <= 16_384)
+
+        let promptLines = ctx.formattedPromptLines()
+        #expect(promptLines.contains("- Circle: Calm Studio"))
+        #expect(promptLines.contains("- Tags: 耳かき, 安眠"))
+        #expect(!promptLines.joined(separator: "\n").contains("R-18"))
+        let excerptLine = try #require(promptLines.first { $0.hasPrefix("- Reference excerpt: ") })
+        let excerptValue = String(excerptLine.dropFirst("- Reference excerpt: ".count))
+        #expect(excerptValue.count <= AISubtitleWorkContext.maxReferenceExcerptLength)
+
+        let missing = await library.subtitleWorkContext(for: UUID(), workTitle: "Missing", trackTitle: "02.mp3")
+        #expect(missing == AISubtitleWorkContext(workTitle: "Missing", trackTitle: "02.mp3"))
+    }
+
+    @Test func contextBlocksZeroWidthFullwidthR18GAndCrossLineAndPreservesZWJEmoji() {
+        let context = AISubtitleWorkContext(
+            workTitle: "W",
+            trackTitle: "T",
+            circle: "👨\u{200D}👩\u{200D}👧 Family Studio",
+            tags: [
+                "痴\u{200B}漢",
+                "n\u{200B}s\u{200B}f\u{200B}w",
+                "ex\u{00AD}plicit",
+                "R\u{200C}18",
+                "Ｒ－１８",
+                "ＮＳＦＷ",
+                "１８禁",
+                "１８＋",
+                "R18G",
+                "R-18G",
+                "R 18",
+                "R\u{0000}18",
+                "癒し"
+            ],
+            referenceExcerpt: "登場人物：アカリ\nadult\nonly\n今日も安心してください。"
+        )
+        let lines = context.formattedPromptLines()
+        #expect(lines.contains("- Circle: 👨\u{200D}👩\u{200D}👧 Family Studio"))
+        #expect(lines.contains("- Tags: 癒し"))
+        #expect(lines.contains("- Reference excerpt: 登場人物：アカリ 今日も安心してください。"))
+        let joined = lines.joined(separator: "\n")
+        #expect(!joined.contains("adult only"))
+        #expect(!joined.contains("R18"))
+        #expect(!joined.contains("NSFW"))
+        #expect(!joined.contains("１８禁"))
+    }
+
+    @Test func localWorkLibrarySubtitleWorkContextSkipsSymlinks() async throws {
+        let root = try Self.makeTempDir("subtitle-context-symlink")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let outsideFile = root.appendingPathComponent("secret.txt")
+        try "OUTSIDE_SECRET_NOTE".write(to: outsideFile, atomically: true, encoding: .utf8)
+        let outsideDir = root.appendingPathComponent("outside_dir", isDirectory: true)
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        try "OUTSIDE_DIR_NOTE".write(to: outsideDir.appendingPathComponent("readme.txt"), atomically: true, encoding: .utf8)
+
+        let workID = UUID()
+        let workDir = root.appendingPathComponent(workID.uuidString, isDirectory: true)
+        let filesDir = workDir.appendingPathComponent("files", isDirectory: true)
+        try FileManager.default.createDirectory(at: filesDir, withIntermediateDirectories: true)
+
+        let entry = LocalWorkEntry(
+            id: workID,
+            importedAt: Date(),
+            folderName: "Symlink Work",
+            metadata: LocalWorkMetadata(title: "Symlink Work", circle: "Safe Circle", tags: ["耳かき"], voiceActors: ["CV A"]),
+            hasSubtitle: false,
+            metadataWarning: nil
+        )
+        try JSONEncoder().encode(LocalWorkManifest(entry: entry, tracks: [])).write(to: workDir.appendingPathComponent("index.json"), options: .atomic)
+
+        try FileManager.default.createSymbolicLink(at: filesDir.appendingPathComponent("README.txt"), withDestinationURL: outsideFile)
+        try FileManager.default.createSymbolicLink(at: filesDir.appendingPathComponent("linked_dir"), withDestinationURL: outsideDir)
+
+        let library = LocalWorkLibrary(directory: root, requiresSecurityScope: false)
+        let ctx = await library.subtitleWorkContext(for: workID, workTitle: "Symlink Work", trackTitle: "01.mp3")
+        #expect(ctx.referenceExcerpt == nil)
+        #expect(ctx.circle == "Safe Circle")
+    }
+
+    @Test @MainActor func subtitleStoreForwardsLibraryContextIntoMultimodalEngine() async throws {
+        let root = try Self.makeTempDir("subtitle-store-context")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let workID = UUID()
+        let workDir = root.appendingPathComponent(workID.uuidString, isDirectory: true)
+        let filesDir = workDir.appendingPathComponent("files", isDirectory: true)
+        try FileManager.default.createDirectory(at: filesDir, withIntermediateDirectories: true)
+        let audioURL = filesDir.appendingPathComponent("01.wav")
+        try Data("audio".utf8).write(to: audioURL)
+        try "登場人物：ミオ".write(to: filesDir.appendingPathComponent("README.txt"), atomically: true, encoding: .utf8)
+
+        let entry = LocalWorkEntry(
+            id: workID,
+            importedAt: Date(),
+            folderName: "Context Work",
+            metadata: LocalWorkMetadata(title: "Raw Work", circle: "Moon Studio", tags: ["安眠", "R-18"], voiceActors: ["声優A"]),
+            hasSubtitle: false,
+            metadataWarning: nil
+        )
+        try JSONEncoder().encode(LocalWorkManifest(entry: entry, tracks: [])).write(to: workDir.appendingPathComponent("index.json"), options: .atomic)
+
+        let recorder = ContextCapturingMultimodalStub()
+        let library = LocalWorkLibrary(directory: root, requiresSecurityScope: false)
+        let store = AISubtitleStore(
+            storage: AISubtitleStorage(directory: root.appendingPathComponent("subs", isDirectory: true)),
+            transcriber: StubTranscriber(lines: []),
+            multimodalEngine: recorder,
+            appleTranslator: StubTranslator { lines in TranslationBatchResult(lines: lines, degradedCount: 0) },
+            cloudTranslator: StubTranslator { lines in TranslationBatchResult(lines: lines, degradedCount: 0) },
+            backgroundExecutor: StubBackgroundExecutor(),
+            queueURL: root.appendingPathComponent("queue.json"),
+            library: library,
+            isAppBackgroundedProvider: { false },
+            networkReadinessProvider: { true }
+        )
+        let track = TrackNode(type: "audio", title: "01.wav", hash: "hash-ctx", duration: 1, children: nil, mediaStreamUrl: audioURL.absoluteString, mediaDownloadUrl: nil, size: 5)
+        store.enqueue(
+            items: [AISubtitleRequestItem(localWorkID: workID, workTitle: "Raw Work", track: track, existingSubtitleURL: nil, mode: .transcribeAudio)],
+            sourceLanguage: .japanese,
+            translateToChinese: false,
+            asrEngine: .cloudAI,
+            translationEngine: .appleOffline
+        )
+        try await waitUntil { store.jobs.first?.status == .completed && store.processingTask == nil }
+        let captured = try #require(await recorder.capturedContext)
+        #expect(captured.circle == "Moon Studio")
+        #expect(captured.voiceActors == ["声優A"])
+        #expect(captured.tags == ["安眠", "R-18"])
+        #expect(captured.referenceExcerpt == "登場人物：ミオ")
+    }
+
     @Test func skipChunk80KeepsAll722CuesAndResumesAt81() async throws {
         let root = try Self.makeTempDir()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -2357,6 +2685,27 @@ private actor RecordingAIRequestTransport: AIRequestTransport {
         let url = request.url ?? URL(fileURLWithPath: "/")
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!
         return (Data(responseJSON.utf8), response)
+    }
+}
+
+private actor ContextCapturingMultimodalStub: MultimodalSubtitleProviding {
+    private(set) var capturedContext: AISubtitleWorkContext?
+
+    func generateSubtitles(
+        audioURL: URL,
+        language: AISubtitleLanguage,
+        translateToChinese: Bool,
+        options: AIMultimodalSubtitleOptions,
+        context: AISubtitleWorkContext,
+        checkpoint: AISubtitleChunkCheckpoint?,
+        skipNextChunk: Bool,
+        onStageDetail: @escaping @Sendable (String?) -> Void,
+        onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> [SubtitleLine] {
+        capturedContext = context
+        onProgress(1.0)
+        return [SubtitleLine(start: 0, end: 1, originalText: "テスト", translatedText: nil)]
     }
 }
 
