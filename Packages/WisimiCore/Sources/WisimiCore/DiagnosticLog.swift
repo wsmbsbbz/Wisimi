@@ -31,9 +31,14 @@ public enum DiagnosticRedactor {
     }
 
     private static let rules: [Rule] = [
-        // Authorization headers (Bearer / Basic / arbitrary schemes)
+        // Quoted Authorization headers (e.g. authorization="Digest username=a, response=b")
         Rule(
-            pattern: #"(?i)(authorization\s*[:=]\s*["']?)(?:(?:bearer|basic|token)\s+)?[^\s"',;\r\n]+"#,
+            pattern: #"(?i)(authorization\s*[:=]\s*["'])(?:[^"'\\]|\\.)+(["'])"#,
+            template: "$1\(redactedToken)$2"
+        ),
+        // Unquoted Authorization headers (Bearer / Basic / ApiKey / arbitrary schemes)
+        Rule(
+            pattern: #"(?i)(authorization\s*[:=]\s*)(?:[A-Za-z][A-Za-z0-9_-]*\s+)?[^\s"',;\r\n]+"#,
             template: "$1\(redactedToken)"
         ),
         // Standalone Bearer tokens
@@ -41,10 +46,15 @@ public enum DiagnosticRedactor {
             pattern: #"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+"#,
             template: "$1\(redactedToken)"
         ),
-        // Explicit API key headers
+        // Explicit API key headers (supports optional quotes)
         Rule(
-            pattern: #"(?i)\b(x-api-key|api-key)\s*[:=]\s*[^\s"',;\r\n]+"#,
+            pattern: #"(?i)\b(x-api-key|api-key)\s*[:=]\s*["']?[^\s"',;\r\n]+"#,
             template: "$1: \(redactedToken)"
+        ),
+        // Escaped JSON string fields holding secrets (inside stringified payloads)
+        Rule(
+            pattern: #"(?i)(\\"(?:api[_-]?key|x-api-key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|secret|password|client[_-]?secret|authorization)\\"\s*:\s*\\")((?:(?!\\").)*)(\\")"#,
+            template: "$1\(redactedToken)$3"
         ),
         // JSON string fields holding secrets
         Rule(
@@ -229,10 +239,13 @@ public actor DiagnosticRingFileStore {
         do {
             try ensureDirectoryExists()
             let currentSize = fileSize(at: currentLogURL)
-            if currentSize > 0 && currentSize + lineData.count > maxSegmentBytes {
-                rotateFiles()
+            let needsRotate = currentSize > 0 && currentSize + lineData.count > maxSegmentBytes
+            var overwriteCurrent = !fileManager.fileExists(atPath: currentLogURL.path)
+            if needsRotate {
+                let rotated = rotateFiles()
+                overwriteCurrent = !rotated || !fileManager.fileExists(atPath: currentLogURL.path)
             }
-            if !fileManager.fileExists(atPath: currentLogURL.path) {
+            if overwriteCurrent {
                 try lineData.write(to: currentLogURL, options: .atomic)
             } else {
                 let handle = try FileHandle(forWritingTo: currentLogURL)
@@ -257,8 +270,8 @@ public actor DiagnosticRingFileStore {
             guard fileManager.fileExists(atPath: url.path) else { continue }
             do {
                 let data = try Data(contentsOf: url)
-                if !data.isEmpty, let text = String(bytes: data, encoding: .utf8) {
-                    chunks.append(text)
+                if !data.isEmpty {
+                    chunks.append(Self.decodeLossyUTF8Lines(data))
                 }
             } catch {
                 fputs("[DiagnosticLog] failed to read \(url.lastPathComponent): \(error.localizedDescription)\n", stderr)
@@ -296,12 +309,14 @@ public actor DiagnosticRingFileStore {
         }
     }
 
-    private func rotateFiles() {
+    @discardableResult
+    private func rotateFiles() -> Bool {
         if fileManager.fileExists(atPath: previousLogURL.path) {
             do {
                 try fileManager.removeItem(at: previousLogURL)
             } catch {
                 fputs("[DiagnosticLog] failed to remove rotated log: \(error.localizedDescription)\n", stderr)
+                return false
             }
         }
         if fileManager.fileExists(atPath: currentLogURL.path) {
@@ -309,8 +324,27 @@ public actor DiagnosticRingFileStore {
                 try fileManager.moveItem(at: currentLogURL, to: previousLogURL)
             } catch {
                 fputs("[DiagnosticLog] failed to rotate log: \(error.localizedDescription)\n", stderr)
+                return false
             }
         }
+        return true
+    }
+
+    private static func decodeLossyUTF8Lines(_ data: Data) -> String {
+        if let whole = String(bytes: data, encoding: .utf8) {
+            return whole
+        }
+        var lines: [String] = []
+        for rawLine in data.split(separator: 0x0A, omittingEmptySubsequences: false) {
+            if rawLine.isEmpty {
+                lines.append("")
+            } else if let text = String(bytes: rawLine, encoding: .utf8) {
+                lines.append(text)
+            } else {
+                lines.append("...(invalid utf-8 line skipped)")
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func fileSize(at url: URL) -> Int {

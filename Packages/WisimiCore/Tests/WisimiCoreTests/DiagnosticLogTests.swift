@@ -21,6 +21,45 @@ struct DiagnosticLogTests {
         #expect(redacted.contains(DiagnosticRedactor.redactedToken))
     }
 
+    @Test("Redacts quoted headers, arbitrary Authorization schemes, and escaped JSON secrets")
+    func redactsEdgeCaseCredentialFormats() {
+        let raw = """
+        x-api-key="quoted-secret-key"
+        api-key: 'single-quoted-secret'
+        Authorization: ApiKey arbitrary-scheme-secret
+        authorization="Digest username=user, response=digest-secret"
+        nested="{\\"api_key\\":\\"escaped-json-secret\\",\\"token\\":\\"escaped-tok\\"}"
+        """
+        let redacted = DiagnosticRedactor.redact(raw)
+
+        #expect(!redacted.contains("quoted-secret-key"))
+        #expect(!redacted.contains("single-quoted-secret"))
+        #expect(!redacted.contains("arbitrary-scheme-secret"))
+        #expect(!redacted.contains("digest-secret"))
+        #expect(!redacted.contains("escaped-json-secret"))
+        #expect(!redacted.contains("escaped-tok"))
+    }
+
+    @Test("Preserves valid log lines when a segment contains a corrupt UTF-8 byte")
+    func preservesValidLinesAroundCorruptUTF8() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisimi-diag-utf8-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let store = DiagnosticRingFileStore(directoryURL: dir, maxSegmentBytes: 4096)
+        let logURL = dir.appendingPathComponent("wisimi-diagnostic.log")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var bytes = Data("good-before\n".utf8)
+        bytes.append(contentsOf: [0xFF, 0xFE, 0x0A])
+        bytes.append(contentsOf: "good-after\n".utf8)
+        try bytes.write(to: logURL, options: .atomic)
+
+        let combined = await store.readCombinedText()
+        #expect(combined.contains("good-before"))
+        #expect(combined.contains("good-after"))
+        #expect(combined.contains("invalid utf-8 line skipped"))
+    }
+
     @Test("Redacts provider key prefixes, JSON secrets, and URL query credentials")
     func redactsKeysJSONAndQueryParams() {
         let openRouter = "sk-or-v1-1234567890abcdef1234567890abcdef"

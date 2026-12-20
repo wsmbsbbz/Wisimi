@@ -196,7 +196,7 @@ extension LocalWorkLibrary {
         } catch is CancellationError {
             return nil
         } catch {
-            logger.warning("读取音轨时长失败（\(url.lastPathComponent, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+            logger.warning("读取音轨时长失败（\(DiagnosticRedactor.shortHash(url.lastPathComponent), privacy: .public)）：\(error.localizedDescription, privacy: .public)")
             return nil
         }
     }

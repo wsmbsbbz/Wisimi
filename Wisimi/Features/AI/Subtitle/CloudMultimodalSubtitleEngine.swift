@@ -411,11 +411,11 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
             throw SubtitleRefusal(index: chunkIndex - 1, message: "模型拒绝处理第 \(chunkIndex)/\(totalChunks) 片，请切换模型重试或跳过此段")
         } catch let error as AISubtitleError {
             await transport.clearCachedResponse(for: taskKey)
-            Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) aiError=\(error.localizedDescription) body=\(Self.responsePreview(data))")
+            Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) bodyBytes=\(data.count) aiError=\(error.localizedDescription)")
             throw error
         } catch {
             await transport.clearCachedResponse(for: taskKey)
-            Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) parseError=\(error) body=\(Self.responsePreview(data))")
+            Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) bodyBytes=\(data.count) parseError=\(type(of: error))")
             throw AISubtitleError.multimodalChunkFailed(
                 chunkIndex: chunkIndex,
                 totalChunks: totalChunks,
@@ -433,10 +433,14 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
     }
 
     private static func responsePreview(_ data: Data) -> String {
-        let text = String(bytes: data, encoding: .utf8) ?? "<non-utf8 \(data.count) bytes>"
-        if text.count <= 1200 {
-            return text
+        guard let text = String(bytes: data, encoding: .utf8) else {
+            return "<non-utf8 \(data.count) bytes>"
         }
-        return String(text.prefix(1200)) + "...(truncated)"
+        // Redact full error payload before truncating so secrets spanning char 1200 are never sliced.
+        let redacted = DiagnosticRedactor.redact(text)
+        if redacted.count <= 1200 {
+            return redacted
+        }
+        return String(redacted.prefix(1200)) + "...(truncated)"
     }
 }

@@ -62,7 +62,7 @@ extension LocalWorkLibrary {
                     if let urlError = error as? URLError, urlError.code == .cancelled {
                         throw CancellationError()
                     }
-                    Self.logger.warning("下载或写入 DLsite 封面失败（\(rjCode, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+                    Self.logger.warning("下载或写入 DLsite 封面失败（\(DiagnosticRedactor.shortHash(rjCode), privacy: .public)）：\(error.localizedDescription, privacy: .public)")
                 }
                 try Task.checkCancellation()
             }
@@ -79,7 +79,7 @@ extension LocalWorkLibrary {
         } catch is CancellationError {
             return false
         } catch {
-            Self.logger.warning("同步 DLsite 元数据失败（\(rjCode, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+            Self.logger.warning("同步 DLsite 元数据失败（\(DiagnosticRedactor.shortHash(rjCode), privacy: .public)）：\(error.localizedDescription, privacy: .public)")
             return false
         }
     }

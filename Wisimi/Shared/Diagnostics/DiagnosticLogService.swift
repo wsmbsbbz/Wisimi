@@ -54,6 +54,10 @@ nonisolated final class DiagnosticLogService: Sendable {
         }
     }
 
+    deinit {
+        continuation.finish()
+    }
+
     func record(
         level: DiagnosticLogLevel,
         category: String,
@@ -184,23 +188,33 @@ nonisolated final class DiagnosticLogService: Sendable {
             let position = logStore.position(date: startDate)
             let predicate = NSPredicate(format: "subsystem == %@", subsystem)
             let entries = try logStore.getEntries(at: position, matching: predicate)
-            var lines: [String] = []
+            let safeLimit = max(1, limit)
+            var recent: [OSLogEntryLog] = []
+            recent.reserveCapacity(safeLimit)
+            var writeIndex = 0
             for entry in entries {
                 guard let log = entry as? OSLogEntryLog else { continue }
-                let level = mapOSLogLevel(log.level)
-                lines.append(
-                    DiagnosticLogFormatter.formatEntry(
-                        timestamp: log.date,
-                        level: level,
-                        category: log.category,
-                        message: log.composedMessage
-                    )
+                if recent.count < safeLimit {
+                    recent.append(log)
+                } else {
+                    recent[writeIndex] = log
+                }
+                writeIndex = (writeIndex + 1) % safeLimit
+            }
+            let ordered: [OSLogEntryLog]
+            if recent.count < safeLimit || writeIndex == 0 {
+                ordered = recent
+            } else {
+                ordered = Array(recent[writeIndex...]) + Array(recent[..<writeIndex])
+            }
+            return ordered.map { log in
+                DiagnosticLogFormatter.formatEntry(
+                    timestamp: log.date,
+                    level: mapOSLogLevel(log.level),
+                    category: log.category,
+                    message: log.composedMessage
                 )
             }
-            if lines.count > limit {
-                return Array(lines.suffix(limit))
-            }
-            return lines
         } catch {
             return ["(OSLogStore unavailable: \(DiagnosticRedactor.redact(error.localizedDescription)))"]
         }
