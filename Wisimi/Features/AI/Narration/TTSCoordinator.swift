@@ -146,7 +146,7 @@ final class TTSCoordinator {
         defer { try? FileManager.default.removeItem(at: temporary) }
         try await provider.synthesize(request, credential: credential, to: temporary)
         try checkActive(id)
-        if provider is EdgeTTSProvider {
+        if !(provider is OpenRouterTTSClient) {
             guard TTSCache.containsValidAudio(at: temporary) else {
                 throw TTSSynthesisError.invalidResponse
             }

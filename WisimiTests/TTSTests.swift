@@ -200,6 +200,13 @@ struct TTSTests {
         _ = try await synthesis.audio(for: request("invalid-audio", model: .edge), credential: nil)
         #expect(edge.requests.count == edgeCount)
 
+        paid.invalidAudio = true
+        let paidInvalidFallback = try await synthesis.audio(for: request("paid-invalid-audio"), credential: "test")
+        #expect(paidInvalidFallback.isFallback)
+        #expect(edge.requests.count == edgeCount + 1)
+        paid.invalidAudio = false
+        synthesis.reset()
+
         paid.shouldSuspend = true
         let old = Task { try await synthesis.audio(for: request("old-session"), credential: "test") }
         try await waitUntil { paid.pending != nil }
