@@ -1,23 +1,106 @@
 import Foundation
+import OSLog
 import WisimiCore
 
 extension DownloadStore {
+    func loadPersistedManifests() throws {
+        let folders = try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil,
+            options: .skipsHiddenFiles
+        )
+        var loadedEntries: [DownloadEntry] = []
+        var loadedWorks: [DownloadedWork] = []
+        var corruptCount = 0
+        for folder in folders {
+            guard let id = UUID(uuidString: folder.lastPathComponent) else { continue }
+            let indexURL = folder.appendingPathComponent("index.json")
+            guard FileManager.default.fileExists(atPath: indexURL.path) else {
+                corruptCount += 1
+                LocalWorkLibrary.logger.warning("下载目录缺少 index.json（\(id.uuidString, privacy: .public)）")
+                continue
+            }
+            do {
+                let manifest = try LocalWorkLibrary.manifestLock.withLock {
+                    let data = try Data(contentsOf: indexURL)
+                    return try JSONDecoder().decode(LocalWorkManifest.self, from: data)
+                }
+                guard manifest.entry.id == id else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                guard let record = manifest.downloadRecord else { continue }
+                guard record.entries.allSatisfy({ $0.localWorkID == id }) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                loadedWorks.append(DownloadedWork(
+                    localWorkID: id,
+                    importedAt: manifest.entry.importedAt,
+                    work: record.work,
+                    tracks: record.tracks,
+                    coverFilename: record.coverFilename
+                ))
+                loadedEntries.append(contentsOf: record.entries)
+            } catch {
+                corruptCount += 1
+                LocalWorkLibrary.logger.error(
+                    "跳过无法解析的下载清单（\(id.uuidString, privacy: .public)）：\(error.localizedDescription, privacy: .public)"
+                )
+            }
+        }
+        works = loadedWorks
+        entries = loadedEntries
+        if corruptCount > 0 {
+            message = "有 \(corruptCount) 个作品清单损坏，已跳过加载。"
+        }
+    }
+
     @discardableResult
-    func persist(localWorkIDs: Set<UUID> = []) -> Bool {
+    func persist(localWorkIDs: Set<UUID>) -> Bool {
+        guard !localWorkIDs.isEmpty else { return true }
+        let targets = works.filter { localWorkIDs.contains($0.localWorkID) }
+        guard !targets.isEmpty else { return true }
+        LocalWorkLibrary.manifestLock.lock()
+        defer { LocalWorkLibrary.manifestLock.unlock() }
+        var backups: [(url: URL, previousData: Data?)] = []
         do {
-            let data = try JSONEncoder().encode(DownloadManifest(entries: entries, works: works))
-            try data.write(to: directory.appendingPathComponent(".downloads.json"), options: .atomic)
-            for saved in works where localWorkIDs.contains(saved.localWorkID) {
-                try persistLocalManifest(for: saved)
+            for saved in targets {
+                let indexURL = workDirectory(for: saved.localWorkID).appendingPathComponent("index.json")
+                let previousData: Data?
+                if FileManager.default.fileExists(atPath: indexURL.path) {
+                    previousData = try Data(contentsOf: indexURL)
+                } else {
+                    previousData = nil
+                }
+                try persistLocalManifestLocked(for: saved)
+                backups.append((indexURL, previousData))
             }
             return true
         } catch {
+            for backup in backups.reversed() {
+                do {
+                    if let previousData = backup.previousData {
+                        try previousData.write(to: backup.url, options: .atomic)
+                    } else {
+                        try FileManager.default.removeItem(at: backup.url)
+                    }
+                } catch {
+                    LocalWorkLibrary.logger.error(
+                        "回滚下载清单失败（\(backup.url.path, privacy: .public)）：\(error.localizedDescription, privacy: .public)"
+                    )
+                }
+            }
             message = "保存下载记录失败：\(error.localizedDescription)"
             return false
         }
     }
 
     func persistLocalManifest(for saved: DownloadedWork) throws {
+        LocalWorkLibrary.manifestLock.lock()
+        defer { LocalWorkLibrary.manifestLock.unlock() }
+        try persistLocalManifestLocked(for: saved)
+    }
+
+    private func persistLocalManifestLocked(for saved: DownloadedWork) throws {
         let workDir = workDirectory(for: saved.localWorkID)
         let filesDir = filesDirectory(for: saved.localWorkID)
         try FileManager.default.createDirectory(at: filesDir, withIntermediateDirectories: true)
@@ -37,12 +120,26 @@ extension DownloadStore {
             voiceActors: saved.work.vas.map(\.name),
             cover: saved.coverFilename
         )
+        let indexURL = workDir.appendingPathComponent("index.json")
+        var mergedTracks = Self.localManifestTracks(from: saved.tracks)
+        if FileManager.default.fileExists(atPath: indexURL.path) {
+            do {
+                let existingData = try Data(contentsOf: indexURL)
+                let existing = try JSONDecoder().decode(LocalWorkManifest.self, from: existingData)
+                let existingAITracks = Self.extractAISubtitleNodes(from: existing.tracks)
+                mergedTracks = Self.mergeAISubtitleNodes(existingAITracks, into: mergedTracks)
+            } catch {
+                LocalWorkLibrary.logger.warning(
+                    "读取旧清单以保留 AI 字幕节点失败（\(saved.localWorkID.uuidString, privacy: .public)）：\(error.localizedDescription, privacy: .public)"
+                )
+            }
+        }
         let entry = LocalWorkEntry(
             id: saved.localWorkID,
             importedAt: saved.importedAt,
             folderName: saved.work.title,
             metadata: metadata,
-            hasSubtitle: Self.containsSubtitle(in: saved.tracks)
+            hasSubtitle: mergedTracks.containsSubtitle
                 || saved.work.hasSubtitle
                 || AISubtitleStorage.hasStoredSubtitles(in: workDir),
             metadataWarning: nil,
@@ -50,8 +147,61 @@ extension DownloadStore {
             onlineWorkID: saved.work.id,
             byteCount: bytes
         )
-        let manifest = LocalWorkManifest(entry: entry, tracks: Self.localManifestTracks(from: saved.tracks))
-        try JSONEncoder().encode(manifest).write(to: workDir.appendingPathComponent("index.json"), options: .atomic)
+        let record = DownloadWorkRecord(
+            work: saved.work,
+            tracks: saved.tracks,
+            coverFilename: saved.coverFilename,
+            entries: workEntries
+        )
+        let manifest = LocalWorkManifest(
+            entry: entry,
+            tracks: mergedTracks,
+            downloadRecord: record
+        )
+        try JSONEncoder().encode(manifest).write(to: indexURL, options: .atomic)
+    }
+
+    private static func extractAISubtitleNodes(from nodes: [TrackNode], prefix: String = "") -> [String: [TrackNode]] {
+        var collected: [String: [TrackNode]] = [:]
+        for node in nodes {
+            if let children = node.children {
+                let nextPrefix = prefix.isEmpty ? node.title : "\(prefix)/\(node.title)"
+                let nested = extractAISubtitleNodes(from: children, prefix: nextPrefix)
+                collected.merge(nested) { $0 + $1 }
+            } else if let parsed = SubtitleFileNaming.parse(fileName: node.title), parsed.origin == .ai {
+                collected[prefix, default: []].append(node)
+            }
+        }
+        return collected
+    }
+
+    private static func mergeAISubtitleNodes(
+        _ aiNodesByPrefix: [String: [TrackNode]],
+        into nodes: [TrackNode],
+        prefix: String = ""
+    ) -> [TrackNode] {
+        guard !aiNodesByPrefix.isEmpty else { return nodes }
+        var result = nodes.map { node -> TrackNode in
+            guard let children = node.children else { return node }
+            let nextPrefix = prefix.isEmpty ? node.title : "\(prefix)/\(node.title)"
+            let mergedChildren = mergeAISubtitleNodes(aiNodesByPrefix, into: children, prefix: nextPrefix)
+            return TrackNode(
+                type: node.type,
+                title: node.title,
+                hash: node.hash,
+                duration: node.duration,
+                children: mergedChildren,
+                mediaStreamUrl: node.mediaStreamUrl,
+                mediaDownloadUrl: node.mediaDownloadUrl,
+                size: node.size
+            )
+        }
+        if let aiNodes = aiNodesByPrefix[prefix] {
+            for aiNode in aiNodes where !result.contains(where: { $0.title == aiNode.title }) {
+                result.append(aiNode)
+            }
+        }
+        return result
     }
 
     func reconnect() async {
@@ -67,7 +217,7 @@ extension DownloadStore {
             tasks[id] = task
             if entry.state == .paused { task.suspend() } else { task.resume() }
         }
-        var changed = false
+        var changedWorkIDs: Set<UUID> = []
         for index in entries.indices {
             let entry = entries[index]
             let file = fileURL(for: entry)
@@ -79,27 +229,39 @@ extension DownloadStore {
                 entries[index].received = Int64(size)
                 entries[index].expected = Int64(size)
                 entries[index].error = nil
-                changed = true
+                changedWorkIDs.insert(entry.localWorkID)
             } else if entry.state == .completed && !FileManager.default.fileExists(atPath: file.path) {
                 entries[index].state = .failed
                 entries[index].error = "文件缺失，请重新下载"
-                changed = true
+                changedWorkIDs.insert(entry.localWorkID)
             } else if entry.state == .downloading && tasks[entry.id] == nil {
                 entries[index].state = .failed
                 entries[index].error = "下载已中断，请重试"
-                changed = true
+                changedWorkIDs.insert(entry.localWorkID)
             }
         }
         let orphanedWorks = works.filter { work in !entries.contains { $0.localWorkID == work.localWorkID } }
+        var removedOrphanIDs: Set<UUID> = []
         for orphan in orphanedWorks {
-            try? FileManager.default.removeItem(at: workDirectory(for: orphan.localWorkID))
-            changed = true
+            let orphanDir = workDirectory(for: orphan.localWorkID)
+            do {
+                if FileManager.default.fileExists(atPath: orphanDir.path) {
+                    try FileManager.default.removeItem(at: orphanDir)
+                }
+                removedOrphanIDs.insert(orphan.localWorkID)
+            } catch {
+                LocalWorkLibrary.logger.error(
+                    "清理孤立下载目录失败（\(orphan.localWorkID.uuidString, privacy: .public)）：\(error.localizedDescription, privacy: .public)"
+                )
+            }
         }
-        works.removeAll { work in !entries.contains { $0.localWorkID == work.localWorkID } }
-        if changed || !works.isEmpty {
-            persist(localWorkIDs: Set(works.map(\.localWorkID)))
+        if !removedOrphanIDs.isEmpty {
+            works.removeAll { removedOrphanIDs.contains($0.localWorkID) }
         }
-        if changed {
+        if !changedWorkIDs.isEmpty {
+            persist(localWorkIDs: changedWorkIDs)
+        }
+        if !changedWorkIDs.isEmpty || !removedOrphanIDs.isEmpty {
             notifyCatalogChanged()
         }
         isReady = true
@@ -122,17 +284,6 @@ extension DownloadStore {
                   contents.isEmpty else { break }
             try? FileManager.default.removeItem(at: current)
             current = current.deletingLastPathComponent()
-        }
-    }
-
-    static func defaultAvailableCapacity(at directory: URL) -> Int64? {
-        let values = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
-        return values?.volumeAvailableCapacityForImportantUsage ?? values?.volumeAvailableCapacity.map(Int64.init)
-    }
-
-    static func containsSubtitle(in tracks: [TrackNode]) -> Bool {
-        tracks.contains { node in
-            node.isFolder ? containsSubtitle(in: node.children ?? []) : node.isSubtitle
         }
     }
 

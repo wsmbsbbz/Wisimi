@@ -56,7 +56,7 @@ extension DownloadStore {
             entries[index].error = error.localizedDescription
         }
         let didComplete = entries[index].state == .completed
-        if !persist(localWorkIDs: didComplete ? [entries[index].localWorkID] : []), didComplete {
+        if !persist(localWorkIDs: [entries[index].localWorkID]), didComplete {
             entries[index].state = .failed
             entries[index].error = "文件已保存，但下载记录保存失败，请重启应用恢复"
         }

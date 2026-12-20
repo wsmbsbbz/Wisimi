@@ -412,15 +412,17 @@ struct LocalLibraryAndDownloadTests {
         #expect(paused.displayStatus == "已暂停")
 
         let progressDirectory = directory.appendingPathComponent("progress-check")
-        try FileManager.default.createDirectory(at: progressDirectory, withIntermediateDirectories: true)
+        let progressWorkDir = progressDirectory.appendingPathComponent(localID.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: progressWorkDir, withIntermediateDirectories: true)
         let progressEntry = makeEntry(.paused, received: 0, expected: 1024)
-        let progressSaved = DownloadedWork(localWorkID: localID, importedAt: Date(), work: work, tracks: nodes, coverFilename: nil)
-        let progressManifest: [String: Any] = [
-            "entries": [try JSONSerialization.jsonObject(with: JSONEncoder().encode(progressEntry))],
-            "works": [try JSONSerialization.jsonObject(with: JSONEncoder().encode(progressSaved))]
-        ]
-        try JSONSerialization.data(withJSONObject: progressManifest)
-            .write(to: progressDirectory.appendingPathComponent(".downloads.json"))
+        let progressMeta = LocalWorkMetadata(title: work.title, circle: work.name, duration: work.duration)
+        let progressLocalEntry = LocalWorkEntry(
+            id: localID, importedAt: Date(), folderName: work.title, metadata: progressMeta,
+            hasSubtitle: false, metadataWarning: nil, needsDLsiteSync: false, onlineWorkID: work.id, byteCount: 0
+        )
+        let progressRecord = DownloadWorkRecord(work: work, tracks: nodes, coverFilename: nil, entries: [progressEntry])
+        let progressManifest = LocalWorkManifest(entry: progressLocalEntry, tracks: nodes, downloadRecord: progressRecord)
+        try JSONEncoder().encode(progressManifest).write(to: progressWorkDir.appendingPathComponent("index.json"))
         let progressStore = DownloadStore(directory: progressDirectory, configuration: Self.downloadSessionConfiguration())
         defer { progressStore.closeForCheck() }
         try await waitUntil({ progressStore.isReady }, maxAttempts: 1000)
@@ -489,12 +491,13 @@ struct LocalLibraryAndDownloadTests {
         #expect(reloaded.savedWork(id: 42)?.work.progress == .marked)
         #expect(reloaded.localURL(for: audio, workID: 42) == localAudio)
 
-        let indexURL = directory.appendingPathComponent(".downloads.json")
-        var manifest = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: indexURL)) as? [String: Any])
-        var records = try #require(manifest["entries"] as? [[String: Any]])
-        records[0]["state"] = "downloading"
-        manifest["entries"] = records
-        try JSONSerialization.data(withJSONObject: manifest).write(to: indexURL)
+        let indexURL = directory.appendingPathComponent(savedLocalID.uuidString, isDirectory: true)
+            .appendingPathComponent("index.json")
+        var manifest = try JSONDecoder().decode(LocalWorkManifest.self, from: Data(contentsOf: indexURL))
+        var record = try #require(manifest.downloadRecord)
+        record.entries[0].state = .downloading
+        manifest.downloadRecord = record
+        try JSONEncoder().encode(manifest).write(to: indexURL)
         let recovered = DownloadStore(directory: directory, configuration: Self.downloadSessionConfiguration())
         defer { recovered.closeForCheck() }
         try await waitUntil({ recovered.isReady }, maxAttempts: 1000)
@@ -555,14 +558,13 @@ struct LocalLibraryAndDownloadTests {
         #expect(finalPage.works.isEmpty && finalPage.totalBytes == 0)
 
         let brokenDirectory = directory.appendingPathComponent("broken")
+        try FileManager.default.createDirectory(at: brokenDirectory, withIntermediateDirectories: true)
         let broken = DownloadStore(directory: brokenDirectory, configuration: Self.downloadSessionConfiguration())
         defer { broken.closeForCheck() }
         try await waitUntil({ broken.isReady }, maxAttempts: 1000)
-        let brokenIndex = brokenDirectory.appendingPathComponent(".downloads.json")
-        if FileManager.default.fileExists(atPath: brokenIndex.path) {
-            try FileManager.default.removeItem(at: brokenIndex)
-        }
-        try FileManager.default.createDirectory(at: brokenIndex, withIntermediateDirectories: true)
+        // Make the directory read-only or place a conflicting file where staging dirs fail
+        try FileManager.default.removeItem(at: brokenDirectory)
+        try Data("not-a-dir".utf8).write(to: brokenDirectory)
         #expect(!broken.enqueue([audio], work: work, tracks: nodes))
         #expect(broken.entries.isEmpty && broken.works.isEmpty && broken.message != nil)
     }
@@ -713,9 +715,21 @@ struct LocalLibraryAndDownloadTests {
             workID: 101, localWorkID: localID, trackID: missingFileTrack.id,
             track: missingFileTrack, relativePath: "02.mp3", state: .completed, received: 1024, expected: 1024
         )
-        let saved = DownloadedWork(localWorkID: localID, importedAt: Date(), work: work, tracks: [interruptedTrack, missingFileTrack], coverFilename: nil)
-        let manifest = DownloadManifest(entries: [interruptedEntry, missingEntry], works: [saved])
-        try JSONEncoder().encode(manifest).write(to: directory.appendingPathComponent(".downloads.json"))
+        let localWorkDir = directory.appendingPathComponent(localID.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: localWorkDir, withIntermediateDirectories: true)
+        let meta = LocalWorkMetadata(title: work.title, circle: work.name, duration: work.duration)
+        let localEntry = LocalWorkEntry(
+            id: localID, importedAt: Date(), folderName: work.title, metadata: meta,
+            hasSubtitle: false, metadataWarning: nil, needsDLsiteSync: false, onlineWorkID: work.id, byteCount: 1024
+        )
+        let record = DownloadWorkRecord(
+            work: work,
+            tracks: [interruptedTrack, missingFileTrack],
+            coverFilename: nil,
+            entries: [interruptedEntry, missingEntry]
+        )
+        let manifest = LocalWorkManifest(entry: localEntry, tracks: [interruptedTrack, missingFileTrack], downloadRecord: record)
+        try JSONEncoder().encode(manifest).write(to: localWorkDir.appendingPathComponent("index.json"))
 
         let store = DownloadStore(directory: directory, configuration: Self.downloadSessionConfiguration())
         defer { store.closeForCheck() }
@@ -801,5 +815,77 @@ struct LocalLibraryAndDownloadTests {
         #expect(remoteLoaded.work.title == "远程在线标题")
         #expect(remoteLoaded.tracks.first?.playbackURL?.isFileURL == false)
         #expect(remoteLoaded.tracks.first?.playbackURL?.absoluteString == "https://remote.wisimi.test/01.mp3")
+    }
+
+    @Test func unifiedManifestValidationIsolationAndAIPreservation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("wisimi-unified-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let corruptID = UUID()
+        let corruptDir = root.appendingPathComponent(corruptID.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: corruptDir, withIntermediateDirectories: true)
+        try Data("{broken".utf8).write(to: corruptDir.appendingPathComponent("index.json"))
+
+        let validID = UUID()
+        let validDir = root.appendingPathComponent(validID.uuidString, isDirectory: true)
+        let validFiles = validDir.appendingPathComponent("files", isDirectory: true)
+        try FileManager.default.createDirectory(at: validFiles, withIntermediateDirectories: true)
+        let audioURL = validFiles.appendingPathComponent("01.mp3")
+        try Data(repeating: 1, count: 128).write(to: audioURL)
+
+        let work = try JSONDecoder().decode(
+            WorkDetail.self,
+            from: Data(#"{"id":77,"title":"Unified","name":"Circle","dl_count":1,"has_subtitle":false,"tags":[],"vas":[]}"#.utf8)
+        )
+        let track = try JSONDecoder().decode(
+            TrackNode.self,
+            from: Data(#"{"type":"audio","title":"01.mp3","hash":"u1","size":128,"mediaDownloadUrl":"https://example.test/01.mp3"}"#.utf8)
+        )
+        let aiNode = try JSONDecoder().decode(
+            TrackNode.self,
+            from: Data(#"{"type":"text","title":"01.ai.zh.vtt","hash":"01.ai.zh.vtt","size":16}"#.utf8)
+        )
+        let entry = DownloadEntry(
+            id: UUID(), key: DownloadStore.key(for: track, workID: 77),
+            workID: 77, localWorkID: validID, trackID: "u1",
+            track: track, relativePath: "01.mp3", state: .completed, received: 128, expected: 128
+        )
+        let meta = LocalWorkMetadata(title: work.title, circle: work.name, duration: nil)
+        let localEntry = LocalWorkEntry(
+            id: validID, importedAt: Date(), folderName: work.title, metadata: meta,
+            hasSubtitle: true, metadataWarning: nil, needsDLsiteSync: false, onlineWorkID: 77, byteCount: 128
+        )
+        let record = DownloadWorkRecord(work: work, tracks: [track], coverFilename: nil, entries: [entry])
+        let manifest = LocalWorkManifest(entry: localEntry, tracks: [track, aiNode], downloadRecord: record)
+        try JSONEncoder().encode(manifest).write(to: validDir.appendingPathComponent("index.json"))
+
+        let store = DownloadStore(directory: root, configuration: Self.downloadSessionConfiguration())
+        defer { store.closeForCheck() }
+        try await waitUntil({ store.isReady }, maxAttempts: 1000)
+
+        // Corrupt folder is surfaced via message while valid work still loads cleanly.
+        #expect(store.message != nil)
+        #expect(store.works.count == 1 && store.entries.count == 1)
+
+        // Persisting the valid work preserves synced AI subtitle nodes.
+        let saved = try #require(store.savedWork(localWorkID: validID))
+        try store.persistLocalManifest(for: saved)
+        let reloadedManifest = try JSONDecoder().decode(
+            LocalWorkManifest.self,
+            from: Data(contentsOf: validDir.appendingPathComponent("index.json"))
+        )
+        #expect(reloadedManifest.tracks.contains(where: { $0.title == "01.ai.zh.vtt" }))
+
+        // Empty localWorkIDs is a no-op and does not touch unrelated manifests.
+        let before = try Data(contentsOf: validDir.appendingPathComponent("index.json"))
+        #expect(store.persist(localWorkIDs: []))
+        let after = try Data(contentsOf: validDir.appendingPathComponent("index.json"))
+        #expect(before == after)
+
+        // Removing the last entry removes the work directory cleanly.
+        store.remove([entry.id])
+        #expect(store.works.isEmpty && store.entries.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: validDir.path))
     }
 }
