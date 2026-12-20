@@ -111,7 +111,6 @@ struct AISubtitleQueueStateTests {
         #expect(summary.bannerState?.tone == .active)
         #expect(summary.bannerState?.primaryAction == .pauseAll)
         #expect(summary.bannerState?.actionButtonTitle == "暂停")
-        #expect(summary.bannerState?.actionButtonSymbol == "pause")
         #expect(summary.shouldShowWorkDetailBanner(visibleTrackIDs: [jobs[0].trackID]))
 
         let singleRunning = AISubtitleSummary(jobs: [

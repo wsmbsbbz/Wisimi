@@ -220,7 +220,6 @@ nonisolated struct MatchedTrackSubtitles: Sendable {
     let aiBilingual: TrackNode?
 
     var preferredAI: TrackNode? { aiBilingual ?? aiOriginal }
-    var anyOriginal: TrackNode? { bundled ?? aiOriginal }
 }
 
 nonisolated extension Array where Element == TrackNode {

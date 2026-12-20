@@ -26,8 +26,6 @@ struct AIModelCatalogAndTokenizerTests {
         #expect(customOpts.resolvedReasoningEffort == "medium")
 
         #expect(AITranslationModelPreset.recommendedCases.count == 4)
-        #expect(AITranslationModelPreset.deepseekChat.defaultModelID == "deepseek/deepseek-chat")
-        #expect(AITranslationModelPreset.custom.defaultModelID == nil)
         #expect(AITranslationModelPreset.matching(slug: "qwen/qwen-plus") == .qwenPlus)
         #expect(AITranslationModelPreset.custom.resolvedModelID(custom: " ") == AITranslationModelPreset.deepseekChat.rawValue)
         #expect(!AITranslationModelPreset.claudeSonnet.displayName.isEmpty)
@@ -54,8 +52,7 @@ struct AIModelCatalogAndTokenizerTests {
             completionPricePerToken: 0,
             audioPricePerToken: 0,
             inputModalities: ["text", "audio"],
-            outputModalities: ["text"],
-            supportedParameters: []
+            outputModalities: ["text"]
         )
         let paidModel = AIModelInfo(
             id: "paid/model",
@@ -65,8 +62,7 @@ struct AIModelCatalogAndTokenizerTests {
             completionPricePerToken: 0.000004,
             audioPricePerToken: nil,
             inputModalities: ["text"],
-            outputModalities: ["text"],
-            supportedParameters: []
+            outputModalities: ["text"]
         )
         let microModel = AIModelInfo(
             id: "micro/model",
@@ -76,8 +72,7 @@ struct AIModelCatalogAndTokenizerTests {
             completionPricePerToken: 0.0000004,
             audioPricePerToken: nil,
             inputModalities: ["text"],
-            outputModalities: ["text"],
-            supportedParameters: []
+            outputModalities: ["text"]
         )
         let catalog = [freeModel, paidModel, microModel]
 

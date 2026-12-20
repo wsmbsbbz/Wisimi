@@ -31,24 +31,6 @@ struct PlaybackQueueItem: Identifiable, Sendable {
         self.onlineWorkID = onlineWorkID
     }
 
-    static func makeItems(
-        tracks: [TrackNode],
-        siblings: [TrackNode],
-        work: WorkPresentation
-    ) -> [PlaybackQueueItem] {
-        tracks.compactMap { track in
-            guard track.isPlayable, track.playbackURL != nil else { return nil }
-            return PlaybackQueueItem(
-                track: track,
-                siblings: siblings,
-                workReference: work.reference,
-                workTitle: work.title,
-                circleName: work.circle ?? "",
-                coverURL: work.coverURL
-            )
-        }
-    }
-
     static func collectItems(
         from nodes: [TrackNode],
         siblings: [TrackNode],

@@ -39,8 +39,7 @@ struct AISubtitleCompactBanner: View {
                     Button {
                         performPrimaryAction(banner.primaryAction)
                     } label: {
-                        Label(banner.actionButtonTitle, systemImage: banner.actionButtonSymbol)
-                            .labelStyle(.titleOnly)
+                        Text(banner.actionButtonTitle)
                             .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.bordered)

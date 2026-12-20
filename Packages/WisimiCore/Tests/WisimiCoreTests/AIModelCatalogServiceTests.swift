@@ -61,8 +61,7 @@ struct AIModelCatalogServiceTests {
             completionPricePerToken: 0,
             audioPricePerToken: 0,
             inputModalities: [],
-            outputModalities: [],
-            supportedParameters: []
+            outputModalities: []
         )
         #expect(freeModel.supportsTextChat)
         #expect(!freeModel.supportsAudioInput)
@@ -78,8 +77,7 @@ struct AIModelCatalogServiceTests {
             completionPricePerToken: 1e-9,
             audioPricePerToken: nil,
             inputModalities: ["text", "audio"],
-            outputModalities: ["text"],
-            supportedParameters: ["reasoning"]
+            outputModalities: ["text"]
         )
         #expect(microModel.supportsTextChat)
         #expect(microModel.supportsAudioInput)
@@ -95,8 +93,7 @@ struct AIModelCatalogServiceTests {
             completionPricePerToken: 0.0000001,
             audioPricePerToken: 0.00000005,
             inputModalities: ["text"],
-            outputModalities: ["text"],
-            supportedParameters: []
+            outputModalities: ["text"]
         )
         #expect(milliModel.tokenPriceHint(includingAudio: true) == "每百万 Token · 文本输入 $0.05 · 音频输入 $0.05 · 输出 $0.1")
         #expect(milliModel.tokenPriceHint(includingAudio: false) == "每百万 Token · 文本输入 $0.05 · 输出 $0.1")
@@ -110,8 +107,7 @@ struct AIModelCatalogServiceTests {
             completionPricePerToken: nil,
             audioPricePerToken: nil,
             inputModalities: ["image"],
-            outputModalities: ["audio"],
-            supportedParameters: []
+            outputModalities: ["audio"]
         )
         #expect(!unpriced.supportsTextChat)
         #expect(unpriced.tokenPriceHint(includingAudio: true) == nil)

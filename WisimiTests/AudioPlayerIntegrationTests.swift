@@ -145,7 +145,7 @@ struct AudioPlayerIntegrationTests {
         #expect(abs(player.position - 2) < 0.01)
 
         try await waitUntil {
-            !player.isSeekingPlayer && abs(player.position - 2) < 0.6 && player.currentSubtitle?.text == "视频字幕"
+            !player.isSeekingPlayer && abs(player.position - 2) < 0.6 && player.currentSubtitle?.originalText == "视频字幕"
         }
 
         player.loadCurrent(siblings: player.queue, autoPlay: false, resumePosition: 2.5)
@@ -313,12 +313,12 @@ struct AudioPlayerIntegrationTests {
         testPlayer.play(queue: tracks, start: tracks[0], siblings: siblings, work: loaded.work)
         try await waitUntil { testPlayer.playbackState == .playing && testPlayer.narrationPlayer.currentItem != nil }
         #expect(testPlayer.playbackError == nil)
-        #expect(testPlayer.subtitles.first?.text == text && testPlayer.currentTrack?.isVideo == true)
+        #expect(testPlayer.subtitles.first?.originalText == text && testPlayer.currentTrack?.isVideo == true)
         #expect((testPlayer.narrationPlayer.currentItem?.asset as? AVURLAsset)?.url == cache)
 
         testPlayer.next()
         try await waitUntil {
-            testPlayer.playbackState == .playing && testPlayer.duration > 4 && testPlayer.subtitles.first?.text == text
+            testPlayer.playbackState == .playing && testPlayer.duration > 4 && testPlayer.subtitles.first?.originalText == text
         }
         #expect(testPlayer.currentTrack?.isAudio == true)
         testPlayer.pauseCurrent()
@@ -356,7 +356,7 @@ struct AudioPlayerIntegrationTests {
         try await waitUntil { player.player.currentItem?.status == .readyToPlay && !player.subtitles.isEmpty }
         #expect((player.player.currentItem?.asset as? AVURLAsset)?.url == localURL)
         #expect(player.player.currentItem?.status == .readyToPlay)
-        #expect(player.subtitles.first?.text == "这是一段已经缓存的字幕。")
+        #expect(player.subtitles.first?.originalText == "这是一段已经缓存的字幕。")
         #expect(player.playbackError == nil)
         player.pauseCurrent()
     }

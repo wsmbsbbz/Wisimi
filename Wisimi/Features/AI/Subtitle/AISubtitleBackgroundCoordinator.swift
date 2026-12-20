@@ -8,17 +8,6 @@ import UserNotifications
 import WisimiCore
 
 nonisolated enum AISubtitleNetworkSession {
-    static let openRouterSession: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.waitsForConnectivity = true
-        config.timeoutIntervalForRequest = 180
-        config.timeoutIntervalForResource = 600
-        config.allowsCellularAccess = true
-        config.allowsConstrainedNetworkAccess = true
-        config.allowsExpensiveNetworkAccess = true
-        return URLSession(configuration: config)
-    }()
-
     static func performWithTransientRetry(
         using session: URLSession,
         request: URLRequest,

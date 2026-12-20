@@ -236,18 +236,6 @@ public enum AISubtitleJobStatus: String, Codable, Sendable {
     public var isFinished: Bool {
         self == .completed
     }
-
-    public var displayTitle: String {
-        switch self {
-        case .queued: "等待中"
-        case .preparing: "准备音频"
-        case .transcribing: "识别中"
-        case .translating: "翻译中"
-        case .paused: "已暂停"
-        case .completed: "已完成"
-        case .failed: "失败"
-        }
-    }
 }
 
 public enum AISubtitlePauseReason: String, Codable, Equatable, Sendable {
@@ -404,37 +392,6 @@ public struct AISubtitleJob: Codable, Identifiable, Equatable, Sendable {
         self.degradedCueCount = degradedCueCount
         self.hasIntermediateTranscript = hasIntermediateTranscript
         self.createdAt = createdAt
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(UUID.self, forKey: .id)
-        localWorkID = try container.decode(UUID.self, forKey: .localWorkID)
-        workTitle = try container.decodeIfPresent(String.self, forKey: .workTitle) ?? ""
-        trackID = try container.decode(String.self, forKey: .trackID)
-        trackKey = try container.decode(String.self, forKey: .trackKey)
-        trackTitle = try container.decode(String.self, forKey: .trackTitle)
-        audioURLString = try container.decode(String.self, forKey: .audioURLString)
-        existingSubtitleURLString = try container.decodeIfPresent(String.self, forKey: .existingSubtitleURLString)
-        duration = try container.decodeIfPresent(TimeInterval.self, forKey: .duration)
-        mode = try container.decode(AISubtitleTaskMode.self, forKey: .mode)
-        sourceLanguage = try container.decode(AISubtitleLanguage.self, forKey: .sourceLanguage)
-        translateToChinese = try container.decode(Bool.self, forKey: .translateToChinese)
-        asrEngine = try container.decodeIfPresent(AISubtitleASREngineKind.self, forKey: .asrEngine) ?? .appleOffline
-        multimodalOptions = try container.decodeIfPresent(AIMultimodalSubtitleOptions.self, forKey: .multimodalOptions) ?? .default
-        translationEngine = try container.decode(AISubtitleTranslationEngineKind.self, forKey: .translationEngine)
-        translationOptions = try container.decodeIfPresent(AITranslationOptions.self, forKey: .translationOptions) ?? .default
-        status = try container.decode(AISubtitleJobStatus.self, forKey: .status)
-        refusedIndex = try container.decodeIfPresent(Int.self, forKey: .refusedIndex)
-        skipIndex = try container.decodeIfPresent(Int.self, forKey: .skipIndex)
-        automaticResumeCount = try container.decodeIfPresent(Int.self, forKey: .automaticResumeCount) ?? 0
-        pauseReason = try container.decodeIfPresent(AISubtitlePauseReason.self, forKey: .pauseReason)
-        progress = try container.decode(Double.self, forKey: .progress)
-        stageDetail = try container.decodeIfPresent(String.self, forKey: .stageDetail)
-        errorMessage = try container.decodeIfPresent(String.self, forKey: .errorMessage)
-        degradedCueCount = try container.decode(Int.self, forKey: .degradedCueCount)
-        hasIntermediateTranscript = try container.decode(Bool.self, forKey: .hasIntermediateTranscript)
-        createdAt = try container.decode(Date.self, forKey: .createdAt)
     }
 
     public var audioURL: URL? { URL(string: audioURLString) }

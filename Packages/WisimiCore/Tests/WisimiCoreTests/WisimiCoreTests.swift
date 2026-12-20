@@ -70,8 +70,7 @@ struct WisimiCoreTests {
             completionPricePerToken: 0.000004125,
             audioPricePerToken: 0.000000825,
             inputModalities: ["text", "audio"],
-            outputModalities: ["text"],
-            supportedParameters: ["temperature"]
+            outputModalities: ["text"]
         )
         #expect(flash.supportsAudioInput)
         #expect(flash.contextLengthText == "1M ctx")

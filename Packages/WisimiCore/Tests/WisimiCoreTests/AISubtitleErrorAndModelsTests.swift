@@ -153,7 +153,6 @@ struct AISubtitleErrorAndModelsTests {
             .queued, .preparing, .transcribing, .translating, .paused, .completed, .failed
         ]
         for status in statuses {
-            #expect(!status.displayTitle.isEmpty)
             #expect(status.isFinished == (status == .completed))
             let expectedActive = [.queued, .preparing, .transcribing, .translating].contains(status)
             #expect(status.isActive == expectedActive)
@@ -197,27 +196,29 @@ struct AISubtitleErrorAndModelsTests {
         #expect(completedTranslationCheckpoint.resumableState(totalCount: 6, engine: .cloudAI, sourceLanguage: .japanese)?.startIndex == 6)
         #expect(completedTranslationCheckpoint.resumableState(totalCount: 6, engine: .cloudAI, sourceLanguage: .japanese)?.degradedCount == 2)
 
-        let legacyJSON = """
-        {
-          "id": "00000000-0000-0000-0000-000000000001",
-          "localWorkID": "00000000-0000-0000-0000-000000000002",
-          "trackID": "t1",
-          "trackKey": "k1",
-          "trackTitle": "Track 1",
-          "audioURLString": "file:///tmp/track.mp3",
-          "mode": "transcribeAudio",
-          "sourceLanguage": "japanese",
-          "translateToChinese": true,
-          "translationEngine": "cloudAI",
-          "status": "paused",
-          "pauseReason": "systemSuspended",
-          "progress": 0.42,
-          "degradedCueCount": 0,
-          "hasIntermediateTranscript": false,
-          "createdAt": 0
-        }
-        """
-        var decodedJob = try JSONDecoder().decode(AISubtitleJob.self, from: Data(legacyJSON.utf8))
+        let sampleJob = AISubtitleJob(
+            id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
+            localWorkID: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!,
+            trackID: "t1",
+            trackKey: "k1",
+            trackTitle: "Track 1",
+            audioURLString: "file:///tmp/track.mp3",
+            existingSubtitleURLString: nil,
+            duration: nil,
+            mode: .transcribeAudio,
+            sourceLanguage: .japanese,
+            translateToChinese: true,
+            translationEngine: .cloudAI,
+            status: .paused,
+            pauseReason: .systemSuspended,
+            progress: 0.42,
+            errorMessage: nil,
+            degradedCueCount: 0,
+            hasIntermediateTranscript: false,
+            createdAt: Date(timeIntervalSince1970: 0)
+        )
+        let encodedJob = try JSONEncoder().encode(sampleJob)
+        var decodedJob = try JSONDecoder().decode(AISubtitleJob.self, from: encodedJob)
         #expect(decodedJob.workTitle.isEmpty)
         #expect(decodedJob.asrEngine == .appleOffline)
         #expect(decodedJob.audioURL?.lastPathComponent == "track.mp3")

@@ -33,7 +33,7 @@
 
 依据 `AGENTS.md`，UI 验收以 `iPhone 16 Pro`（6.3" Pro 基准尺寸、常规系统字号；iOS 27 本机无 `iPhone 16 Pro` 模拟器时 `make snap` 自动选用同 6.3" 尺寸的 `iPhone 17 Pro`）为准，不维护多机型矩阵。可用夹具清单与预览命令请查阅 [docs/FEATURE_MAP.md](FEATURE_MAP.md)。
 
-如需验证环境变量叠加，可使用 `SIMCTL_CHILD_` 前缀透传（例如 `SIMCTL_CHILD_WISIMI_SLEEP_TIMER=1 make snap SCREEN=player` 或 `SIMCTL_CHILD_WISIMI_DEBUG_LARGE_TEXT=1`）。
+如需验证环境变量叠加，可使用 `SIMCTL_CHILD_` 前缀透传（例如 `SIMCTL_CHILD_WISIMI_SLEEP_TIMER=1 make snap SCREEN=player`）。
 
 ## CI 与安全发版流程
 

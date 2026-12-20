@@ -151,27 +151,6 @@ public enum SileroVADEngine {
         }
     }
 
-    public static func detectSpeechIntervals(
-        samples: [Float],
-        totalDuration: TimeInterval,
-        threshold: Float = defaultThreshold,
-        minSpeechSeconds: TimeInterval = defaultMinSpeechSeconds,
-        minSilenceSeconds: TimeInterval = defaultMinSilenceSeconds,
-        speechPadSeconds: TimeInterval = defaultSpeechPadSeconds
-    ) throws -> [SpeechInterval] {
-        guard !samples.isEmpty, totalDuration > 0 else { return [] }
-        let probabilities = try runModelProbabilities(samples: samples)
-        return segmentProbabilities(
-            probabilities,
-            frameDuration: Double(windowSampleCount) / sampleRate,
-            totalDuration: totalDuration,
-            threshold: threshold,
-            minSpeechSeconds: minSpeechSeconds,
-            minSilenceSeconds: minSilenceSeconds,
-            speechPadSeconds: speechPadSeconds
-        )
-    }
-
     public static func runModelProbabilities(samples: [Float], weightsURL: URL? = nil) throws -> [Float] {
         guard !samples.isEmpty else { return [] }
         let weights = try weightsURL.map(SileroVADWeights.init(contentsOf:)) ?? loadWeights()

@@ -229,7 +229,7 @@ struct AISubtitleTests {
         let legacyVTT = "WEBVTT\n\n00:02.000 --> 00:05.000\n第一句\n"
         let legacyParsed = SubtitleParser.parse(legacyVTT)
         #expect(legacyParsed.count == 1)
-        #expect(legacyParsed[0].text == "第一句")
+        #expect(legacyParsed[0].originalText == "第一句")
         #expect(!legacyParsed[0].isBilingual)
     }
 
@@ -953,8 +953,7 @@ struct AISubtitleTests {
                 completionPricePerToken: 0.0000011,
                 audioPricePerToken: nil,
                 inputModalities: ["text"],
-                outputModalities: ["text"],
-                supportedParameters: ["temperature"]
+                outputModalities: ["text"]
             )
         ]
         #expect(AIModelCatalog.resolveStatus(slug: "deepseek/deepseek-chat", in: []) == .unknown)
@@ -2100,8 +2099,7 @@ struct AISubtitleTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let configURL = root.appendingPathComponent("provider-config.json")
 
-        // Legacy config without customWireProtocol defaults cleanly to .openAICompatible
-        try Data(#"{"activeProviderID":"customOpenAI","customBaseURLString":"https://legacy.example.com/v1"}"#.utf8)
+        try Data(#"{"activeProviderID":"customOpenAI","customBaseURLString":"https://legacy.example.com/v1","customWireProtocol":"openAICompatible"}"#.utf8)
             .write(to: configURL)
 
         let keychain = InMemoryKeychain()

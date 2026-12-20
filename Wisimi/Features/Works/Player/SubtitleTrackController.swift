@@ -22,10 +22,6 @@ final class SubtitleTrackController {
         }
     }
 
-    var hasBilingualSubtitles: Bool {
-        activeLines.contains(where: \.isBilingual)
-    }
-
     init(
         source: WorkSource,
         storage: AISubtitleStorage = .shared,
@@ -113,6 +109,7 @@ final class SubtitleTrackController {
         return activeLines
     }
 
+    #if DEBUG
     func configureDebugSubtitles(
         original: [SubtitleLine],
         ai: [SubtitleLine],
@@ -127,6 +124,7 @@ final class SubtitleTrackController {
         activeSource = sources.contains(preferredSource) ? preferredSource : (sources.first ?? .original)
         return activeLines
     }
+    #endif
 
     private nonisolated static func findSiblingAISubtitleURL(forAudioFileURL audioURL: URL) -> URL? {
         let dir = audioURL.deletingLastPathComponent()
