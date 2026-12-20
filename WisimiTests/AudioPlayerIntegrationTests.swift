@@ -399,7 +399,7 @@ struct AudioPlayerIntegrationTests {
         #expect(player.narrationState == .enabled)
 
         player.setNarrationState(.fallback)
-        settings.model = .minimaxHD
+        settings.model = .minimaxTurbo
         #expect(player.narrationState == .enabled)
 
         settings.isEnabled = false

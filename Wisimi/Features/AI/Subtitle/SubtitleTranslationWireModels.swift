@@ -32,30 +32,6 @@ nonisolated struct ChatCompletionRequest: Encodable {
     let provider: ProviderRouting?
 }
 
-nonisolated struct ResponsesTranslationRequest: Encodable {
-    struct InputItem: Encodable {
-        struct ContentPart: Encodable {
-            let type: String
-            let text: String
-        }
-
-        let role: String
-        let content: [ContentPart]
-    }
-
-    let model: String
-    let instructions: String
-    let maxOutputTokens: Int
-    let input: [InputItem]
-
-    enum CodingKeys: String, CodingKey {
-        case model
-        case instructions
-        case maxOutputTokens = "max_output_tokens"
-        case input
-    }
-}
-
 nonisolated struct ChatCompletionResponse: Decodable {
     struct Choice: Decodable {
         struct Message: Decodable {

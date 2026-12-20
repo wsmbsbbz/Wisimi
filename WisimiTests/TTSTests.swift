@@ -8,35 +8,21 @@ import WisimiCore
 @MainActor
 struct TTSTests {
     @Test func ttsModelsAndCache() {
-        #expect(TTSModelID.allCases.count == 4)
+        #expect(TTSModelID.allCases.count == 2)
         #expect(TTSModelID.minimaxTurbo.provider == .openRouter)
-        #expect(TTSModelID.geminiFlashPreview.displayName.contains("实验性"))
-        #expect(!TTSModelID.minimaxTurbo.supportedExpressions.contains(.whisper))
         #expect(TTSModelID.minimaxTurbo.speechRateRange == (0.5...2))
-        #expect(TTSModelID.minimaxHD.speechRateRange == (0.5...2))
-        #expect(!TTSModelID.geminiFlashPreview.supportsSpeechRate)
-        #expect(TTSModelID.geminiFlashPreview.capabilities.preferredAudioFormat == .pcm)
         #expect(TTSModelID.edge.capabilities.supportsVoiceSelection == false)
         #expect(TTSModelID.minimaxTurbo.capabilities.supportsVoiceSelection)
-        #expect(TTSModelID.minimaxTurbo.capabilities.supportsExpressionSelection == false)
-        #expect(TTSModelID.minimaxTurbo.capabilities.supportsInlineEffectSelection)
         #expect(TTSModelID.minimaxTurbo.voices.count == 6)
         #expect(TTSModelID.minimaxTurbo.voices.allSatisfy { !$0.id.lowercased().hasPrefix("male-") })
         #expect(!TTSModelID.minimaxTurbo.voices.contains { $0.id == "female-yujie" })
-        #expect(TTSModelID.minimaxTurbo.supportedInlineEffects.contains(.lipSmacking))
-        #expect(TTSModelID.geminiFlashPreview.capabilities.supportsExpressionSelection)
 
-        let base = TTSSynthesisRequest(model: .minimaxTurbo, voiceID: "female-shaonv", text: "你好", speechRate: 1, expression: .automatic)
-        let gemini = TTSSynthesisRequest(model: .geminiFlashPreview, voiceID: "Kore", text: "你好", speechRate: 1, expression: .automatic)
-        #expect(base.effectiveFormat == .mp3)
-        #expect(base.cacheURL.pathExtension == "mp3")
-        #expect(gemini.effectiveFormat == .pcm)
-        #expect(gemini.cacheURL.pathExtension == "wav")
+        let base = TTSSynthesisRequest(model: .minimaxTurbo, voiceID: "female-shaonv", text: "你好", speechRate: 1)
+        #expect(TTSCache.url(for: base).pathExtension == "mp3")
         #expect(TTSCache.fingerprint(for: base) == TTSCache.fingerprint(for: base))
-        #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: .minimaxHD, voiceID: base.voiceID, text: base.text, speechRate: base.speechRate, expression: base.expression)))
-        #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: base.model, voiceID: "Chinese (Mandarin)_Soft_Girl", text: base.text, speechRate: base.speechRate, expression: base.expression)))
-        #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: base.model, voiceID: base.voiceID, text: base.text, speechRate: 1.2, expression: base.expression)))
-        #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: base.model, voiceID: base.voiceID, text: base.text, speechRate: base.speechRate, expression: base.expression, inlineEffect: .breath)))
+        #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: .edge, voiceID: base.voiceID, text: base.text, speechRate: base.speechRate)))
+        #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: base.model, voiceID: "Chinese (Mandarin)_Soft_Girl", text: base.text, speechRate: base.speechRate)))
+        #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: base.model, voiceID: base.voiceID, text: base.text, speechRate: 1.2)))
 
         let invalidAudio = FileManager.default.temporaryDirectory.appendingPathComponent("invalid-audio-\(UUID().uuidString).mp3")
         defer { try? FileManager.default.removeItem(at: invalidAudio) }
@@ -73,9 +59,9 @@ struct TTSTests {
         #expect(EdgeOnlineTTSClient.audioPayload(from: nonAudioFrame) == nil)
         #expect(EdgeOnlineTTSClient.ssmlRate(for: 1.0) == 0)
         #expect(EdgeOnlineTTSClient.ssmlRate(for: 1.25) == 25)
-        let edgeRate1 = TTSSynthesisRequest(model: .edge, voiceID: TTSModelID.edge.defaultVoiceID, text: "hello", speechRate: 1.0, expression: .automatic)
-        let edgeRate125 = TTSSynthesisRequest(model: .edge, voiceID: TTSModelID.edge.defaultVoiceID, text: "hello", speechRate: 1.25, expression: .automatic)
-        #expect(edgeRate1.cacheURL != edgeRate125.cacheURL)
+        let edgeRate1 = TTSSynthesisRequest(model: .edge, voiceID: TTSModelID.edge.defaultVoiceID, text: "hello", speechRate: 1.0)
+        let edgeRate125 = TTSSynthesisRequest(model: .edge, voiceID: TTSModelID.edge.defaultVoiceID, text: "hello", speechRate: 1.25)
+        #expect(TTSCache.url(for: edgeRate1) != TTSCache.url(for: edgeRate125))
         #expect(EdgeOnlineTTSClient.ssmlMessage(requestID: "id", text: "hello", speechRate: 1.25).contains("rate=\"+25%\""))
         #expect(EdgeSpeechSignature.token(at: 1_700_000_000) == "2CD23A2CA0B2595A-F3C846C370E05F9CC83ACC5F995C5F5D87A4D0F14CE8936A0F902E64099E38A2")
         #expect(EdgeSpeechSignature.token(at: 1_791_907_200) == "15F3FF629419C5C3-25518D01D8A232E310AF58C808C2B58F6FF62947805FB0F70E013DDA9E88D169")
@@ -84,33 +70,21 @@ struct TTSTests {
     }
 
     @Test func openRouterTTSClientRequestsAndValidation() throws {
-        let request = TTSSynthesisRequest(model: .geminiFlashPreview, voiceID: "Kore", text: "晚安", speechRate: 1.2, expression: .whisper)
-        let urlRequest = try OpenRouterTTSClient.makeRequest(for: request, credential: "redacted-self-check")
-        let body = try #require(urlRequest.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
-        #expect(urlRequest.url?.path == "/api/v1/audio/speech")
-        #expect(body["model"] as? String == TTSModelID.geminiFlashPreview.rawValue)
-        #expect(body["voice"] as? String == "Kore")
-        #expect(body["response_format"] as? String == "pcm")
-        #expect(body["speed"] == nil)
-        #expect((body["input"] as? String)?.hasPrefix("[whispers]") == true)
-        #expect(Set(body.keys) == ["input", "model", "voice", "response_format"])
-
-        let minimaxRequest = TTSSynthesisRequest(model: .minimaxTurbo, voiceID: "female-shaonv", text: "晚安，请休息", speechRate: 1.2, expression: .automatic, inlineEffect: .breath)
+        let minimaxRequest = TTSSynthesisRequest(model: .minimaxTurbo, voiceID: "female-shaonv", text: "晚安，请休息", speechRate: 1.2)
         let minimaxURLRequest = try OpenRouterTTSClient.makeRequest(for: minimaxRequest, credential: "redacted-self-check")
         let minimaxBody = try #require(minimaxURLRequest.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
+        #expect(minimaxURLRequest.url?.path == "/api/v1/audio/speech")
         #expect(Set(minimaxBody.keys) == ["input", "model", "voice", "response_format", "speed"])
         #expect(minimaxBody["speed"] as? Double == 1.2)
-        #expect(minimaxBody["input"] as? String == "晚安，(breath)请休息")
+        #expect(minimaxBody["input"] as? String == "晚安，请休息")
         #expect(minimaxBody["response_format"] as? String == "mp3")
         #expect(minimaxBody["provider"] == nil)
 
-        let staleVoiceRequest = TTSSynthesisRequest(model: .geminiFlashPreview, voiceID: "female-shaonv", text: "晚安", speechRate: 1.2, expression: .automatic)
+        let staleVoiceRequest = TTSSynthesisRequest(model: .minimaxTurbo, voiceID: "invalid-voice", text: "晚安", speechRate: 1.2)
         let staleVoiceURLRequest = try OpenRouterTTSClient.makeRequest(for: staleVoiceRequest, credential: "redacted-self-check")
         let staleVoiceBody = try #require(staleVoiceURLRequest.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
-        #expect(staleVoiceBody["voice"] as? String == TTSModelID.geminiFlashPreview.defaultVoiceID)
+        #expect(staleVoiceBody["voice"] as? String == TTSModelID.minimaxTurbo.defaultVoiceID)
         #expect(staleVoiceBody["input"] as? String == "晚安")
-        let unsupportedExpression = TTSSynthesisRequest(model: .minimaxTurbo, voiceID: "female-shaonv", text: "晚安", speechRate: 1.0, expression: .whisper)
-        #expect(unsupportedExpression.normalizedExpression == .automatic)
         #expect(OpenRouterTTSClient.error(for: 401) == .invalidCredential)
         #expect(OpenRouterTTSClient.error(for: 402) == .insufficientCredit)
         #expect(OpenRouterTTSClient.error(for: 429) == .rateLimited)
@@ -120,22 +94,6 @@ struct TTSTests {
         let formatError = Data(#"{"error":{"message":"Invalid response_format"}}"#.utf8)
         #expect(OpenRouterTTSClient.error(for: 400, responseBody: voiceError) == .invalidVoice)
         #expect(OpenRouterTTSClient.error(for: 422, responseBody: formatError) == .unsupportedAudioFormat)
-
-        let source = FileManager.default.temporaryDirectory.appendingPathComponent("openrouter-fixture-\(UUID().uuidString).pcm")
-        let destination = FileManager.default.temporaryDirectory.appendingPathComponent("openrouter-fixture-finished-\(UUID().uuidString).wav")
-        defer {
-            try? FileManager.default.removeItem(at: source)
-            try? FileManager.default.removeItem(at: destination)
-        }
-        let fixture = Data([0x01, 0x00, 0x02, 0x00])
-        try fixture.write(to: source, options: .atomic)
-        try OpenRouterTTSClient.finishPCMDownloadAsWAV(from: source, to: destination)
-        let wav = try Data(contentsOf: destination)
-        #expect(String(bytes: wav.prefix(4), encoding: .utf8) == "RIFF")
-        #expect(String(bytes: wav[8..<12], encoding: .utf8) == "WAVE")
-        #expect(wav.count == 44 + fixture.count)
-        #expect(wav.suffix(fixture.count) == fixture)
-        #expect(TTSCache.containsValidAudio(at: destination))
 
         let invalidMP3Source = FileManager.default.temporaryDirectory.appendingPathComponent("openrouter-invalid-\(UUID().uuidString).mp3")
         let invalidMP3Destination = FileManager.default.temporaryDirectory.appendingPathComponent("openrouter-invalid-finished-\(UUID().uuidString).mp3")
@@ -156,7 +114,7 @@ struct TTSTests {
         let edge = SpeechStub(), paid = SpeechStub()
         let synthesis = TTSCoordinator(edge: edge, cloudProvider: paid, cacheDirectory: directory)
         func request(_ text: String, model: TTSModelID = .minimaxTurbo) -> TTSSynthesisRequest {
-            TTSSynthesisRequest(model: model, voiceID: model.defaultVoiceID, text: text, speechRate: 1, expression: .automatic)
+            TTSSynthesisRequest(model: model, voiceID: model.defaultVoiceID, text: text, speechRate: 1)
         }
 
         paid.shouldSuspend = true
@@ -276,8 +234,6 @@ struct TTSTests {
         #expect(settings.maxSpeechRate == 1.25)
         #expect(settings.model == .edge)
         #expect(settings.voiceID == TTSModelID.edge.defaultVoiceID)
-        #expect(settings.expressionPreset == .automatic)
-        #expect(settings.inlineEffectPreset == .automatic)
 
         var changes: [TTSSynthesisRequest] = []
         let observerID = settings.addChangeObserver { change in
@@ -286,15 +242,10 @@ struct TTSTests {
             }
         }
         defer { settings.removeChangeObserver(observerID) }
-        settings.model = .minimaxHD
-        #expect(changes.count == 1 && changes[0].normalizedVoiceID == TTSModelID.minimaxHD.defaultVoiceID)
+        settings.model = .minimaxTurbo
+        #expect(changes.count == 1 && changes[0].normalizedVoiceID == TTSModelID.minimaxTurbo.defaultVoiceID)
         settings.maxSpeechRate = 9
         #expect(settings.maxSpeechRate == 2)
-        settings.inlineEffectPreset = .breath
-        #expect(settings.synthesisRequest(text: "晚安，请休息").inlineEffect == .breath)
-        settings.model = .geminiFlashPreview
-        #expect(settings.maxSpeechRate == 1 && settings.inlineEffectPreset == .automatic)
-        #expect(changes.last?.voiceID == TTSModelID.geminiFlashPreview.defaultVoiceID)
         let count = changes.count
         settings.maxSpeechRate = 9
         #expect(changes.count == count)
@@ -323,11 +274,8 @@ struct TTSTests {
         )
         let connection = AINarrationSettings(
             defaults: defaults,
-            accountStore: accountStore,
-            openRouterClient: OpenRouterTTSClient(session: session)
+            accountStore: accountStore
         )
-        await connection.testVoicePreview()
-        if case .failure = connection.voicePreviewState {} else { Issue.record("Missing credentials must fail") }
 
         connection.model = .edge
         HTTPStub.respond = { _ in (200, "") }
@@ -336,14 +284,7 @@ struct TTSTests {
         #expect(connection.isPaidTTSAvailable && connection.model == .edge)
         #expect(try credentialStore.load(for: .openRouter) == "test")
 
-        HTTPStub.respond = { _ in (200, "") }
-        HTTPStub.payload = try Data(contentsOf: TestFixtures.silenceMP3URL)
-        await connection.testVoicePreview()
-        if case .success = connection.voicePreviewState {} else { Issue.record("Valid audio must pass voice preview") }
-
-        #expect(connection.model == .edge)
         connection.model = .minimaxTurbo
-        await connection.testVoicePreview()
         #expect(connection.model == .minimaxTurbo)
 
         HTTPStub.respond = { _ in (200, #"{"data":[{"id":"gpt-4o"}]}"#) }
@@ -356,28 +297,13 @@ struct TTSTests {
         #expect(!connection.isPaidTTSAvailable)
         #expect(connection.model == .edge)
         #expect(try connection.paidTTSToken() == nil)
-        HTTPStub.respond = { request in
-            Issue.record("Custom OpenAI provider must never send TTS requests: \(request.url?.absoluteString ?? "")")
-            return (500, "")
-        }
-        await connection.testVoicePreview()
-        if case .failure(let msg) = connection.voicePreviewState {
-            #expect(msg.contains("Edge TTS"))
-        } else {
-            Issue.record("Voice preview under customOpenAI should fail before network")
-        }
 
         // Switch back to OpenRouter restores paid TTS availability
         accountStore.selectProvider(.openRouter)
         #expect(connection.isPaidTTSAvailable && connection.model == .edge)
 
-        HTTPStub.payload = nil
-        HTTPStub.respond = { _ in (401, "") }
-        await connection.testVoicePreview()
-        if case .failure = connection.voicePreviewState {} else { Issue.record("Invalid credentials must fail voice preview") }
-
         try accountStore.deleteToken(for: .openRouter)
-        #expect(!connection.isPaidTTSAvailable && connection.model == .edge && connection.voicePreviewState == .idle)
+        #expect(!connection.isPaidTTSAvailable && connection.model == .edge)
     }
 
     @Test(.tags(.deviceSmoke))

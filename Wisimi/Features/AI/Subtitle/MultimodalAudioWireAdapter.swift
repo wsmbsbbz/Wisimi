@@ -24,12 +24,8 @@ nonisolated protocol MultimodalAudioWireAdapter: Sendable {
 
 nonisolated enum AIWireAdapterFactory {
     static func multimodalAdapter(for wireProtocol: AIWireProtocol) -> any MultimodalAudioWireAdapter {
-        switch wireProtocol {
-        case .openRouter, .openAICompatible:
-            OpenAICompatibleAudioWireAdapter()
-        case .openAIResponses:
-            OpenAIResponsesAudioWireAdapter()
-        }
+        _ = wireProtocol
+        return OpenAICompatibleAudioWireAdapter()
     }
 }
 

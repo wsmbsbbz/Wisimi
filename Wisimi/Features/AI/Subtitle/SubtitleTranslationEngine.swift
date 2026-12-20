@@ -447,29 +447,15 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
         data: Data,
         wireProtocol: AIWireProtocol
     ) throws -> [Int: String] {
-        let content: String
-        switch wireProtocol {
-        case .openAIResponses:
-            do {
-                content = try OpenAIResponsesWirePayload.extractOutputText(from: data)
-            } catch let failure as MultimodalParseFailure {
-                switch failure {
-                case .blocked(let reason):
-                    throw AISubtitleError.translationFailed("内容策略限制（\(reason)）")
-                case .malformedResponse:
-                    throw AISubtitleError.translationFailed("返回内容为空")
-                }
-            }
-        case .openRouter, .openAICompatible:
-            let decoded = try JSONDecoder().decode(ChatCompletionResponse.self, from: data)
-            guard let choice = decoded.choices.first else {
-                throw AISubtitleError.translationFailed("返回内容为空")
-            }
-            if choice.finishReason == "content_filter" {
-                throw AISubtitleError.translationFailed("内容策略限制")
-            }
-            content = choice.message.content ?? ""
+        _ = wireProtocol
+        let decoded = try JSONDecoder().decode(ChatCompletionResponse.self, from: data)
+        guard let choice = decoded.choices.first else {
+            throw AISubtitleError.translationFailed("返回内容为空")
         }
+        if choice.finishReason == "content_filter" {
+            throw AISubtitleError.translationFailed("内容策略限制")
+        }
+        let content = choice.message.content ?? ""
 
         if !content.contains("["), RefusalDetector.isRefusalText(content) {
             throw AISubtitleError.translationFailed("模型拒绝处理该片段")
@@ -500,47 +486,24 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
         Return ONLY a valid JSON array of objects with schema [{"i": <Int>, "t": "<Simplified Chinese>"}], with no markdown fences or extra commentary.
         """
 
-        let targetURL: URL
-        let httpBody: Data
-        switch endpoint.profile.wireProtocol {
-        case .openAIResponses:
-            let body = ResponsesTranslationRequest(
-                model: options.modelID,
-                instructions: systemPrompt,
-                maxOutputTokens: 4096,
-                input: [
-                    .init(
-                        role: "user",
-                        content: [.init(type: "input_text", text: payloadJSON)]
-                    )
-                ]
-            )
-            targetURL = endpoint.profile.responsesURL
-            httpBody = try JSONEncoder().encode(body)
-
-        case .openRouter, .openAICompatible:
-            let providerRouting: ChatCompletionRequest.ProviderRouting? = endpoint.profile.capabilities.supportsProviderRoutingSort
-                ? options.providerSort.apiValue.map { ChatCompletionRequest.ProviderRouting(sort: $0) }
-                : nil
-            let body = ChatCompletionRequest(
-                model: options.modelID,
-                temperature: options.temperature,
-                messages: [
-                    .init(role: "system", content: systemPrompt),
-                    .init(role: "user", content: payloadJSON)
-                ],
-                provider: providerRouting
-            )
-            targetURL = endpoint.profile.chatCompletionsURL
-            httpBody = try JSONEncoder().encode(body)
-        }
-
-        var request = URLRequest(url: targetURL)
+        let providerRouting: ChatCompletionRequest.ProviderRouting? = endpoint.profile.capabilities.supportsProviderRoutingSort
+            ? options.providerSort.apiValue.map { ChatCompletionRequest.ProviderRouting(sort: $0) }
+            : nil
+        let body = ChatCompletionRequest(
+            model: options.modelID,
+            temperature: options.temperature,
+            messages: [
+                .init(role: "system", content: systemPrompt),
+                .init(role: "user", content: payloadJSON)
+            ],
+            provider: providerRouting
+        )
+        var request = URLRequest(url: endpoint.profile.chatCompletionsURL)
         request.httpMethod = "POST"
         request.timeoutInterval = 90
         request.setValue("Bearer \(endpoint.apiKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = httpBody
+        request.httpBody = try JSONEncoder().encode(body)
         return request
     }
 

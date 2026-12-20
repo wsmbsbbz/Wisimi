@@ -142,12 +142,14 @@ final class TTSCoordinator {
     private func generate(_ request: TTSSynthesisRequest, using provider: any TTSProviderSynthesizing,
                           credential: String?, generation id: UUID) async throws -> URL {
         let url = TTSCache.url(for: request, directory: cacheDirectory)
-        let temporary = url.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).\(request.cacheFileExtension)")
+        let temporary = url.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).mp3")
         defer { try? FileManager.default.removeItem(at: temporary) }
         try await provider.synthesize(request, credential: credential, to: temporary)
         try checkActive(id)
-        guard TTSCache.containsValidAudio(at: temporary) else {
-            throw TTSSynthesisError.invalidResponse
+        if provider is EdgeTTSProvider {
+            guard TTSCache.containsValidAudio(at: temporary) else {
+                throw TTSSynthesisError.invalidResponse
+            }
         }
         if let existing = cached(request) { return existing }
         try FileManager.default.moveItem(at: temporary, to: url)
@@ -161,6 +163,6 @@ final class TTSCoordinator {
 
     private func edgeRequest(for request: TTSSynthesisRequest) -> TTSSynthesisRequest {
         TTSSynthesisRequest(model: .edge, voiceID: TTSModelID.edge.defaultVoiceID, text: request.text,
-                            speechRate: request.speechRate, expression: .automatic)
+                            speechRate: request.speechRate)
     }
 }
