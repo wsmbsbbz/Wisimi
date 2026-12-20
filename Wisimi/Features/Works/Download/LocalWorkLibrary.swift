@@ -147,7 +147,9 @@ actor LocalWorkLibrary {
         } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
             return
         } catch {
-            Self.logger.error("刷新字幕可用状态时读取清单失败（\(id.uuidString, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+            let msg = "刷新字幕可用状态时读取清单失败（\(id.uuidString)）：\(error.localizedDescription)"
+            Self.logger.error("\(msg, privacy: .public)")
+            DiagnosticLogService.shared.record(level: .error, category: "LocalWorkLibrary", message: msg)
             return
         }
         let root = contentDirectory(for: id)
@@ -158,7 +160,9 @@ actor LocalWorkLibrary {
                 updatedTracks = try syncAISubtitleNodes(in: manifest.tracks, folder: root, prefix: "")
                 didSyncTracks = true
             } catch {
-                Self.logger.error("刷新字幕可用状态时同步目录失败（\(id.uuidString, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+                let msg = "刷新字幕可用状态时同步目录失败（\(id.uuidString)）：\(error.localizedDescription)"
+                Self.logger.error("\(msg, privacy: .public)")
+                DiagnosticLogService.shared.record(level: .error, category: "LocalWorkLibrary", message: msg)
             }
         }
         let hasOriginal = updatedTracks.containsSubtitle
@@ -187,7 +191,9 @@ actor LocalWorkLibrary {
                 catalog?[index] = updatedEntry
             }
         } catch {
-            Self.logger.error("保存字幕可用状态失败（\(id.uuidString, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+            let msg = "保存字幕可用状态失败（\(id.uuidString)）：\(error.localizedDescription)"
+            Self.logger.error("\(msg, privacy: .public)")
+            DiagnosticLogService.shared.record(level: .error, category: "LocalWorkLibrary", message: msg)
         }
     }
 
@@ -284,7 +290,9 @@ actor LocalWorkLibrary {
             let values = try directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
             return values.volumeAvailableCapacityForImportantUsage ?? values.volumeAvailableCapacity.map(Int64.init)
         } catch {
-            logger.warning("读取磁盘可用空间失败，跳过容量预检：\(error.localizedDescription, privacy: .public)")
+            let msg = "读取磁盘可用空间失败，跳过容量预检：\(error.localizedDescription)"
+            logger.warning("\(msg, privacy: .public)")
+            DiagnosticLogService.shared.record(level: .warning, category: "LocalWorkLibrary", message: msg)
             return nil
         }
     }
@@ -305,7 +313,9 @@ actor LocalWorkLibrary {
         } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
             return
         } catch {
-            Self.logger.warning("清理临时目录失败（\(context, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+            let msg = "清理临时目录失败（\(context)）：\(error.localizedDescription)"
+            Self.logger.warning("\(msg, privacy: .public)")
+            DiagnosticLogService.shared.record(level: .warning, category: "LocalWorkLibrary", message: msg)
         }
     }
 

@@ -64,6 +64,11 @@ nonisolated struct SubtitleTokenUsage: Equatable {
         func value(_ count: Int?) -> String { count.map(String.init) ?? "?" }
         let counts = "input=\(value(usage?.input)) output=\(value(usage?.output)) reasoning=\(value(usage?.reasoning)) cached=\(value(usage?.cached))"
         logger.info("Subtitle tokens request=\(key, privacy: .private(mask: .hash)) \(counts, privacy: .public)")
+        DiagnosticLogService.shared.record(
+            level: .info,
+            category: "AISubtitle",
+            message: "Subtitle tokens request=\(DiagnosticRedactor.shortHash(key)) \(counts)"
+        )
     }
 }
 
@@ -273,7 +278,9 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
                     totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
         if totalBytesExpectedToSend > 0, totalBytesSent > totalBytesExpectedToSend {
-            Self.logger.error("检测到重复上传，停止任务 \(task.taskIdentifier)")
+            let msg = "检测到重复上传，停止任务 \(task.taskIdentifier)"
+            Self.logger.error("\(msg, privacy: .public)")
+            DiagnosticLogService.shared.record(level: .error, category: "BackgroundAIRequestTransport", message: msg)
             task.cancel()
         }
     }

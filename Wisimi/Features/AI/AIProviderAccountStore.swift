@@ -359,7 +359,9 @@ final class AIProviderAccountStore {
             let data = try JSONEncoder().encode(snapshot)
             try data.write(to: configURL, options: .atomic)
         } catch {
-            Self.logger.error("Failed to save AIProviderConfig: \(error.localizedDescription, privacy: .public)")
+            let msg = "Failed to save AIProviderConfig: \(error.localizedDescription)"
+            Self.logger.error("\(msg, privacy: .public)")
+            DiagnosticLogService.shared.record(level: .error, category: "AIProviderAccountStore", message: msg)
         }
     }
 
@@ -371,7 +373,9 @@ final class AIProviderAccountStore {
             let data = try Data(contentsOf: url)
             return try JSONDecoder().decode(AIProviderStoredConfig.self, from: data)
         } catch {
-            logger.error("Failed to load AIProviderConfig: \(error.localizedDescription, privacy: .public)")
+            let msg = "Failed to load AIProviderConfig: \(error.localizedDescription)"
+            logger.error("\(msg, privacy: .public)")
+            DiagnosticLogService.shared.record(level: .error, category: "AIProviderAccountStore", message: msg)
             return .default
         }
     }

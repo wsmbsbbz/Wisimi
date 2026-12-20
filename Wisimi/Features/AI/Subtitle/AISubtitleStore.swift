@@ -38,6 +38,11 @@ final class AISubtitleStore {
     static let shared = AISubtitleStore()
     nonisolated static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "AISubtitleStore")
 
+    nonisolated static func logDebug(_ message: String) {
+        logger.debug("\(message, privacy: .public)")
+        DiagnosticLogService.shared.record(level: .debug, category: "AISubtitleStore", message: message)
+    }
+
     var jobs: [AISubtitleJob] = [] {
         didSet { updateIdleTimer() }
     }
@@ -359,7 +364,9 @@ final class AISubtitleStore {
             do {
                 try await removeSubtitleAssets(localWorkID: localWorkID, track: track)
             } catch {
-                Self.logger.error("清理已删除音轨的 AI 字幕失败：\(error.localizedDescription, privacy: .public)")
+                let msg = "清理已删除音轨的 AI 字幕失败：\(error.localizedDescription)"
+                Self.logger.error("\(msg, privacy: .public)")
+                DiagnosticLogService.shared.record(level: .error, category: "AISubtitleStore", message: msg)
             }
         }
         await loadRecordsIfNeeded(for: localWorkID)
