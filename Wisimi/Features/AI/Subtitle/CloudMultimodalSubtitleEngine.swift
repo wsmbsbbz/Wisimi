@@ -47,13 +47,7 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         extractWordTokens: WordTokenExtractor? = nil,
         shouldExtractWordTokens: (@Sendable () async -> Bool)? = nil
     ) {
-        if let transport {
-            self.transport = transport
-        } else if let session {
-            self.transport = DirectAIRequestTransport(session: session)
-        } else {
-            self.transport = BackgroundAIRequestTransport.shared
-        }
+        self.transport = AICloudRequestHelper.resolveTransport(transport: transport, session: session)
         self.endpointProvider = endpointProvider ?? {
             try await MainActor.run { try AIProviderAccountStore.shared.resolvedActiveEndpoint() }
         }
@@ -409,7 +403,7 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         }
 
         do {
-            let cues = try wireAdapter.parseResponse(data: data, chunkDuration: chunkDuration, expectTranslation: translateToChinese)
+            let cues = try wireAdapter.parseResponse(data: data, expectTranslation: translateToChinese)
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) cues=\(cues.count)")
             return cues
         } catch MultimodalParseFailure.blocked {

@@ -1,6 +1,42 @@
 import Foundation
 import WisimiCore
 
+nonisolated enum AICloudRequestHelper {
+    static func resolveTransport(
+        transport: (any AIRequestTransport)?,
+        session: URLSession?
+    ) -> any AIRequestTransport {
+        if let transport {
+            return transport
+        }
+        if let session {
+            return DirectAIRequestTransport(session: session)
+        }
+        return BackgroundAIRequestTransport.shared
+    }
+
+    static func makeBearerJSONPost(
+        url: URL,
+        bearerToken: String,
+        timeoutInterval: TimeInterval,
+        body: Data
+    ) -> URLRequest {
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = timeoutInterval
+        request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        return request
+    }
+
+    static func stripCodeFences(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "```json", with: "")
+            .replacingOccurrences(of: "```", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
 nonisolated protocol MultimodalAudioWireAdapter: Sendable {
     func makeRequest(
         chunk: EncodedAudioChunk,
@@ -14,7 +50,6 @@ nonisolated protocol MultimodalAudioWireAdapter: Sendable {
 
     func parseResponse(
         data: Data,
-        chunkDuration: TimeInterval,
         expectTranslation: Bool
     ) throws -> [RawMultimodalCue]
 
@@ -74,10 +109,9 @@ nonisolated struct OpenAICompatibleAudioWireAdapter: MultimodalAudioWireAdapter 
 
     func parseResponse(
         data: Data,
-        chunkDuration: TimeInterval,
         expectTranslation: Bool
     ) throws -> [RawMultimodalCue] {
-        try Self.parseResponse(data: data, chunkDuration: chunkDuration, expectTranslation: expectTranslation)
+        try Self.parseResponse(data: data, expectTranslation: expectTranslation)
     }
 
     func extractAPIErrorMessage(from data: Data) -> String? {
@@ -143,13 +177,12 @@ nonisolated struct OpenAICompatibleAudioWireAdapter: MultimodalAudioWireAdapter 
             payload["provider"] = ["sort": sort]
         }
 
-        var request = URLRequest(url: endpoint.profile.chatCompletionsURL)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 180
-        request.setValue("Bearer \(endpoint.apiKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-        return request
+        return try AICloudRequestHelper.makeBearerJSONPost(
+            url: endpoint.profile.chatCompletionsURL,
+            bearerToken: endpoint.apiKey,
+            timeoutInterval: 180,
+            body: JSONSerialization.data(withJSONObject: payload)
+        )
     }
 
     static func buildUserPrompt(
@@ -208,7 +241,6 @@ nonisolated struct OpenAICompatibleAudioWireAdapter: MultimodalAudioWireAdapter 
 
     static func parseResponse(
         data: Data,
-        chunkDuration: TimeInterval,
         expectTranslation: Bool
     ) throws -> [RawMultimodalCue] {
         let decoded = try JSONDecoder().decode(MultimodalCompletionResponse.self, from: data)
@@ -348,19 +380,11 @@ nonisolated struct OpenAICompatibleAudioWireAdapter: MultimodalAudioWireAdapter 
     }
 
     private static func extractJSONObject(from text: String) -> String {
-        if text.hasPrefix("```") {
-            let lines = text.components(separatedBy: .newlines)
-            let stripped = lines.filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("```") }.joined(separator: "\n")
-            if let start = stripped.firstIndex(of: "{"),
-               let end = stripped.lastIndex(of: "}"),
-               start <= end {
-                return String(stripped[start...end])
-            }
-        }
-        if let start = text.firstIndex(of: "{"),
-           let end = text.lastIndex(of: "}"),
+        let stripped = text.hasPrefix("```") ? AICloudRequestHelper.stripCodeFences(text) : text
+        if let start = stripped.firstIndex(of: "{"),
+           let end = stripped.lastIndex(of: "}"),
            start <= end {
-            return String(text[start...end])
+            return String(stripped[start...end])
         }
         return text
     }

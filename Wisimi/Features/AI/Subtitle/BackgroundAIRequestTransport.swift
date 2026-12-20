@@ -404,7 +404,7 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
                 }
             case "mm":
                 let adapter = AIWireAdapterFactory.multimodalAdapter(for: wire)
-                _ = try adapter.parseResponse(data: data, chunkDuration: 0, expectTranslation: parts[2] == "zh")
+                _ = try adapter.parseResponse(data: data, expectTranslation: parts[2] == "zh")
                 return true
             default: return false
             }

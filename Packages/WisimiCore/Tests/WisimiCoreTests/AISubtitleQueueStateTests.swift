@@ -372,7 +372,6 @@ struct AISubtitleQueueStateTests {
         let newMM = AIMultimodalSubtitleOptions(modelID: "google/gemini-4-hydrogen", style: .naturalSpoken, temperature: 0.4, providerSort: .throughput)
         let oldTR = AITranslationOptions(modelID: "deepseek/deepseek-chat", style: .naturalSpoken, temperature: 0.2)
         let newTR = AITranslationOptions(modelID: "qwen/qwen-plus", style: .gentleASMR, temperature: 0.5, providerSort: .price)
-        let overrideTR = AITranslationOptions(modelID: "anthropic/claude-3.5-sonnet", style: .faithfulLearning, temperature: 0.3)
 
         func buildJob(
             workID: UUID,
@@ -444,11 +443,10 @@ struct AISubtitleQueueStateTests {
             id: singleResumeJobs[0].id,
             in: &singleResumeJobs,
             defaultCloudMultimodalOptions: newMM,
-            overrideTranslationOptions: overrideTR,
             defaultCloudTranslationOptions: newTR
         ))
         #expect(singleResumeJobs[0].multimodalOptions == newMM)
-        #expect(singleResumeJobs[0].translationOptions == overrideTR)
+        #expect(singleResumeJobs[0].translationOptions == newTR)
         #expect(singleResumeJobs[1].multimodalOptions == newMM)
         #expect(singleResumeJobs[1].translationOptions == newTR)
 

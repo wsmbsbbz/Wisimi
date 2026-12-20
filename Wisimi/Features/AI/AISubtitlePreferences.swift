@@ -133,10 +133,6 @@ final class AISubtitlePreferences {
     static let defaultCustomOpenAIMultimodalModelID = "gemini-2.5-flash"
     static let defaultCustomOpenAITranslationModelID = "deepseek-chat"
 
-    var effectiveMultimodalModelID: String {
-        effectiveMultimodalModelID(for: .openRouter)
-    }
-
     func effectiveMultimodalModelID(for providerID: AIProviderID) -> String {
         switch providerID {
         case .openRouter:
@@ -145,10 +141,6 @@ final class AISubtitlePreferences {
             let trimmed = customOpenAIMultimodalModelID.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? Self.defaultCustomOpenAIMultimodalModelID : trimmed
         }
-    }
-
-    var multimodalOptions: AIMultimodalSubtitleOptions {
-        multimodalOptions(for: .openRouter)
     }
 
     func multimodalOptions(for providerID: AIProviderID) -> AIMultimodalSubtitleOptions {
@@ -176,10 +168,6 @@ final class AISubtitlePreferences {
         }
     }
 
-    var effectiveTranslationModelID: String {
-        effectiveTranslationModelID(for: .openRouter)
-    }
-
     func effectiveTranslationModelID(for providerID: AIProviderID) -> String {
         switch providerID {
         case .openRouter:
@@ -188,10 +176,6 @@ final class AISubtitlePreferences {
             let trimmed = customOpenAITranslationModelID.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? Self.defaultCustomOpenAITranslationModelID : trimmed
         }
-    }
-
-    var translationOptions: AITranslationOptions {
-        translationOptions(for: .openRouter)
     }
 
     func translationOptions(for providerID: AIProviderID) -> AITranslationOptions {
