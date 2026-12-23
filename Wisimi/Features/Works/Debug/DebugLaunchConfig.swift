@@ -58,10 +58,12 @@ struct DebugLaunchConfig {
            let uuid = UUID(uuidString: rawID) {
             state.path = [.detail(.local(uuid))]
         }
-        if screen == "player" || screen == "mini-player" || screen == "video" || screen == "narration" || screen == "ai-subtitle" {
+        if screen == "player" || screen == "mini-player" || screen == "video"
+            || screen == "narration" || screen == "ai-subtitle" || screen == "ai-subtitle-live" {
             try? player.prepareDebugPlayback()
             if screen == "narration" { try? player.prepareDebugNarrationPreview() }
             if screen == "ai-subtitle" { try? player.prepareDebugAISubtitlePreview() }
+            if screen == "ai-subtitle-live" { try? player.prepareDebugIncrementalAISubtitlePreview() }
             if env["WISIMI_SLEEP_TIMER"] == "1" {
                 player.setSleepTimer(.deadline(.now.addingTimeInterval(1800)))
             }

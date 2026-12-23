@@ -248,17 +248,20 @@ public struct AISubtitleChunkCheckpoint: Codable, Equatable, Sendable {
     public let totalChunkCount: Int
     public let accumulatedLines: [SubtitleLine]
     public let translateToChinese: Bool
+    public let coveredUntil: TimeInterval?
 
     public init(
         completedChunkCount: Int,
         totalChunkCount: Int,
         accumulatedLines: [SubtitleLine],
-        translateToChinese: Bool
+        translateToChinese: Bool,
+        coveredUntil: TimeInterval? = nil
     ) {
         self.completedChunkCount = completedChunkCount
         self.totalChunkCount = totalChunkCount
         self.accumulatedLines = accumulatedLines
         self.translateToChinese = translateToChinese
+        self.coveredUntil = coveredUntil
     }
 
     public func resumableState(totalChunkCount: Int, translateToChinese: Bool) -> (startIndex: Int, lines: [SubtitleLine])? {

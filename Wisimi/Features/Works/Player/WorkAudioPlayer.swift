@@ -60,11 +60,17 @@ final class WorkAudioPlayer {
     private(set) var playbackError: String?
     private(set) var sleepTimer: SleepTimer = .off
     private(set) var repeatMode: PlaybackRepeatMode
+    struct PrefetchKey: Hashable {
+        let subtitleID: SubtitleLine.ID
+        let fingerprint: String
+    }
+
     private(set) var subtitles: [SubtitleLine] = []
     private(set) var currentSubtitleIndex: Int?
     private(set) var subtitleDisplayMode: SubtitleDisplayMode
     private(set) var activeSubtitleSource: SubtitleSourceKind = .original
     private(set) var availableSubtitleSources: [SubtitleSourceKind] = []
+    private(set) var activeSubtitlePreview: AISubtitlePreviewSnapshot?
     private(set) var narrationState: NarrationState = .off
     private(set) var isNarrationEnabled: Bool
 
@@ -92,9 +98,10 @@ final class WorkAudioPlayer {
     @ObservationIgnored var durationLoadTask: Task<Void, Never>?
     @ObservationIgnored var narrationTask: Task<Void, Never>?
     @ObservationIgnored var narrationCutoffTask: Task<Void, Never>?
-    @ObservationIgnored var prefetchTasks: [SubtitleLine.ID: Task<Void, Never>] = [:]
-    @ObservationIgnored var failedPrefetchIDs: Set<SubtitleLine.ID> = []
+    @ObservationIgnored var prefetchTasks: [PrefetchKey: Task<Void, Never>] = [:]
+    @ObservationIgnored var failedPrefetchKeys: Set<PrefetchKey> = []
     @ObservationIgnored var prefetchGeneration: UInt64 = 0
+    @ObservationIgnored var subtitleLoadGeneration: UInt64 = 0
     @ObservationIgnored var artworkTask: Task<Void, Never>?
     @ObservationIgnored var nowPlayingArtworkURL: URL?
     @ObservationIgnored var wasPlayingBeforeInterruption = false
@@ -123,12 +130,17 @@ final class WorkAudioPlayer {
         narrationSettings: AINarrationSettings,
         subtitleStorage: AISubtitleStorage = .shared,
         snapshotStore: PlaybackSnapshotStore = PlaybackSnapshotStore(),
-        synthesis: TTSCoordinator = TTSCoordinator()
+        synthesis: TTSCoordinator = TTSCoordinator(),
+        subtitlePreviewProvider: SubtitleTrackController.PreviewLoader? = nil
     ) {
         self.source = source
         self.narrationSettings = narrationSettings
         self.isNarrationEnabled = narrationSettings.isEnabled
-        let controller = SubtitleTrackController(source: source, storage: subtitleStorage)
+        let controller = SubtitleTrackController(
+            source: source,
+            storage: subtitleStorage,
+            previewLoader: subtitlePreviewProvider
+        )
         self.subtitleController = controller
         self.snapshotStore = snapshotStore
         self.synthesis = synthesis
@@ -347,55 +359,6 @@ final class WorkAudioPlayer {
         return true
     }
 
-    func selectSubtitleSource(_ kind: SubtitleSourceKind) {
-        let updated = subtitleController.selectSource(kind)
-        guard activeSubtitleSource != subtitleController.activeSource || subtitles != updated else { return }
-        activeSubtitleSource = subtitleController.activeSource
-        applyLoadedSubtitles(updated)
-    }
-
-    func setSubtitleDisplayMode(_ mode: SubtitleDisplayMode) {
-        guard subtitleDisplayMode != mode else { return }
-        subtitleController.setDisplayMode(mode)
-        subtitleDisplayMode = mode
-    }
-
-    func cycleSubtitleDisplayMode() {
-        setSubtitleDisplayMode(subtitleDisplayMode.next)
-    }
-
-    func reloadSubtitlesIfNeeded(localWorkID: UUID, trackID: String) {
-        guard workReference == .local(localWorkID), let track = currentTrack else { return }
-        let isSameTrack = track.id == trackID
-        let isMatchingSubtitleUpdate = SubtitleFileNaming.matches(
-            subtitleFileName: (trackID as NSString).lastPathComponent,
-            audioFileName: track.title
-        )
-        guard isSameTrack || isMatchingSubtitleUpdate else { return }
-        let currentTrackID = track.id
-        let currentSiblings = siblings
-        loadTask?.cancel()
-        loadTask = Task {
-            let lines = await subtitleController.load(track: track, siblings: currentSiblings, localWorkID: localWorkID)
-            guard !Task.isCancelled,
-                  self.workReference == .local(localWorkID),
-                  self.currentTrack?.id == currentTrackID else { return }
-            self.availableSubtitleSources = self.subtitleController.availableSources
-            self.activeSubtitleSource = self.subtitleController.activeSource
-            self.applyLoadedSubtitles(lines)
-        }
-    }
-
-    func applyLoadedSubtitles(_ lines: [SubtitleLine]) {
-        subtitles = lines
-        updateSubtitle()
-        stopNarration(clearLast: true)
-        cancelPrefetchTasks()
-        synthesis.reset()
-        syncNarration()
-        prefetchUpcomingNarration()
-    }
-
     func updatePlaybackProgress(position: TimeInterval? = nil, duration: TimeInterval? = nil, state: PlaybackState? = nil) {
         if let position { self.position = position }
         if let duration { self.duration = duration }
@@ -414,10 +377,20 @@ final class WorkAudioPlayer {
         narrationState = state
     }
 
-    func setSubtitleState(lines: [SubtitleLine], sources: [SubtitleSourceKind], active: SubtitleSourceKind) {
+    func setSubtitleDisplayModeValue(_ mode: SubtitleDisplayMode) {
+        subtitleDisplayMode = mode
+    }
+
+    func setSubtitleState(
+        lines: [SubtitleLine],
+        sources: [SubtitleSourceKind],
+        active: SubtitleSourceKind,
+        preview: AISubtitlePreviewSnapshot? = nil
+    ) {
         subtitles = lines
         availableSubtitleSources = sources
         activeSubtitleSource = active
+        activeSubtitlePreview = preview
     }
 
     #if DEBUG
@@ -500,6 +473,8 @@ final class WorkAudioPlayer {
         currentSubtitleIndex = nil
         availableSubtitleSources = []
         activeSubtitleSource = .original
+        activeSubtitlePreview = nil
+        subtitleLoadGeneration &+= 1
         subtitleController.reset()
         playbackError = nil
         clearNowPlayingState()

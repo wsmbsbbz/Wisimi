@@ -216,7 +216,8 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding, WordLeve
                 completedChunkCount: index + 1,
                 totalChunkCount: windows.count,
                 accumulatedLines: accumulated,
-                translateToChinese: false
+                translateToChinese: false,
+                coveredUntil: window.endOffset
             )
             try await onCheckpoint(updatedCheckpoint)
             onProgress(min(0.95, 0.05 + 0.90 * (Double(index + 1) / Double(windows.count))))

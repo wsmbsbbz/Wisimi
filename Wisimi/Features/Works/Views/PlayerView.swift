@@ -116,7 +116,9 @@ struct PlayerView: View {
         .onAppear {
             #if DEBUG
             let screen = ProcessInfo.processInfo.environment["WISIMI_DEBUG_SCREEN"]
-            if screen == "narration" || screen == "ai-subtitle" { isShowingSubtitles = true }
+            if screen == "narration" || screen == "ai-subtitle" || screen == "ai-subtitle-live" {
+                isShowingSubtitles = true
+            }
             #endif
         }
         .toolbar {
@@ -150,7 +152,7 @@ struct PlayerView: View {
         }
         if let localWorkID = player.workReference?.localID,
            let track = player.currentTrack,
-           aiSubtitles.activeJob(localWorkID: localWorkID, track: track) != nil {
+           aiSubtitles.matchingUnfinishedJob(localWorkID: localWorkID, track: track) != nil {
             withAnimation(.easeOut(duration: 0.2)) {
                 isShowingSubtitles = true
             }

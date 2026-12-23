@@ -19,6 +19,11 @@ extension WorkAudioPlayer {
         narrationSettings.isEnabled.toggle()
     }
 
+    func isSubtitleAwaitingTranslation(_ subtitle: SubtitleLine) -> Bool {
+        isDisplayingActivePreview
+            && activeSubtitlePreview?.isLineAwaitingTranslation(subtitle) == true
+    }
+
     func syncNarration() {
         guard narrationSettings.isEnabled, playbackState == .playing, let currentTrack else {
             stopNarration(clearLast: false)
@@ -36,6 +41,11 @@ extension WorkAudioPlayer {
         }
 
         let subtitle = subtitles[currentSubtitleIndex]
+        if isSubtitleAwaitingTranslation(subtitle) {
+            stopNarration(clearLast: true)
+            setNarrationState(.enabled)
+            return
+        }
         let text = subtitle.narrationText
         guard !text.isEmpty else {
             let skipKey = "\(currentTrack.id)|\(subtitle.id)"
@@ -58,7 +68,7 @@ extension WorkAudioPlayer {
         lastSkippedNarrationKey = nil
 
         let synthesisRequest = narrationSettings.synthesisRequest(text: text)
-        let narrationID = "\(currentTrack.id)|\(subtitle.start)|\(TTSCache.fingerprint(for: synthesisRequest))"
+        let narrationID = "\(currentTrack.id)|\(subtitle.id.uuidString)|\(TTSCache.fingerprint(for: synthesisRequest))"
         guard lastNarrationID != narrationID else { return }
         let cutoff = narrationCutoff(forSubtitleAt: currentSubtitleIndex)
         lastNarrationID = narrationID
@@ -71,17 +81,18 @@ extension WorkAudioPlayer {
             do {
                 let audio = try await self.synthesizeWithFallback(synthesisRequest)
                 guard !Task.isCancelled else { return }
+                let effectiveCutoff = self.lastNarrationWindow?.upperBound ?? cutoff
                 guard self.narrationSettings.isEnabled,
                       self.playbackState == .playing,
                       self.lastNarrationID == narrationID,
-                      self.position < cutoff else { return }
+                      self.position < effectiveCutoff else { return }
                 self.setNarrationState(audio.isFallback ? .fallback : .enabled)
                 if let notice = audio.notice { self.narrationSettings.runtimeNotice = notice }
                 let item = AVPlayerItem(url: audio.url)
                 self.narrationPlayer.replaceCurrentItem(with: item)
                 self.narrationPlayer.volume = Float(self.narrationSettings.volume)
                 self.narrationPlayer.play()
-                self.scheduleNarrationCutoff(at: cutoff, narrationID: narrationID)
+                self.scheduleNarrationCutoff(at: effectiveCutoff, narrationID: narrationID)
             } catch {
                 guard !Task.isCancelled else { return }
                 guard self.currentNarrationID() == narrationID else { return }
@@ -115,32 +126,56 @@ extension WorkAudioPlayer {
     func prefetchNarration(at index: Int) {
         guard subtitles.indices.contains(index) else { return }
         let subtitle = subtitles[index]
+        guard !isSubtitleAwaitingTranslation(subtitle) else { return }
         let text = subtitle.narrationText
         guard !text.isEmpty else { return }
 
         let synthesisRequest = narrationSettings.synthesisRequest(text: text)
+        let fingerprint = TTSCache.fingerprint(for: synthesisRequest)
         if synthesis.cachedAudio(for: synthesisRequest, hasCredential: narrationSettings.isPaidTTSAvailable) != nil {
             return
         }
-        guard prefetchTasks[subtitle.id] == nil, !failedPrefetchIDs.contains(subtitle.id) else { return }
+        let key = PrefetchKey(subtitleID: subtitle.id, fingerprint: fingerprint)
+        guard prefetchTasks[key] == nil, !failedPrefetchKeys.contains(key) else { return }
 
         let expectedGeneration = prefetchGeneration
-        prefetchTasks[subtitle.id] = Task { [weak self] in
+        prefetchTasks[key] = Task { [weak self] in
             guard let self else { return }
             defer {
                 if self.prefetchGeneration == expectedGeneration {
-                    self.prefetchTasks.removeValue(forKey: subtitle.id)
+                    self.prefetchTasks.removeValue(forKey: key)
                 }
             }
             do {
                 _ = try await self.synthesizeWithFallback(synthesisRequest)
             } catch {
                 if !Task.isCancelled, self.prefetchGeneration == expectedGeneration {
-                    self.failedPrefetchIDs.insert(subtitle.id)
+                    self.failedPrefetchKeys.insert(key)
                 }
                 // Current playback will surface a remembered failure, without hot-loop retries.
             }
         }
+    }
+
+    func reconcilePrefetchTasks() {
+        guard !prefetchTasks.isEmpty || !failedPrefetchKeys.isEmpty else { return }
+        var trackedIDs = Set(prefetchTasks.keys.map(\.subtitleID))
+        trackedIDs.formUnion(failedPrefetchKeys.map(\.subtitleID))
+
+        var validKeys = Set<PrefetchKey>()
+        validKeys.reserveCapacity(trackedIDs.count)
+        for subtitle in subtitles where trackedIDs.contains(subtitle.id) && !isSubtitleAwaitingTranslation(subtitle) {
+            let text = subtitle.narrationText
+            guard !text.isEmpty else { continue }
+            let request = narrationSettings.synthesisRequest(text: text)
+            validKeys.insert(PrefetchKey(subtitleID: subtitle.id, fingerprint: TTSCache.fingerprint(for: request)))
+        }
+
+        for (key, task) in prefetchTasks where !validKeys.contains(key) {
+            task.cancel()
+            prefetchTasks.removeValue(forKey: key)
+        }
+        failedPrefetchKeys.formIntersection(validKeys)
     }
 
     func cancelPrefetchTasks() {
@@ -149,7 +184,7 @@ extension WorkAudioPlayer {
             task.cancel()
         }
         prefetchTasks = [:]
-        failedPrefetchIDs = []
+        failedPrefetchKeys = []
         synthesis.cancelPending()
     }
 
@@ -178,10 +213,11 @@ extension WorkAudioPlayer {
               let currentSubtitleIndex,
               subtitles.indices.contains(currentSubtitleIndex) else { return nil }
         let subtitle = subtitles[currentSubtitleIndex]
+        guard !isSubtitleAwaitingTranslation(subtitle) else { return nil }
         let text = subtitle.narrationText
         guard !text.isEmpty else { return nil }
         let request = narrationSettings.synthesisRequest(text: text)
-        return "\(currentTrack.id)|\(subtitle.start)|\(TTSCache.fingerprint(for: request))"
+        return "\(currentTrack.id)|\(subtitle.id.uuidString)|\(TTSCache.fingerprint(for: request))"
     }
 
     func reloadNarrationConfiguration() {

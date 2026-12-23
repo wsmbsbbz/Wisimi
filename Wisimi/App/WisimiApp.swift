@@ -23,9 +23,15 @@ final class WisimiAppRuntime {
         let narrationSettings = AINarrationSettings()
         let source = WorkSource(client: client, library: .shared)
         let browser = WorksBrowserState(client: client, catalog: PlaylistCatalog(client: client))
-        let player = WorkAudioPlayer(source: source, narrationSettings: narrationSettings)
-        AISubtitleStore.shared.onSubtitleUpdated = { [weak player] localWorkID, trackID in
-            player?.reloadSubtitlesIfNeeded(localWorkID: localWorkID, trackID: trackID)
+        let player = WorkAudioPlayer(
+            source: source,
+            narrationSettings: narrationSettings,
+            subtitlePreviewProvider: { localWorkID, track in
+                await AISubtitleStore.shared.loadPreviewIfAvailable(localWorkID: localWorkID, track: track)
+            }
+        )
+        AISubtitleStore.shared.onSubtitleEvent = { [weak player] event in
+            player?.handleSubtitleEvent(event)
         }
         AISubtitleStore.shared.isAudioPlaybackActiveProvider = { [weak player] in
             player?.playbackState.wantsPlayback ?? false

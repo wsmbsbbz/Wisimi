@@ -78,8 +78,10 @@ extension WorkAudioPlayer {
         }
 
         setCurrentSubtitleIndex(nil)
-        setSubtitleState(lines: [], sources: [], active: .original)
+        setSubtitleState(lines: [], sources: [], active: .original, preview: nil)
         subtitleController.reset()
+        subtitleLoadGeneration &+= 1
+        let expectedGeneration = subtitleLoadGeneration
         seekPlayer(to: position)
         savePlayback(force: true)
         observeItemLifecycle(item)
@@ -87,11 +89,14 @@ extension WorkAudioPlayer {
         let localWorkID = workReference?.localID
         loadTask = Task {
             let lines = await subtitleController.load(track: track, siblings: siblings, localWorkID: localWorkID)
-            guard !Task.isCancelled, self.currentTrack?.id == track.id else { return }
+            guard !Task.isCancelled,
+                  self.subtitleLoadGeneration == expectedGeneration,
+                  self.currentTrack?.id == track.id else { return }
             self.setSubtitleState(
                 lines: lines,
                 sources: self.subtitleController.availableSources,
-                active: self.subtitleController.activeSource
+                active: self.subtitleController.activeSource,
+                preview: self.subtitleController.previewSnapshot
             )
             self.updateSubtitle()
             self.syncNarration()

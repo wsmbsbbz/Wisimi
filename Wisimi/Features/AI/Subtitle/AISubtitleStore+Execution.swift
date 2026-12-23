@@ -219,6 +219,7 @@ extension AISubtitleStore {
         if let target = job.skipIndex, completed < target { throw AISubtitleError.transcriptionFailed("缺少跳过位置之前的断点") }
         let runID = activeRunID
         let skipNextChunk = job.skipIndex == completed
+        let projector = CloudPreviewProjector()
         return try await multimodalEngine.generateSubtitles(
             audioURL: audioURL,
             language: job.sourceLanguage,
@@ -241,13 +242,11 @@ extension AISubtitleStore {
             onCheckpoint: { [weak self, storage] updated in
                 try await storage.saveChunkCheckpoint(updated, for: localWorkID, trackKey: trackKey)
                 Self.logDebug("OpenRouter 听译分片进度：\(updated.completedChunkCount)/\(updated.totalChunkCount)，累计 \(updated.accumulatedLines.count) 条")
+                let sequence = await MainActor.run { [weak self] in self?.nextPreviewSequence() ?? 0 }
+                let snapshot = await projector.project(checkpoint: updated, job: job, sequence: sequence)
+                let stageDetail = "已完成 \(updated.completedChunkCount)/\(updated.totalChunkCount) 片 · 已出 \(snapshot.lines.count) 条"
                 await MainActor.run { [weak self] in
-                    self?.updateJob(id) { current in
-                        if current.status == .transcribing || current.status == .translating {
-                            current.stageDetail = "已完成 \(updated.completedChunkCount)/\(updated.totalChunkCount) 片 · 已出 \(updated.accumulatedLines.count) 条"
-                        }
-                    }
-                    self?.syncBackgroundProgress()
+                    self?.publishLivePreview(snapshot, jobID: id, runID: runID, stageDetail: stageDetail)
                 }
             },
             onProgress: { [weak self] fraction in
@@ -311,6 +310,7 @@ extension AISubtitleStore {
         }
         syncBackgroundProgress()
         let weight = job.translateToChinese && !job.sourceLanguage.isChinese ? 0.6 : 0.95
+        let projector = OfflinePreviewProjector()
         let lines = try await appleTranscriber.transcribe(
             audioURL: audioURL,
             language: job.sourceLanguage,
@@ -319,8 +319,11 @@ extension AISubtitleStore {
             onCheckpoint: { [weak self, storage] updated in
                 try await storage.saveChunkCheckpoint(updated, for: localWorkID, trackKey: trackKey)
                 Self.logDebug("离线识别分段进度：\(updated.completedChunkCount)/\(updated.totalChunkCount)，累计 \(updated.accumulatedLines.count) 条")
+                let sequence = await MainActor.run { [weak self] in self?.nextPreviewSequence() ?? 0 }
+                let snapshot = await projector.project(checkpoint: updated, job: job, sequence: sequence)
+                let stageDetail = "已识别 \(updated.completedChunkCount)/\(updated.totalChunkCount) 段 · 已出 \(snapshot.lines.count) 条"
                 await MainActor.run { [weak self] in
-                    self?.syncBackgroundProgress()
+                    self?.publishLivePreview(snapshot, jobID: id, runID: runID, stageDetail: stageDetail)
                 }
             },
             onProgress: { [weak self] fraction in
@@ -336,7 +339,11 @@ extension AISubtitleStore {
             }
         )
         try Task.checkCancellation()
-        try await storage.saveIntermediate(lines: lines, for: localWorkID, trackKey: trackKey)
+        let previousLines = await projector.currentLines()
+        let reconciledLines = previousLines.isEmpty
+            ? lines
+            : SubtitleLineReconciler.reconcileIDs(previous: previousLines, incoming: lines)
+        try await storage.saveIntermediate(lines: reconciledLines, for: localWorkID, trackKey: trackKey)
         await storage.clearChunkCheckpoint(for: localWorkID, trackKey: trackKey)
         try Task.checkCancellation()
         updateJob(id) {
@@ -344,8 +351,18 @@ extension AISubtitleStore {
             $0.stageDetail = nil
             $0.progress = weight
         }
-        syncBackgroundProgress()
-        return lines
+        if job.translateToChinese && !job.sourceLanguage.isChinese {
+            let transition = AISubtitlePreviewBuilder.fromIntermediateTranscript(
+                reconciledLines,
+                job: job,
+                sequence: nextPreviewSequence(),
+                previousLines: previousLines
+            )
+            publishLivePreview(transition, jobID: id, runID: runID, stageDetail: nil)
+        } else {
+            syncBackgroundProgress()
+        }
+        return reconciledLines
     }
 
     private func loadExistingSubtitleLines(from subtitleURL: URL?) throws -> [SubtitleLine] {
@@ -386,6 +403,7 @@ extension AISubtitleStore {
         if let target = job.skipIndex, completed < target { throw AISubtitleError.transcriptionFailed("缺少跳过位置之前的断点") }
         let runID = activeRunID
         let skipNextUnit = job.skipIndex == completed
+        storeTranslationSources(sourceLines, for: id)
         let result = try await engine.translate(
             sourceLines,
             sourceLanguage: job.sourceLanguage,
@@ -395,8 +413,16 @@ extension AISubtitleStore {
             onCheckpoint: { [weak self, storage] updated in
                 try await storage.saveTranslationCheckpoint(updated, for: localWorkID, trackKey: trackKey)
                 Self.logDebug("字幕翻译进度：\(updated.completedCount)/\(updated.totalCount)")
+                let sequence = await MainActor.run { [weak self] in self?.nextPreviewSequence() ?? 0 }
+                let snapshot = AISubtitlePreviewBuilder.fromTranslationCheckpoint(
+                    updated,
+                    sourceLines: sourceLines,
+                    job: job,
+                    sequence: sequence
+                )
+                let stageDetail = "已翻译 \(updated.completedCount)/\(updated.totalCount) 句"
                 await MainActor.run { [weak self] in
-                    self?.syncBackgroundProgress()
+                    self?.publishLivePreview(snapshot, jobID: id, runID: runID, stageDetail: stageDetail)
                 }
             },
             onProgress: { [weak self] fraction in
@@ -456,9 +482,7 @@ extension AISubtitleStore {
         await loadRecordsIfNeeded(for: job.localWorkID)
         await library?.refreshSubtitleAvailability(for: job.localWorkID, storage: storage)
         try Task.checkCancellation()
-        revision += 1
-        onSubtitleUpdated?(job.localWorkID, job.trackID)
-
+        removePreview(for: job.id)
         updateJob(job.id) {
             $0.status = .completed
             $0.progress = 1.0
@@ -469,110 +493,18 @@ extension AISubtitleStore {
         }
         try writeQueue()
         await storage.clearIntermediate(for: job.localWorkID, trackKey: job.trackKey)
-    }
-
-    static func targetSiblingSubtitleURL(
-        for job: AISubtitleJob,
-        isBilingual: Bool,
-        resolvedURLs: (audioURL: URL?, subtitleURL: URL?)
-    ) -> URL? {
-        switch job.mode {
-        case .translateExistingSubtitle:
-            guard let sourceURL = resolvedURLs.subtitleURL ?? job.existingSubtitleURL,
-                  sourceURL.isFileURL else {
-                return nil
-            }
-            let fileName = SubtitleFileNaming.translatedAIFileName(fromSubtitleFileName: sourceURL.lastPathComponent)
-            return sourceURL.deletingLastPathComponent().appendingPathComponent(fileName)
-        case .transcribeAudio:
-            guard let audioURL = resolvedURLs.audioURL ?? job.audioURL,
-                  audioURL.isFileURL else {
-                return nil
-            }
-            let fileName = SubtitleFileNaming.aiSubtitleFileName(
-                forAudioFileName: audioURL.lastPathComponent,
-                bilingual: isBilingual,
-                sourceLanguage: job.sourceLanguage
-            )
-            return audioURL.deletingLastPathComponent().appendingPathComponent(fileName)
-        }
+        revision += 1
+        onSubtitleEvent?(.finalized(
+            localWorkID: job.localWorkID,
+            trackID: job.trackID,
+            trackKey: job.trackKey,
+            trackTitle: job.trackTitle,
+            mediaURLString: job.existingSubtitleURLString ?? job.audioURLString
+        ))
     }
 
     func job(withID id: UUID) -> AISubtitleJob? {
         jobs.first { $0.id == id }
-    }
-
-    func resolveTrackMediaURLs(for job: AISubtitleJob) async -> (audioURL: URL?, subtitleURL: URL?) {
-        let files = FileManager.default
-        var resolvedAudio: URL?
-        if let url = job.audioURL, !url.isFileURL || files.fileExists(atPath: url.path) {
-            resolvedAudio = url
-        }
-        var resolvedSubtitle: URL?
-        if let url = job.existingSubtitleURL, !url.isFileURL || files.fileExists(atPath: url.path) {
-            resolvedSubtitle = url
-        }
-
-        let needsAudio = resolvedAudio == nil
-        let needsSubtitle = job.mode == .translateExistingSubtitle && resolvedSubtitle == nil
-        if needsAudio || needsSubtitle,
-           let library,
-           let work = try? await library.loadWork(job.localWorkID),
-           let match = Self.findMatchingTrack(in: work.tracks, trackID: job.trackID, trackKey: job.trackKey) {
-            if match.track.isSubtitle {
-                if resolvedSubtitle == nil,
-                   let url = match.track.downloadSourceURL,
-                   !url.isFileURL || files.fileExists(atPath: url.path) {
-                    resolvedSubtitle = url
-                }
-            } else {
-                if resolvedAudio == nil, let url = match.track.playbackURL, !url.isFileURL || files.fileExists(atPath: url.path) {
-                    resolvedAudio = url
-                }
-                if resolvedSubtitle == nil,
-                   let url = match.siblings.matchingSubtitle(for: match.track)?.downloadSourceURL,
-                   !url.isFileURL || files.fileExists(atPath: url.path) {
-                    resolvedSubtitle = url
-                }
-            }
-        }
-
-        let filesRoot = library?.contentDirectory(for: job.localWorkID)
-            ?? storage.subtitleDirectory(for: job.localWorkID).deletingLastPathComponent().appendingPathComponent("files", isDirectory: true)
-        if resolvedAudio == nil {
-            resolvedAudio = Self.reanchorSandboxFileURL(job.audioURL, filesRoot: filesRoot)
-        }
-        if resolvedSubtitle == nil {
-            resolvedSubtitle = Self.reanchorSandboxFileURL(job.existingSubtitleURL, filesRoot: filesRoot)
-        }
-
-        return (resolvedAudio, resolvedSubtitle)
-    }
-
-    static func findMatchingTrack(
-        in nodes: [TrackNode],
-        trackID: String,
-        trackKey: String
-    ) -> (track: TrackNode, siblings: [TrackNode])? {
-        for node in nodes {
-            if let children = node.children {
-                if let found = findMatchingTrack(in: children, trackID: trackID, trackKey: trackKey) {
-                    return found
-                }
-            } else if (node.isPlayable || node.isSubtitle) && (node.id == trackID || AISubtitleKey.trackKey(for: node) == trackKey) {
-                return (node, nodes)
-            }
-        }
-        return nil
-    }
-
-    static func reanchorSandboxFileURL(_ staleURL: URL?, filesRoot: URL) -> URL? {
-        guard let staleURL, staleURL.isFileURL else { return nil }
-        let path = staleURL.path
-        guard let range = path.range(of: "/files/") else { return nil }
-        let relative = String(path[range.upperBound...])
-        let candidate = filesRoot.appendingPathComponent(relative)
-        return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
     }
 
     func updateJob(_ id: UUID, mutate: (inout AISubtitleJob) -> Void) {

@@ -65,7 +65,7 @@ final class AISubtitleStore {
     var noticeMessage: String?
 
     @ObservationIgnored private let managesIdleTimer: Bool
-    @ObservationIgnored var onSubtitleUpdated: ((UUID, String) -> Void)?
+    @ObservationIgnored var onSubtitleEvent: ((AISubtitleUpdateEvent) -> Void)?
     @ObservationIgnored var isAudioPlaybackActiveProvider: (@MainActor () -> Bool)?
     @ObservationIgnored let storage: AISubtitleStorage
     @ObservationIgnored let appleTranscriber: any AudioTranscriptionProviding
@@ -84,6 +84,10 @@ final class AISubtitleStore {
     @ObservationIgnored var activeRunID: UUID?
     @ObservationIgnored var activeJobID: UUID?
     @ObservationIgnored var didSuspendCurrentRun = false
+    @ObservationIgnored var livePreviewEntries: [UUID: PreviewCacheEntry] = [:]
+    @ObservationIgnored var pendingTranslationSources: [UUID: [SubtitleLine]] = [:]
+    @ObservationIgnored var livePreviewOrder: [UUID] = []
+    @ObservationIgnored var previewSequence: UInt64 = 0
 
     init(
         storage: AISubtitleStorage = .shared,
@@ -98,7 +102,7 @@ final class AISubtitleStore {
         isAppBackgroundedProvider: (@MainActor () -> Bool)? = nil,
         networkReadinessProvider: (@Sendable () async -> Bool)? = nil,
         activeProviderIDProvider: (@MainActor () -> AIProviderID)? = nil,
-        onSubtitleUpdated: ((UUID, String) -> Void)? = nil
+        onSubtitleEvent: ((AISubtitleUpdateEvent) -> Void)? = nil
     ) {
         managesIdleTimer = queueURL == nil
         self.storage = storage
@@ -118,7 +122,7 @@ final class AISubtitleStore {
             await AISubtitleNetworkSession.waitForNetworkReadiness(timeout: .seconds(3))
         }
         self.activeProviderIDProvider = activeProviderIDProvider ?? { AIProviderAccountStore.shared.activeProviderID }
-        self.onSubtitleUpdated = onSubtitleUpdated
+        self.onSubtitleEvent = onSubtitleEvent
         loadPersistedQueue()
     }
 
@@ -156,18 +160,32 @@ final class AISubtitleStore {
         translationOptions: AITranslationOptions = .default
     ) {
         var added = false
+        var revertedJobs: [AISubtitleJob] = []
         for item in items {
             guard let mediaURL = item.track.playbackURL ?? item.existingSubtitleURL ?? item.track.downloadSourceURL else { continue }
             let key = AISubtitleKey.trackKey(for: item.track)
-            let existingIndex = jobs.firstIndex { $0.localWorkID == item.localWorkID && $0.trackKey == key }
-            if let existingIndex, jobs[existingIndex].status.isActive { continue }
+            let conflictingIndices = jobs.indices.filter { idx in
+                let existing = jobs[idx]
+                return existing.localWorkID == item.localWorkID
+                    && jobsConflict(existing: existing, incomingItem: item)
+            }
+            if conflictingIndices.contains(where: { jobs[$0].status.isActive }) { continue }
             do {
                 try storage.clearIntermediateSynchronously(for: item.localWorkID, trackKey: key)
+                for idx in conflictingIndices where jobs[idx].trackKey != key {
+                    try storage.clearIntermediateSynchronously(for: item.localWorkID, trackKey: jobs[idx].trackKey)
+                }
             } catch {
                 noticeMessage = error.localizedDescription
                 continue
             }
-            if let existingIndex { jobs.remove(at: existingIndex) }
+            for idx in conflictingIndices.reversed() {
+                let removed = jobs.remove(at: idx)
+                removePreview(for: removed.id)
+                if !removed.status.isFinished {
+                    revertedJobs.append(removed)
+                }
+            }
 
             let job = AISubtitleJob(
                 id: UUID(),
@@ -196,11 +214,20 @@ final class AISubtitleStore {
             jobs.append(job)
             added = true
         }
-        guard added || jobs.contains(where: { $0.status == .queued }) else { return }
+        guard added || !revertedJobs.isEmpty || jobs.contains(where: { $0.status == .queued }) else { return }
         if added {
             backgroundExecutor.preparePermissionIfNeeded()
         }
         persistQueue()
+        for removed in revertedJobs {
+            onSubtitleEvent?(.reverted(
+                localWorkID: removed.localWorkID,
+                trackID: removed.trackID,
+                trackKey: removed.trackKey,
+                trackTitle: removed.trackTitle,
+                mediaURLString: removed.existingSubtitleURLString ?? removed.audioURLString
+            ))
+        }
         startProcessingIfNeeded()
     }
 
@@ -234,6 +261,7 @@ final class AISubtitleStore {
     func cancel(jobID: UUID) {
         guard let index = jobs.firstIndex(where: { $0.id == jobID }) else { return }
         let removed = jobs.remove(at: index)
+        removePreview(for: removed.id)
         if activeJobID == jobID {
             processingTask?.cancel()
         }
@@ -243,6 +271,13 @@ final class AISubtitleStore {
             noticeMessage = error.localizedDescription
         }
         persistQueue()
+        onSubtitleEvent?(.reverted(
+            localWorkID: removed.localWorkID,
+            trackID: removed.trackID,
+            trackKey: removed.trackKey,
+            trackTitle: removed.trackTitle,
+            mediaURLString: removed.existingSubtitleURLString ?? removed.audioURLString
+        ))
         startProcessingIfNeeded()
     }
 
@@ -349,13 +384,21 @@ final class AISubtitleStore {
         }
         persistQueue()
     }
+}
 
+extension AISubtitleStore {
     func deleteSubtitle(localWorkID: UUID, track: TrackNode) async throws {
         try await removeSubtitleAssets(localWorkID: localWorkID, track: track)
         await loadRecordsIfNeeded(for: localWorkID)
         await library?.refreshSubtitleAvailability(for: localWorkID, storage: storage)
         revision += 1
-        onSubtitleUpdated?(localWorkID, track.id)
+        onSubtitleEvent?(.reverted(
+            localWorkID: localWorkID,
+            trackID: track.id,
+            trackKey: AISubtitleKey.trackKey(for: track),
+            trackTitle: track.title,
+            mediaURLString: (track.downloadSourceURL ?? track.playbackURL)?.absoluteString
+        ))
     }
 
     func removeSubtitlesForDeletedTracks(localWorkID: UUID, tracks: [TrackNode]) async {
@@ -373,17 +416,42 @@ final class AISubtitleStore {
         await library?.refreshSubtitleAvailability(for: localWorkID, storage: storage)
         revision += 1
         for track in tracks {
-            onSubtitleUpdated?(localWorkID, track.id)
+            onSubtitleEvent?(.reverted(
+                localWorkID: localWorkID,
+                trackID: track.id,
+                trackKey: AISubtitleKey.trackKey(for: track),
+                trackTitle: track.title,
+                mediaURLString: (track.downloadSourceURL ?? track.playbackURL)?.absoluteString
+            ))
         }
     }
 
     private func removeSubtitleAssets(localWorkID: UUID, track: TrackNode) async throws {
         let key = AISubtitleKey.trackKey(for: track)
-        cancelMatchingJobs(localWorkID: localWorkID, trackKey: key)
+        let trackURL = track.downloadSourceURL ?? track.playbackURL
+        cancelJobs(matching: { job in
+            guard job.localWorkID == localWorkID else { return false }
+            if job.trackKey == key { return true }
+            let jobURL = job.existingSubtitleURL ?? job.audioURL
+            if AISubtitleTrackMatcher.matches(
+                subtitleTitle: track.title,
+                subtitleURL: trackURL,
+                audioTitle: job.trackTitle,
+                audioURL: job.audioURL
+            ) { return true }
+            if AISubtitleTrackMatcher.matches(
+                subtitleTitle: job.trackTitle,
+                subtitleURL: jobURL,
+                audioTitle: track.title,
+                audioURL: track.playbackURL
+            ) { return true }
+            return false
+        })
         if let parsed = SubtitleFileNaming.parse(fileName: track.title), parsed.origin == .ai {
             if let fileURL = track.downloadSourceURL ?? track.playbackURL, fileURL.isFileURL {
                 try await storage.removeSubtitleFile(at: fileURL)
             }
+            await storage.clearIntermediate(for: localWorkID, trackKey: key)
         } else {
             if let audioURL = track.playbackURL, audioURL.isFileURL {
                 try await storage.removeAISubtitles(forAudioFileURL: audioURL)
@@ -396,24 +464,45 @@ final class AISubtitleStore {
         cancelJobs(matching: { $0.localWorkID == id && (trackID == nil || $0.trackID == trackID) })
     }
 
-    private func cancelMatchingJobs(localWorkID: UUID, trackKey: String) {
-        cancelJobs(matching: { $0.localWorkID == localWorkID && $0.trackKey == trackKey })
-    }
-
     private func cancelJobs(matching predicate: (AISubtitleJob) -> Bool) {
         var cancelledActive = false
+        var removedJobs: [AISubtitleJob] = []
         jobs.removeAll { job in
             let matches = predicate(job)
-            if matches, job.id == activeJobID {
-                cancelledActive = true
+            if matches {
+                removedJobs.append(job)
+                if job.id == activeJobID {
+                    cancelledActive = true
+                }
             }
             return matches
         }
         if cancelledActive {
             processingTask?.cancel()
-            startProcessingIfNeeded()
+        }
+        for removed in removedJobs {
+            removePreview(for: removed.id)
+            do {
+                try storage.clearIntermediateSynchronously(for: removed.localWorkID, trackKey: removed.trackKey)
+            } catch {
+                let msg = "清理取消任务的断点失败：\(error.localizedDescription)"
+                Self.logger.error("\(msg, privacy: .public)")
+                DiagnosticLogService.shared.record(level: .error, category: "AISubtitleStore", message: msg)
+            }
         }
         persistQueue()
+        for removed in removedJobs {
+            onSubtitleEvent?(.reverted(
+                localWorkID: removed.localWorkID,
+                trackID: removed.trackID,
+                trackKey: removed.trackKey,
+                trackTitle: removed.trackTitle,
+                mediaURLString: removed.existingSubtitleURLString ?? removed.audioURLString
+            ))
+        }
+        if cancelledActive {
+            startProcessingIfNeeded()
+        }
     }
 
     func loadPersistedQueue() {

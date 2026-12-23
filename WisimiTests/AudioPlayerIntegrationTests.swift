@@ -459,7 +459,7 @@ struct AudioPlayerIntegrationTests {
         try await waitUntil {
             player.prefetchTasks.isEmpty && stubProvider.requestedTexts.count == 2
         }
-        #expect(player.failedPrefetchIDs == [subtitles[2].id])
+        #expect(player.failedPrefetchKeys.map(\.subtitleID) == [subtitles[2].id])
 
         // Re-running on next heartbeat must neither re-spawn failed line nor keep tasks.
         player.prefetchUpcomingNarration()
@@ -468,7 +468,7 @@ struct AudioPlayerIntegrationTests {
         #expect(stubProvider.requestedTexts.count == 2)
 
         player.cancelPrefetchTasks()
-        #expect(player.failedPrefetchIDs.isEmpty)
+        #expect(player.failedPrefetchKeys.isEmpty)
         player.pauseCurrent()
     }
 

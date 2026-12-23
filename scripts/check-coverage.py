@@ -36,6 +36,7 @@ REQUIRED_CORE_PACKAGE_MODULES = (
     "AIModelCatalogService.swift",
     "AIProviderModels.swift",
     "AISubtitleError.swift",
+    "AISubtitleIncrementalPreview.swift",
     "AISubtitleModels.swift",
     "AISubtitleQueueState.swift",
     "AcousticChunker.swift",
