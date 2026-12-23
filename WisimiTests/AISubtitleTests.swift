@@ -712,7 +712,11 @@ struct AISubtitleTests {
             cloudTranslator: translator,
             queueURL: queueURL,
             library: library,
-            onSubtitleUpdated: { updatedEvents.append(($0, $1)) }
+            onSubtitleEvent: { event in
+                if case .finalized(let workID, let trackID, _, _, _) = event {
+                    updatedEvents.append((workID, trackID))
+                }
+            }
         )
 
         store.enqueue(
@@ -879,7 +883,11 @@ struct AISubtitleTests {
         let refreshedAfterSave = try await library.loadWork(imported.id)
         #expect(refreshedAfterSave.work.hasSubtitle)
         var notifiedTracks: [String] = []
-        staleRecoveryStore.onSubtitleUpdated = { _, trackID in notifiedTracks.append(trackID) }
+        staleRecoveryStore.onSubtitleEvent = { event in
+            if case .reverted(_, let trackID, _, _, _) = event {
+                notifiedTracks.append(trackID)
+            }
+        }
         let revisionBefore = staleRecoveryStore.revision
         await staleRecoveryStore.removeSubtitlesForDeletedTracks(localWorkID: imported.id, tracks: [track])
         #expect(staleRecoveryStore.revision == revisionBefore + 1)

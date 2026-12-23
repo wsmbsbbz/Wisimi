@@ -133,6 +133,7 @@ public enum SubtitleCueSegmenter {
                 let (partStart, partEnd) = splitBounds[idx]
                 output.append(
                     SubtitleLine(
+                        id: SubtitleLine.derivedID(from: line.id, partIndex: idx),
                         start: partStart,
                         end: partEnd,
                         originalText: part,

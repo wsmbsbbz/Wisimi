@@ -98,11 +98,15 @@ struct SubtitleListView: View {
     private var localTrackJob: AISubtitleJob? {
         guard let localWorkID = player.workReference?.localID,
               let track = player.currentTrack else { return nil }
-        return aiSubtitles.activeJob(localWorkID: localWorkID, track: track)
+        return aiSubtitles.matchingUnfinishedJob(localWorkID: localWorkID, track: track)
     }
 
     private var showsToolbar: Bool {
-        SubtitleToolbarView.shouldShow(for: player)
+        SubtitleToolbarView.shouldShow(for: player, hasActiveJob: localTrackJob != nil)
+    }
+
+    private var showsGenerationStrip: Bool {
+        localTrackJob != nil && !player.subtitles.isEmpty
     }
 
     var body: some View {
@@ -111,7 +115,9 @@ struct SubtitleListView: View {
                 SubtitleToolbarView(
                     availableSources: player.availableSubtitleSources,
                     activeSource: player.activeSubtitleSource,
-                    canTranslateOriginal: !player.hasBilingualSubtitles && player.activeSubtitleSource == .original,
+                    canTranslateOriginal: !player.hasBilingualSubtitles
+                        && player.activeSubtitleSource == .original
+                        && localTrackJob == nil,
                     isVisible: showsToolbar,
                     onSelectSource: { source in
                         player.selectSubtitleSource(source)
@@ -120,6 +126,22 @@ struct SubtitleListView: View {
                         openSubtitleSheet(.translateExistingSubtitle)
                     }
                 )
+
+                if let job = localTrackJob, showsGenerationStrip {
+                    let matchingPreview = player.activeSubtitlePreview?.jobID == job.id
+                        ? player.activeSubtitlePreview
+                        : nil
+                    SubtitleGenerationStrip(
+                        job: job,
+                        preview: matchingPreview,
+                        isDisplayingPreview: player.isDisplayingActivePreview && matchingPreview != nil,
+                        position: player.position,
+                        onPause: { aiSubtitles.pause(jobID: job.id) },
+                        onResume: { aiSubtitles.resume(jobID: job.id) },
+                        onSkip: { aiSubtitles.skipFailedSegmentAndResume(jobID: job.id) },
+                        onCancel: { aiSubtitles.cancel(jobID: job.id) }
+                    )
+                }
 
                 ZStack {
                     Color.clear
@@ -140,16 +162,27 @@ struct SubtitleListView: View {
                                     ) {
                                         player.seek(to: subtitle)
                                     }
-                                    .id(index)
+                                }
+
+                                if let job = localTrackJob,
+                                   player.isDisplayingActivePreview,
+                                   let preview = player.activeSubtitlePreview,
+                                   preview.jobID == job.id {
+                                    SubtitleFrontierFooterRow(
+                                        job: job,
+                                        preview: preview,
+                                        position: player.position
+                                    )
                                 }
                             }
-                            .padding(.vertical, 18)
+                            .padding(.top, 18)
+                            .padding(.bottom, showsReturnToCurrentButton ? 52 : 18)
                         }
                         .id(player.activeSubtitleSource)
                         .transition(.opacity)
                         .mask {
                             VStack(spacing: 0) {
-                                if showsToolbar {
+                                if showsToolbar || showsGenerationStrip {
                                     LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
                                         .frame(height: 12)
                                 }
@@ -246,6 +279,14 @@ struct SubtitleListView: View {
                     scrollToCurrentSubtitle(with: proxy, animated: false)
                 }
             }
+            .onChange(of: player.subtitles.isEmpty) { wasEmpty, isEmpty in
+                guard wasEmpty, !isEmpty else { return }
+                isFollowingCurrentSubtitle = true
+                Task { @MainActor in
+                    await Task.yield()
+                    scrollToCurrentSubtitle(with: proxy, animated: false)
+                }
+            }
             .onChange(of: player.currentSubtitleIndex) {
                 guard isFollowingCurrentSubtitle else { return }
                 scrollToCurrentSubtitle(with: proxy)
@@ -290,6 +331,13 @@ struct SubtitleListView: View {
                                 aiSubtitles.resume(jobID: job.id)
                             }
                             .buttonStyle(.borderedProminent)
+                            .frame(minHeight: 44)
+                        }
+                        if job.status == .failed, job.canSkipFailedUnit {
+                            Button(job.skipFailedUnitTitle) {
+                                aiSubtitles.skipFailedSegmentAndResume(jobID: job.id)
+                            }
+                            .buttonStyle(.bordered)
                             .frame(minHeight: 44)
                         }
                         Button("取消", role: .destructive) { aiSubtitles.cancel(jobID: job.id) }
@@ -338,13 +386,14 @@ struct SubtitleListView: View {
     }
 
     private func scrollToCurrentSubtitle(with proxy: ScrollViewProxy, animated: Bool = true) {
-        guard let index = player.currentSubtitleIndex ?? SubtitleScrollPolicy.returnIndex(at: player.position, in: player.subtitles) else { return }
+        guard let targetID = player.currentSubtitle?.id
+            ?? SubtitleScrollPolicy.returnID(at: player.position, in: player.subtitles) else { return }
         if animated {
             withAnimation(.easeOut(duration: 0.25)) {
-                proxy.scrollTo(index, anchor: .center)
+                proxy.scrollTo(targetID, anchor: .center)
             }
         } else {
-            proxy.scrollTo(index, anchor: .center)
+            proxy.scrollTo(targetID, anchor: .center)
         }
     }
 }
@@ -360,10 +409,10 @@ struct SubtitleToolbarView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var sourceIndicatorNamespace
 
-    static func shouldShow(for player: WorkAudioPlayer) -> Bool {
+    static func shouldShow(for player: WorkAudioPlayer, hasActiveJob: Bool = false) -> Bool {
         guard player.workReference?.localID != nil, !player.subtitles.isEmpty else { return false }
         return player.availableSubtitleSources.count > 1
-            || (!player.hasBilingualSubtitles && player.activeSubtitleSource == .original)
+            || (!hasActiveJob && !player.hasBilingualSubtitles && player.activeSubtitleSource == .original)
     }
 
     var body: some View {

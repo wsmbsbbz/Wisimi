@@ -116,6 +116,61 @@ extension WorkAudioPlayer {
         setNarrationState(.enabled)
     }
 
+    func prepareDebugIncrementalAISubtitlePreview() throws {
+        try prepareDebugAISubtitlePreview()
+        guard let localWorkID = workReference?.localID, let track = currentTrack else { return }
+        let previewLines = Array(subtitles.prefix(5))
+        let jobID = UUID()
+        let key = AISubtitleKey.trackKey(for: track)
+        let job = AISubtitleJob(
+            id: jobID,
+            localWorkID: localWorkID,
+            workTitle: workTitle,
+            trackID: track.id,
+            trackKey: key,
+            trackTitle: track.title,
+            audioURLString: track.playbackURL?.absoluteString ?? "",
+            existingSubtitleURLString: nil,
+            duration: 180,
+            mode: .transcribeAudio,
+            sourceLanguage: .japanese,
+            translateToChinese: true,
+            asrEngine: .cloudAI,
+            translationEngine: .cloudAI,
+            status: .transcribing,
+            progress: 0.35,
+            stageDetail: "已完成 3/10 片 · 已出 5 条",
+            errorMessage: nil,
+            degradedCueCount: 0,
+            hasIntermediateTranscript: false,
+            createdAt: Date()
+        )
+        let snapshot = AISubtitlePreviewSnapshot(
+            jobID: jobID,
+            localWorkID: localWorkID,
+            trackKey: key,
+            trackID: track.id,
+            trackTitle: track.title,
+            kind: .prefixTranscription,
+            expectsChineseTranslation: true,
+            lines: previewLines,
+            generatedThrough: 84,
+            completedUnits: 3,
+            totalUnits: 10,
+            sequence: 1
+        )
+        AISubtitleStore.shared.jobs = [job]
+        let loaded = subtitleController.applyIncrementalPreview(snapshot)
+        setSubtitleState(
+            lines: loaded.lines,
+            sources: subtitleController.availableSources,
+            active: subtitleController.activeSource,
+            preview: subtitleController.previewSnapshot
+        )
+        updatePlaybackProgress(position: 2.5, duration: 180)
+        setCurrentSubtitleIndex(1)
+    }
+
     func prepareDebugNarrationPreview() throws {
         try prepareDebugPlayback()
         loadTask?.cancel()

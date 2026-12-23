@@ -93,9 +93,20 @@ public enum SubtitleFileNaming {
             return true
         }
         if parsed.origin == .bundled {
-            return subtitleStem.hasPrefix(audioStem) || audioStem.hasPrefix(subtitleStem)
+            return hasNonNumericBleedPrefix(subtitleStem, prefix: audioStem)
+                || hasNonNumericBleedPrefix(audioStem, prefix: subtitleStem)
         }
         return false
+    }
+
+    private static func hasNonNumericBleedPrefix(_ longer: String, prefix shorter: String) -> Bool {
+        guard !shorter.isEmpty, longer.hasPrefix(shorter), shorter.count < longer.count else { return false }
+        let nextChar = longer[longer.index(longer.startIndex, offsetBy: shorter.count)]
+        if shorter.last?.isASCII == true, shorter.last?.isNumber == true,
+           nextChar.isASCII, nextChar.isNumber {
+            return false
+        }
+        return true
     }
 
     private static func splitAISuffix(from base: String) -> (stem: String, languageCode: String?)? {

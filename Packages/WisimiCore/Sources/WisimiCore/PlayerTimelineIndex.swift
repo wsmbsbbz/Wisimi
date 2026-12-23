@@ -194,6 +194,10 @@ public enum SubtitleScrollPolicy {
         return subtitles.lastIndex(where: { position >= $0.start }) ?? 0
     }
 
+    public static func returnID(at position: TimeInterval, in subtitles: [SubtitleLine]) -> SubtitleLine.ID? {
+        returnIndex(at: position, in: subtitles).map { subtitles[$0].id }
+    }
+
     public static func shouldShowReturnToCurrentButton(
         isFollowing: Bool,
         isSubtitleListEmpty: Bool

@@ -89,6 +89,7 @@ public enum SubtitlePostProcessor {
                combinedDuration <= maxCueDuration,
                joined.count <= maxCueCharacters {
                 current = SubtitleLine(
+                    id: current.id,
                     start: current.start,
                     end: max(current.end, next.end),
                     text: joined

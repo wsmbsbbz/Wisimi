@@ -240,7 +240,8 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
                 completedChunkCount: startIndex,
                 totalChunkCount: windows.count,
                 accumulatedLines: accumulated,
-                translateToChinese: translateToChinese
+                translateToChinese: translateToChinese,
+                coveredUntil: windows[startIndex - 1].endOffset
             )
             try await onCheckpoint(skippedCheckpoint)
             onStageDetail("已跳过第 \(skippedNumber)/\(windows.count) 片 · 继续处理")
@@ -290,7 +291,8 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
                     completedChunkCount: index + 1,
                     totalChunkCount: windows.count,
                     accumulatedLines: accumulated,
-                    translateToChinese: translateToChinese
+                    translateToChinese: translateToChinese,
+                    coveredUntil: windows[index].endOffset
                 )
                 try await onCheckpoint(updatedCheckpoint)
                 await transport.clearCachedResponse(for: taskKey)
@@ -332,7 +334,9 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
             vadSegments: scanPlan.vadSegments
         )
 
-        let cleaned = preserved + segmented.filter { SubtitlePostProcessor.isMeaningfulText($0.originalText) }
+        let normalizedPreserved = SubtitleCueSegmenter.splitLongCues(preserved)
+            .filter { SubtitlePostProcessor.isMeaningfulText($0.originalText) }
+        let cleaned = normalizedPreserved + segmented.filter { SubtitlePostProcessor.isMeaningfulText($0.originalText) }
         guard !cleaned.isEmpty else {
             throw AISubtitleError.noSpeechDetected
         }
