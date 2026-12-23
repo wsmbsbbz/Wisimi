@@ -319,18 +319,31 @@ struct AISubtitleIncrementalPreviewTests {
             audioURL: dirB.appendingPathComponent("01.mp3")
         ))
 
-        // Numeric prefix "1.lrc" must NOT bleed into "10.mp3", while separator suffix "1_se.mp3" still matches.
+        // Numeric prefix must NOT bleed in either direction ("1.lrc" vs "10.mp3" OR "10.lrc" vs "1.mp3"),
+        // while suffix variants in both directions ("1_se.mp3", "01. 導入_jp.lrc") still match.
         #expect(!AISubtitleTrackMatcher.matches(
             subtitleTitle: "1.lrc",
             subtitleURL: dirA.appendingPathComponent("1.lrc"),
             audioTitle: "10.mp3",
             audioURL: dirA.appendingPathComponent("10.mp3")
         ))
+        #expect(!AISubtitleTrackMatcher.matches(
+            subtitleTitle: "10.lrc",
+            subtitleURL: dirA.appendingPathComponent("10.lrc"),
+            audioTitle: "1.mp3",
+            audioURL: dirA.appendingPathComponent("1.mp3")
+        ))
         #expect(AISubtitleTrackMatcher.matches(
             subtitleTitle: "1.lrc",
             subtitleURL: dirA.appendingPathComponent("1.lrc"),
             audioTitle: "1_se.mp3",
             audioURL: dirA.appendingPathComponent("1_se.mp3")
+        ))
+        #expect(AISubtitleTrackMatcher.matches(
+            subtitleTitle: "01. 導入_jp.lrc",
+            subtitleURL: dirA.appendingPathComponent("01. 導入_jp.lrc"),
+            audioTitle: "01. 導入.mp3",
+            audioURL: dirA.appendingPathComponent("01. 導入.mp3")
         ))
     }
 }

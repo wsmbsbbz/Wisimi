@@ -111,11 +111,11 @@ final class SubtitleTrackController {
             return (activeLines, false, false)
         }
         let previousSource = activeSource
-        let hadPreviewLines = !(previewSnapshot?.lines.isEmpty ?? true)
+        let previousAI = aiLines
         let reconciledSnapshot: AISubtitlePreviewSnapshot
-        if !hadPreviewLines, !completedAILines.isEmpty, !snapshot.lines.isEmpty {
+        if !previousAI.isEmpty, !snapshot.lines.isEmpty {
             let reconciled = SubtitleLineReconciler.reconcileIDs(
-                previous: completedAILines,
+                previous: previousAI,
                 incoming: snapshot.lines
             )
             reconciledSnapshot = AISubtitlePreviewSnapshot(
@@ -124,6 +124,7 @@ final class SubtitleTrackController {
                 trackKey: snapshot.trackKey,
                 trackID: snapshot.trackID,
                 trackTitle: snapshot.trackTitle,
+                mediaURLString: snapshot.mediaURLString,
                 kind: snapshot.kind,
                 expectsChineseTranslation: snapshot.expectsChineseTranslation,
                 lines: reconciled,
@@ -272,7 +273,7 @@ final class SubtitleTrackController {
         }
 
         if let previewSnapshot, !previewSnapshot.lines.isEmpty {
-            if case .progressiveTranslation = previewSnapshot.kind {
+            if case .progressiveTranslation(let translatedCount, _) = previewSnapshot.kind, translatedCount > 0 {
                 activeSource = .aiGenerated
             } else if !completedAILines.isEmpty {
                 activeSource = .aiGenerated

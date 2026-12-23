@@ -94,7 +94,7 @@ public enum AISubtitleUpdateEvent: Equatable, Sendable {
 
 public enum AISubtitleTrackMatcher {
     /// Directory-aware subtitle-to-audio matcher preventing cross-directory hijacks
-    /// (e.g. `SEあり/01.lrc` vs `SEなし/01.mp3`) and numeric prefix collisions (`1.lrc` vs `10.mp3`).
+    /// (e.g. `SEあり/01.lrc` vs `SEなし/01.mp3`) while delegating stem matching to `SubtitleFileNaming.matches`.
     public static func matches(
         subtitleTitle: String,
         subtitleURL: URL?,
@@ -106,27 +106,7 @@ public enum AISubtitleTrackMatcher {
             let audioDir = audioURL.deletingLastPathComponent().standardizedFileURL
             guard subDir == audioDir else { return false }
         }
-        guard SubtitleFileNaming.matches(subtitleFileName: subtitleTitle, audioFileName: audioTitle) else {
-            return false
-        }
-        guard let parsed = SubtitleFileNaming.parse(fileName: subtitleTitle) else { return false }
-        if parsed.origin == .ai { return true }
-
-        let audioStem = URL(fileURLWithPath: audioTitle).deletingPathExtension().lastPathComponent
-            .lowercased()
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let subStem = parsed.stem
-            .lowercased()
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if audioStem == subStem { return true }
-        guard audioStem.hasPrefix(subStem), subStem.count < audioStem.count else { return false }
-        let nextChar = audioStem[audioStem.index(audioStem.startIndex, offsetBy: subStem.count)]
-        // Reject numeric stem prefix bleed such as "1" matching "10".."19".
-        if subStem.last?.isASCII == true, subStem.last?.isNumber == true,
-           nextChar.isASCII, nextChar.isNumber {
-            return false
-        }
-        return true
+        return SubtitleFileNaming.matches(subtitleFileName: subtitleTitle, audioFileName: audioTitle)
     }
 }
 

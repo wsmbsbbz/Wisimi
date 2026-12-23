@@ -168,13 +168,18 @@ struct AISubtitleIncrementalIntegrationTests {
         let storage = AISubtitleStorage(directory: root.appendingPathComponent("LocalWorks", isDirectory: true))
         let queueURL = root.appendingPathComponent("queue.json")
 
-        let newCue = SubtitleLine(start: 0, end: 4, originalText: "新原文", translatedText: "新译文")
-        let engine = SteppedMultimodalEngine(steps: [([newCue], 28.0)])
+        let newCue = SubtitleLine(start: 0, end: 4, originalText: "旧原文", translatedText: "新译文")
+        let newCue2 = SubtitleLine(start: 8, end: 12, originalText: "第二片原文", translatedText: "第二片译文")
+        let engine = SteppedMultimodalEngine(steps: [
+            ([newCue], 28.0),
+            ([newCue, newCue2], 56.0)
+        ])
 
         let player = Self.makePlayer(storage: storage, defaults: defaults)
         let work = Self.makeWork(id: workID, title: "重生成作品")
         player.play(queue: [track], start: track, siblings: [track, oldSubNode], work: work)
         await player.loadTask?.value
+        let oldLine0ID = try #require(player.subtitles.first?.id)
         #expect(player.subtitles.first?.translatedText == "旧译文")
 
         let store = AISubtitleStore(
@@ -195,9 +200,15 @@ struct AISubtitleIncrementalIntegrationTests {
         // Before chunk 1 arrives, old completed AI subtitle stays visible.
         #expect(player.subtitles.first?.translatedText == "旧译文")
 
-        // Chunk 1 arrives -> switches to new live preview.
+        // Chunk 1 arrives -> switches to new live preview and preserves line 0 ID.
         await engine.releaseNext()
         try await waitUntil { player.subtitles.first?.translatedText == "新译文" }
+        #expect(player.subtitles[0].id == oldLine0ID)
+
+        // Chunk 2 arrives -> line 0 ID must NOT flip back to raw projector UUID.
+        await engine.releaseNext()
+        try await waitUntil { player.subtitles.count == 2 }
+        #expect(player.subtitles[0].id == oldLine0ID)
 
         // Cancel regeneration -> instantly reverts back to old completed AI .vtt.
         let jobID = try #require(store.jobs.first?.id)
@@ -346,6 +357,25 @@ struct AISubtitleIncrementalIntegrationTests {
         #expect(player.activeSubtitleSource == .original)
         #expect(player.availableSubtitleSources == [.original, .aiGenerated])
 
+        // Zero-translated intermediate transition must keep bundled .original active until batch 1 translates.
+        let untranslatedTransition = AISubtitlePreviewSnapshot(
+            jobID: UUID(),
+            localWorkID: workID,
+            trackKey: key,
+            trackID: audioTrack.id,
+            trackTitle: audioTrack.title,
+            mediaURLString: audioURL.absoluteString,
+            kind: .progressiveTranslation(translatedCount: 0, totalCount: 1),
+            expectsChineseTranslation: true,
+            lines: [SubtitleLine(start: 0, end: 5, text: "元のセリフ")],
+            generatedThrough: 5,
+            completedUnits: 0,
+            totalUnits: 1,
+            sequence: 2
+        )
+        player.handleSubtitleEvent(.incremental(untranslatedTransition))
+        #expect(player.activeSubtitleSource == .original)
+
         // Manually switch to AI with untranslated line & narration enabled -> Mandarin TTS must NOT speak Japanese.
         player.selectSubtitleSource(.aiGenerated)
         player.updatePlaybackProgress(position: 2.0, duration: 180, state: .playing)
@@ -360,13 +390,14 @@ struct AISubtitleIncrementalIntegrationTests {
             trackKey: key,
             trackID: audioTrack.id,
             trackTitle: audioTrack.title,
+            mediaURLString: audioURL.absoluteString,
             kind: .progressiveTranslation(translatedCount: 1, totalCount: 1),
             expectsChineseTranslation: true,
             lines: [SubtitleLine(start: 0, end: 5, originalText: "元のセリフ", translatedText: "原台词中文")],
             generatedThrough: 5,
             completedUnits: 1,
             totalUnits: 1,
-            sequence: 2
+            sequence: 3
         )
         player.handleSubtitleEvent(.incremental(trSnap))
         try await waitUntil { tts.requestedTexts.contains("原台词中文") }
@@ -380,13 +411,14 @@ struct AISubtitleIncrementalIntegrationTests {
             trackKey: key,
             trackID: audioTrack.id,
             trackTitle: audioTrack.title,
+            mediaURLString: audioURL.absoluteString,
             kind: .progressiveTranslation(translatedCount: 1, totalCount: 1),
             expectsChineseTranslation: true,
             lines: trSnap.lines,
             generatedThrough: 5,
             completedUnits: 1,
             totalUnits: 1,
-            sequence: 3
+            sequence: 4
         )
         player.handleSubtitleEvent(.incremental(trSnap2))
         #expect(player.activeSubtitleSource == .original)
