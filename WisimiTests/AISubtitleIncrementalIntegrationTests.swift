@@ -78,7 +78,7 @@ struct AISubtitleIncrementalIntegrationTests {
         let queueURL = root.appendingPathComponent("queue.json")
         let tts = RecordingTTSProvider()
 
-        let cue1 = SubtitleLine(start: 1.0, end: 6.0, originalText: "おはよう", translatedText: "早安")
+        let cue1 = SubtitleLine(start: 0.0, end: 6.0, originalText: "おはよう", translatedText: "早安")
         let cue2 = SubtitleLine(start: 10.0, end: 15.0, originalText: "元気ですか", translatedText: "你还好吗")
         let engine = SteppedMultimodalEngine(steps: [
             ([cue1], 28.0),
@@ -90,9 +90,15 @@ struct AISubtitleIncrementalIntegrationTests {
         var finalizedPreviewWasCleared = false
         let player = Self.makePlayer(storage: storage, ttsProvider: tts, defaults: defaults)
         let work = Self.makeWork(id: workID, title: "测试作品", circle: "社团")
-        player.play(queue: [track], start: track, siblings: [track], work: work)
+        player.applyRestoredPlayback(
+            context: (queue: [track], siblings: [track], index: 0),
+            work: work,
+            coverURL: nil,
+            resumePosition: 0
+        )
         await player.loadTask?.value
-        player.updatePlaybackProgress(position: 2.0, duration: 180, state: .playing)
+        player.player.replaceCurrentItem(with: nil)
+        player.updatePlaybackProgress(position: 0.0, duration: 180, state: .playing)
         player.setNarrationEnabled(true)
 
         let store = AISubtitleStore(
@@ -134,17 +140,18 @@ struct AISubtitleIncrementalIntegrationTests {
         #expect(player.narrationPlayer.currentItem === activeNarrationItem)
         #expect(player.lastNarrationWindow?.upperBound == 10.0)
 
-        // Finalize with slight 0.2s alignment shift and VTT ms rounding: narration STILL stays uninterrupted.
+        // Finalize with alignment shift and VTT round-trip (fresh UUIDs): narration STILL stays uninterrupted.
         await engine.releaseFinalize(finalLines: [
-            SubtitleLine(start: 1.2, end: 6.1, originalText: "おはよう", translatedText: "早安"),
-            SubtitleLine(start: 10.1, end: 15.0, originalText: "元気ですか", translatedText: "你还好吗")
+            SubtitleLine(start: 0.0, end: 6.2, originalText: "おはよう", translatedText: "早安"),
+            SubtitleLine(start: 10.2, end: 15.0, originalText: "元気ですか", translatedText: "你还好吗")
         ])
         try await waitUntil { store.jobs.first?.status == .completed && player.activeSubtitlePreview == nil }
-        try await waitUntil { player.subtitles.first?.start == 1.2 }
+        try await waitUntil { player.subtitles.first?.end == 6.2 }
 
         #expect(finalizedJobWasCompleted)
         #expect(finalizedPreviewWasCleared)
         #expect(player.subtitles[0].id == firstChunkID)
+        #expect(player.subtitles[1].start == 10.2)
         #expect(player.narrationPlayer.currentItem === activeNarrationItem)
         #expect(tts.requestedTexts.filter { $0 == "早安" }.count == 1)
         player.pauseCurrent()
@@ -160,7 +167,11 @@ struct AISubtitleIncrementalIntegrationTests {
         let audioURL = root.appendingPathComponent("02.mp3")
         try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: audioURL)
         let oldVTT = root.appendingPathComponent("02.ai.zh.vtt")
-        try "WEBVTT\n\n00:00.000 --> 00:05.000\n旧原文\n旧译文\n".write(to: oldVTT, atomically: true, encoding: .utf8)
+        let oldVTTContent = VTTWriter.render(
+            [SubtitleLine(start: 0, end: 5, originalText: "旧原文", translatedText: "旧译文")],
+            header: AISubtitleVTTHeader(bilingual: true, source: .asr, languageCode: "ja")
+        )
+        try oldVTTContent.write(to: oldVTT, atomically: true, encoding: .utf8)
 
         let track = try Self.makeLocalTrack(title: "02.mp3", url: audioURL)
         let oldSubNode = try Self.makeLocalTrack(title: "02.ai.zh.vtt", url: oldVTT, type: "text")
@@ -177,8 +188,14 @@ struct AISubtitleIncrementalIntegrationTests {
 
         let player = Self.makePlayer(storage: storage, defaults: defaults)
         let work = Self.makeWork(id: workID, title: "重生成作品")
-        player.play(queue: [track], start: track, siblings: [track, oldSubNode], work: work)
+        player.applyRestoredPlayback(
+            context: (queue: [track], siblings: [track, oldSubNode], index: 0),
+            work: work,
+            coverURL: nil,
+            resumePosition: 0
+        )
         await player.loadTask?.value
+        player.player.replaceCurrentItem(with: nil)
         let oldLine0ID = try #require(player.subtitles.first?.id)
         #expect(player.subtitles.first?.translatedText == "旧译文")
 
@@ -333,8 +350,14 @@ struct AISubtitleIncrementalIntegrationTests {
         let tts = RecordingTTSProvider()
         let player = Self.makePlayer(storage: storage, ttsProvider: tts, defaults: defaults)
         let work = Self.makeWork(id: workID, title: "原配作品")
-        player.play(queue: [audioTrack], start: audioTrack, siblings: [audioTrack, origSub], work: work)
+        player.applyRestoredPlayback(
+            context: (queue: [audioTrack], siblings: [audioTrack, origSub], index: 0),
+            work: work,
+            coverURL: nil,
+            resumePosition: 0
+        )
         await player.loadTask?.value
+        player.player.replaceCurrentItem(with: nil)
         #expect(player.activeSubtitleSource == .original)
 
         let key = AISubtitleKey.trackKey(for: audioTrack)
@@ -378,7 +401,7 @@ struct AISubtitleIncrementalIntegrationTests {
 
         // Manually switch to AI with untranslated line & narration enabled -> Mandarin TTS must NOT speak Japanese.
         player.selectSubtitleSource(.aiGenerated)
-        player.updatePlaybackProgress(position: 2.0, duration: 180, state: .playing)
+        player.updatePlaybackProgress(position: 0.0, duration: 180, state: .playing)
         player.setNarrationEnabled(true)
         try await Task.sleep(for: .milliseconds(80))
         #expect(tts.requestedTexts.isEmpty)
@@ -547,6 +570,10 @@ private final class RecordingTTSProvider: TTSProviderSynthesizing, @unchecked Se
 
     func synthesize(_ request: TTSSynthesisRequest, credential _: String?, to outputURL: URL) async throws {
         requestedTexts.append(request.text)
-        try Data(contentsOf: TestFixtures.silenceMP3URL).write(to: outputURL)
+        try FileManager.default.createDirectory(
+            at: outputURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data(contentsOf: TestFixtures.silenceMP3URL).write(to: outputURL, options: .atomic)
     }
 }
