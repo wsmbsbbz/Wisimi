@@ -446,7 +446,7 @@ extension AISubtitleStore {
                 audioURL: track.playbackURL
             ) { return true }
             return false
-        })
+        }, emitRevert: false)
         if let parsed = SubtitleFileNaming.parse(fileName: track.title), parsed.origin == .ai {
             if let fileURL = track.downloadSourceURL ?? track.playbackURL, fileURL.isFileURL {
                 try await storage.removeSubtitleFile(at: fileURL)
@@ -464,7 +464,7 @@ extension AISubtitleStore {
         cancelJobs(matching: { $0.localWorkID == id && (trackID == nil || $0.trackID == trackID) })
     }
 
-    private func cancelJobs(matching predicate: (AISubtitleJob) -> Bool) {
+    private func cancelJobs(matching predicate: (AISubtitleJob) -> Bool, emitRevert: Bool = true) {
         var cancelledActive = false
         var removedJobs: [AISubtitleJob] = []
         jobs.removeAll { job in
@@ -491,14 +491,16 @@ extension AISubtitleStore {
             }
         }
         persistQueue()
-        for removed in removedJobs {
-            onSubtitleEvent?(.reverted(
-                localWorkID: removed.localWorkID,
-                trackID: removed.trackID,
-                trackKey: removed.trackKey,
-                trackTitle: removed.trackTitle,
-                mediaURLString: removed.existingSubtitleURLString ?? removed.audioURLString
-            ))
+        if emitRevert {
+            for removed in removedJobs {
+                onSubtitleEvent?(.reverted(
+                    localWorkID: removed.localWorkID,
+                    trackID: removed.trackID,
+                    trackKey: removed.trackKey,
+                    trackTitle: removed.trackTitle,
+                    mediaURLString: removed.existingSubtitleURLString ?? removed.audioURLString
+                ))
+            }
         }
         if cancelledActive {
             startProcessingIfNeeded()
