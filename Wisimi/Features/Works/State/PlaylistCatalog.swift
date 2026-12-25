@@ -5,6 +5,9 @@ import Observation
 @Observable
 final class PlaylistCatalog {
     private(set) var playlists: [PlaylistSummary] = []
+    private(set) var pagination: WorksPagination?
+    private(set) var currentPage = 1
+    private(set) var isLoadingMore = false
     var selectedID: String?
     private let client: ASMRClient
     private var generation = UUID()
@@ -15,21 +18,50 @@ final class PlaylistCatalog {
         playlists.first { $0.id == selectedID }
     }
 
+    var hasMore: Bool {
+        guard let pagination else { return false }
+        return currentPage < pagination.totalPages
+    }
+
     func reset() {
         generation = UUID()
         playlists = []
+        pagination = nil
+        currentPage = 1
+        isLoadingMore = false
         selectedID = nil
     }
 
     func ensureSelection(token: String) async throws -> String {
         let id = generation
         if let selectedPlaylist { return selectedPlaylist.id }
-        let response = try await client.fetchPlaylists(token: token)
+        let response = try await client.fetchPlaylists(page: 1, token: token)
         try checkActive(id)
         playlists = response.playlists
+        pagination = response.pagination
+        currentPage = response.pagination.currentPage
         guard let first = playlists.first else { throw ASMRClientError.noPlaylists }
         selectedID = first.id
         return first.id
+    }
+
+    func loadMore(token: String) async throws {
+        guard hasMore, !isLoadingMore else { return }
+        let id = generation
+        let nextPage = currentPage + 1
+        isLoadingMore = true
+        defer {
+            if generation == id {
+                isLoadingMore = false
+            }
+        }
+        let response = try await client.fetchPlaylists(page: nextPage, token: token)
+        try checkActive(id)
+        let existingIDs = Set(playlists.map(\.id))
+        let incoming = response.playlists.filter { !existingIDs.contains($0.id) }
+        playlists.append(contentsOf: incoming)
+        pagination = response.pagination
+        currentPage = response.pagination.currentPage
     }
 
     func save(id: String?, name: String, privacy: Int, description: String, token: String) async throws -> PlaylistSummary {

@@ -14,7 +14,7 @@ struct AudioPlayerIntegrationTests {
         return WorkAudioPlayer(source: source, narrationSettings: AINarrationSettings())
     }
 
-    @Test func subtitleParsingAndPrefetchIndices() throws {
+    @Test func subtitleParsingAndPrefetchIndices() async throws {
         let vtt = """
         WEBVTT
 
@@ -46,6 +46,28 @@ struct AudioPlayerIntegrationTests {
         let context = WorkAudioPlayer.playbackContext(for: "b", in: tracks)
         #expect(context?.queue.count == 2)
         #expect(context?.index == 1)
+
+        // SubtitleTrackController preserves AISubtitleVTTHeader via parseDocument
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("vtt-header-ctrl-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let header = AISubtitleVTTHeader(bilingual: true, source: .translate, languageCode: "ja", degradedCount: 2)
+        let rendered = VTTWriter.render(
+            [SubtitleLine(start: 0, end: 2, originalText: "おはよう", translatedText: "早安")],
+            header: header
+        )
+        let subURL = tempDir.appendingPathComponent("01.ai.zh.vtt")
+        try Data(rendered.utf8).write(to: subURL)
+        let audioNode = TrackNode(type: "audio", title: "01.mp3", hash: "a1", duration: 10, children: nil, mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil)
+        let subNode = TrackNode(type: "text", title: "01.ai.zh.vtt", hash: "s1", duration: nil, children: nil, mediaStreamUrl: subURL.absoluteString, mediaDownloadUrl: subURL.absoluteString, size: nil)
+        let controller = SubtitleTrackController(
+            source: WorkSource(client: ASMRClient(), library: LocalWorkLibrary(directory: tempDir, requiresSecurityScope: false)),
+            storage: AISubtitleStorage(directory: tempDir)
+        )
+        let loaded = await controller.load(track: audioNode, siblings: [audioNode, subNode], localWorkID: nil)
+        #expect(loaded.count == 1)
+        #expect(controller.activeSource == .aiGenerated)
+        #expect(controller.activeHeader == header)
     }
 
     @Test func scheduledCutoffDoesNotRetainPlayer() async throws {

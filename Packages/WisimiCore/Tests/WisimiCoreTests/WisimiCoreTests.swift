@@ -13,7 +13,7 @@ struct WisimiCoreTests {
         return dir
     }
 
-    @Test func subtitleParserVTTAndLRC() {
+    @Test func subtitleParserVTTAndLRC() throws {
         let header = AISubtitleVTTHeader(bilingual: true, source: .asr, languageCode: "ja", degradedCount: 1)
         let lines = [
             SubtitleLine(
@@ -28,6 +28,8 @@ struct WisimiCoreTests {
         let rendered = VTTWriter.render(lines, header: header)
         let parsed = SubtitleParser.parseDocument(rendered)
         #expect(parsed.header == header)
+        #expect(parsed.header?.badgeSummary == "AI 听译 · JA · 1 句保留原文")
+        #expect(AISubtitleVTTHeader(bilingual: true, source: .translate, languageCode: "ja").badgeSummary == "AI 翻译 · JA")
         #expect(parsed.lines.count == 2)
         #expect(parsed.lines[0].isBilingual)
         #expect(parsed.lines[0].displayText(for: .originalOnly) == "おやすみなさい（小声）")
@@ -38,6 +40,13 @@ struct WisimiCoreTests {
         let parsedLRC = SubtitleParser.parse(lrc)
         #expect(parsedLRC.count == 2)
         #expect(parsedLRC[0].end == 3.0)
+
+        let lrcMillis = "[00:01.250]first\n[01:02.345]second\n[999999999999999999:00.00]overflow"
+        let parsedLRCMillis = SubtitleParser.parse(lrcMillis)
+        try #require(parsedLRCMillis.count == 2)
+        #expect(abs(parsedLRCMillis[0].start - 1.25) < 0.0001)
+        #expect(abs(parsedLRCMillis[0].end - 62.345) < 0.0001)
+        #expect(abs(parsedLRCMillis[1].start - 62.345) < 0.0001)
 
         #expect(SubtitleDisplayMode.bilingual.next == .chineseOnly)
         #expect(SubtitleDisplayMode.chineseOnly.next == .originalOnly)

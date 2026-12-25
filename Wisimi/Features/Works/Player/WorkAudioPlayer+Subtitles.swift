@@ -15,7 +15,8 @@ extension WorkAudioPlayer {
             lines: updated,
             sources: subtitleController.availableSources,
             active: subtitleController.activeSource,
-            preview: subtitleController.previewSnapshot
+            preview: subtitleController.previewSnapshot,
+            header: subtitleController.activeHeader
         )
         updateSubtitle()
         stopNarration(clearLast: true)
@@ -137,7 +138,8 @@ extension WorkAudioPlayer {
             lines: lines,
             sources: subtitleController.availableSources,
             active: subtitleController.activeSource,
-            preview: subtitleController.previewSnapshot
+            preview: subtitleController.previewSnapshot,
+            header: subtitleController.activeHeader
         )
         updateSubtitle()
 

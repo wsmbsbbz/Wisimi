@@ -141,6 +141,34 @@ struct LocalLibraryAndDownloadTests {
         #expect(throws: (any Error).self) {
             _ = try TrackTextDecoder.decode(Data(repeating: 65, count: 16), maxBytes: 8)
         }
+        // Invalid byte sequences must throw rather than silently returning ""
+        let invalidBytes = Data([0x80, 0x81, 0xC0, 0xAF, 0xF5, 0xFE, 0xFF, 0x80])
+        #expect(throws: (any Error).self) {
+            _ = try TrackTextDecoder.decode(invalidBytes)
+        }
+        // Data.load enforces maxBytes for local files before reading unbounded content
+        let oversizedFile = files.temporaryDirectory.appendingPathComponent("oversized-\(UUID().uuidString).txt")
+        defer { try? files.removeItem(at: oversizedFile) }
+        try Data(repeating: 65, count: 64).write(to: oversizedFile)
+        do {
+            _ = try await Data.load(from: oversizedFile, maxBytes: 16)
+            Issue.record("Expected DataLoadError.fileTooLarge")
+        } catch let error as DataLoadError {
+            #expect(error == .fileTooLarge(limitBytes: 16))
+        }
+        // Data.loadRemote cancels and throws when remote payload exceeds maxBytes
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [HTTPStub.self]
+        let boundedSession = URLSession(configuration: config)
+        let previousRespond = HTTPStub.respond
+        defer { HTTPStub.respond = previousRespond }
+        HTTPStub.respond = { _ in (200, String(repeating: "A", count: 64)) }
+        do {
+            _ = try await Data.load(from: URL(string: "https://example.com/big.txt")!, session: boundedSession, maxBytes: 16)
+            Issue.record("Expected DataLoadError.fileTooLarge for remote response")
+        } catch let error as DataLoadError {
+            #expect(error == .fileTooLarge(limitBytes: 16))
+        }
 
         let metadataURL = original.appendingPathComponent("wisimi.json")
         try Data(#"{"title":"注册标题","circle":"本地社团","duration":120,"rating":4.5,"sales":12,"catalogCode":"TEST-7","tags":["雨声","雨声"],"voiceActors":["测试声优"],"cover":"Track 2/封面.png"}"#.utf8).write(to: metadataURL)
@@ -882,10 +910,12 @@ struct LocalLibraryAndDownloadTests {
         let after = try Data(contentsOf: validDir.appendingPathComponent("index.json"))
         #expect(before == after)
 
-        // Removing the last entry removes the work directory cleanly.
-        store.remove([entry.id])
+        // Removing the last entry removes the work directory cleanly and returns removed IDs.
+        let removedIDs = store.remove([entry.id])
+        #expect(removedIDs == [entry.id])
         #expect(store.works.isEmpty && store.entries.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: validDir.path))
+        #expect(store.removeWork(localWorkID: validID))
     }
 
     enum Relocation: CaseIterable {

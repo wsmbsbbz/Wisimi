@@ -34,6 +34,24 @@ struct TTSTests {
         #expect(!TTSCache.containsValidAudio(at: invalidAudio))
         TTSCache.removeIfInvalid(at: invalidAudio)
         #expect(!FileManager.default.fileExists(atPath: invalidAudio.path))
+
+        // Cache pruning evicts oldest .mp3 files beyond maxFiles
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("tts-prune-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: cacheDir) }
+        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        for index in 0..<4 {
+            let file = cacheDir.appendingPathComponent("item-\(index).mp3")
+            try? Data(repeating: UInt8(index), count: 16).write(to: file)
+            try? FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: Double(1000 + index))],
+                ofItemAtPath: file.path
+            )
+        }
+        TTSCache.pruneIfNeeded(in: cacheDir, maxBytes: 1_000_000, maxFiles: 2)
+        #expect(!FileManager.default.fileExists(atPath: cacheDir.appendingPathComponent("item-0.mp3").path))
+        #expect(!FileManager.default.fileExists(atPath: cacheDir.appendingPathComponent("item-1.mp3").path))
+        #expect(FileManager.default.fileExists(atPath: cacheDir.appendingPathComponent("item-2.mp3").path))
+        #expect(FileManager.default.fileExists(atPath: cacheDir.appendingPathComponent("item-3.mp3").path))
     }
 
     @Test func edgeOnlineTTSAndSignature() {
@@ -135,6 +153,18 @@ struct TTSTests {
             _ = try await cancelled.value
             Issue.record("Cancelled request must fail")
         } catch is CancellationError {}
+
+        // Transient transport error must NOT be negative-cached for the whole session
+        edge.invalidAudio = false
+        edge.failures = [TTSSynthesisError.transport]
+        do {
+            _ = try await synthesis.audio(for: request("transient-retry"))
+            Issue.record("Expected transient transport error")
+        } catch let error as TTSSynthesisError {
+            #expect(error == .transport)
+        }
+        let recovered = try await synthesis.audio(for: request("transient-retry"))
+        #expect(TTSCache.containsValidAudio(at: recovered.url))
     }
 
     @Test func ttsMixSettings() throws {

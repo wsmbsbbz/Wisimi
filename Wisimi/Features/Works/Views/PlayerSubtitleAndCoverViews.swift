@@ -115,6 +115,7 @@ struct SubtitleListView: View {
                 SubtitleToolbarView(
                     availableSources: player.availableSubtitleSources,
                     activeSource: player.activeSubtitleSource,
+                    header: player.activeSubtitleHeader,
                     canTranslateOriginal: !player.hasBilingualSubtitles
                         && player.activeSubtitleSource == .original
                         && localTrackJob == nil,
@@ -401,6 +402,7 @@ struct SubtitleListView: View {
 struct SubtitleToolbarView: View {
     let availableSources: [SubtitleSourceKind]
     let activeSource: SubtitleSourceKind
+    let header: AISubtitleVTTHeader?
     let canTranslateOriginal: Bool
     let isVisible: Bool
     let onSelectSource: (SubtitleSourceKind) -> Void
@@ -412,14 +414,23 @@ struct SubtitleToolbarView: View {
     static func shouldShow(for player: WorkAudioPlayer, hasActiveJob: Bool = false) -> Bool {
         guard player.workReference?.localID != nil, !player.subtitles.isEmpty else { return false }
         return player.availableSubtitleSources.count > 1
+            || player.activeSubtitleHeader != nil
             || (!hasActiveJob && !player.hasBilingualSubtitles && player.activeSubtitleSource == .original)
     }
 
     var body: some View {
         if isVisible {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 sourceControls
                 Spacer(minLength: 4)
+                if let header {
+                    Text(header.badgeSummary)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .accessibilityIdentifier("subtitle-vtt-metadata")
+                }
                 modeOrTranslateControls
             }
             .padding(.horizontal, 14)

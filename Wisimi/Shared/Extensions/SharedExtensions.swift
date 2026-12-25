@@ -1,18 +1,193 @@
 import Foundation
+import os
+
+nonisolated enum DataLoadError: LocalizedError, Equatable {
+    case fileTooLarge(limitBytes: Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .fileTooLarge(let limitBytes):
+            if limitBytes >= 1_000_000 {
+                return "文件超过 \(limitBytes / 1_000_000) MB，暂不支持加载。"
+            }
+            return "文件超过 \(max(limitBytes / 1_000, 1)) KB，暂不支持加载。"
+        }
+    }
+}
 
 extension Data {
-    /// Loads bytes from a local file URL off the main actor or from an HTTP(S) URL with status validation.
-    nonisolated static func load(from url: URL, session: URLSession = .shared) async throws -> Data {
+    /// Loads bytes from a local file URL off the main actor or from an HTTP(S) URL with status validation and optional byte cap.
+    nonisolated static func load(
+        from url: URL,
+        session: URLSession = .shared,
+        maxBytes: Int? = nil
+    ) async throws -> Data {
         if url.isFileURL {
             return try await Task.detached(priority: .userInitiated) {
-                try Data(contentsOf: url, options: .mappedIfSafe)
+                if let maxBytes {
+                    let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    if let size, size > maxBytes {
+                        throw DataLoadError.fileTooLarge(limitBytes: maxBytes)
+                    }
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    let readLimit = maxBytes == Int.max ? Int.max : maxBytes + 1
+                    let data = try handle.read(upToCount: readLimit) ?? Data()
+                    guard data.count <= maxBytes else {
+                        throw DataLoadError.fileTooLarge(limitBytes: maxBytes)
+                    }
+                    return data
+                }
+                return try Data(contentsOf: url, options: .mappedIfSafe)
             }.value
         }
-        let (data, response) = try await session.data(from: url)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
+        return try await loadRemote(from: url, session: session, maxBytes: maxBytes) { status in
+            URLError(status == 401 ? .userAuthenticationRequired : .badServerResponse)
         }
-        return data
+    }
+
+    nonisolated static func loadRemote(
+        from url: URL,
+        session: URLSession,
+        maxBytes: Int?,
+        statusError: @Sendable @escaping (Int) -> Error
+    ) async throws -> Data {
+        let config = session.configuration.copy() as? URLSessionConfiguration ?? .default
+        let loader = BoundedRemoteDataLoader(
+            maxBytes: maxBytes,
+            statusError: statusError
+        )
+        return try await loader.load(from: url, configuration: config)
+    }
+}
+
+nonisolated private struct LoaderState: Sendable {
+    var buffer = Data()
+    var continuation: CheckedContinuation<Data, Error>?
+    var activeTask: URLSessionDataTask?
+    var finished = false
+}
+
+nonisolated private final class BoundedRemoteDataLoader: NSObject, URLSessionDataDelegate {
+    private let maxBytes: Int?
+    private let statusError: @Sendable (Int) -> Error
+    private let state = OSAllocatedUnfairLock(initialState: LoaderState())
+
+    init(
+        maxBytes: Int?,
+        statusError: @Sendable @escaping (Int) -> Error
+    ) {
+        self.maxBytes = maxBytes
+        self.statusError = statusError
+    }
+
+    func load(from url: URL, configuration: URLSessionConfiguration) async throws -> Data {
+        let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let task = session.dataTask(with: url)
+                let alreadyFinished = state.withLock { current in
+                    if current.finished {
+                        return true
+                    }
+                    current.continuation = continuation
+                    current.activeTask = task
+                    return false
+                }
+                if alreadyFinished {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                task.resume()
+            }
+        } onCancel: {
+            let task = state.withLock { $0.activeTask }
+            task?.cancel()
+            complete(with: .failure(CancellationError()))
+        }
+    }
+
+    private func complete(with result: Result<Data, Error>) {
+        let cont: CheckedContinuation<Data, Error>? = state.withLock { current in
+            guard !current.finished else { return nil }
+            current.finished = true
+            current.buffer = Data()
+            let saved = current.continuation
+            current.continuation = nil
+            current.activeTask = nil
+            return saved
+        }
+        cont?.resume(with: result)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            complete(with: .failure(URLError(.badServerResponse)))
+            return
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            completionHandler(.cancel)
+            complete(with: .failure(statusError(http.statusCode)))
+            return
+        }
+        if let maxBytes, response.expectedContentLength > Int64(maxBytes) {
+            completionHandler(.cancel)
+            complete(with: .failure(DataLoadError.fileTooLarge(limitBytes: maxBytes)))
+            return
+        }
+        if let maxBytes, response.expectedContentLength > 0 {
+            let reserve = Swift.min(Int(response.expectedContentLength), maxBytes)
+            state.withLock { current in
+                current.buffer.reserveCapacity(reserve)
+            }
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let exceeded: Bool = state.withLock { current in
+            guard !current.finished else { return false }
+            if let maxBytes, current.buffer.count + data.count > maxBytes {
+                return true
+            }
+            current.buffer.append(data)
+            return false
+        }
+        if exceeded, let maxBytes {
+            dataTask.cancel()
+            complete(with: .failure(DataLoadError.fileTooLarge(limitBytes: maxBytes)))
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            complete(with: .failure(error))
+            return
+        }
+        let contAndData: (CheckedContinuation<Data, Error>, Data)? = state.withLock { current in
+            guard !current.finished, let cont = current.continuation else { return nil }
+            current.finished = true
+            let result = current.buffer
+            current.buffer = Data()
+            current.continuation = nil
+            current.activeTask = nil
+            return (cont, result)
+        }
+        if let (cont, data) = contAndData {
+            cont.resume(returning: data)
+        }
     }
 }
 

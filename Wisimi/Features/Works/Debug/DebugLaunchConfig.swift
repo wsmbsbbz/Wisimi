@@ -13,6 +13,10 @@ struct DebugLaunchConfig {
 
     var isWorkActionsPreview: Bool {
         screen == "work-actions"
+            || screen == "model-picker-error"
+            || screen == "preview-text"
+            || screen == "preview-image"
+            || screen == "playlist-retry"
     }
 
     func makeClient() -> ASMRClient {

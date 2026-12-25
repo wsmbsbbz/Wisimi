@@ -434,6 +434,22 @@ struct AISubtitleQueueStateTests {
         // When no failed jobs exist in workB, retryFailed returns false
         #expect(!AISubtitleQueueReducer.retryFailed(in: &retryJobs, localWorkID: workB, defaultCloudMultimodalOptions: newMM, defaultCloudTranslationOptions: newTR))
 
+        // retryFailed preserves progress on translateExistingSubtitle and clears stale skipIndex
+        var translateJob = buildJob(
+            workID: workA,
+            trackID: "tr-1",
+            mode: .translateExistingSubtitle,
+            asr: .appleOffline,
+            translationEngine: .cloudAI,
+            status: .failed,
+            progress: 0.45
+        )
+        translateJob.skipIndex = 3
+        var translateQueue = [translateJob]
+        #expect(AISubtitleQueueReducer.retryFailed(in: &translateQueue, localWorkID: workA))
+        #expect(translateQueue[0].progress == 0.45)
+        #expect(translateQueue[0].skipIndex == nil)
+
         // resumeJob refreshes both multimodal & translation options and refreshes same-work queued siblings
         var singleResumeJobs = [
             buildJob(workID: workA, trackID: "1", status: .paused, pauseReason: .userInitiated, progress: 0.74),

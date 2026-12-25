@@ -62,7 +62,9 @@ final class TTSCoordinator {
                 } catch {
                     if id == generation {
                         jobs[key] = nil
-                        if !(error is CancellationError), !Task.isCancelled { results[key] = .failure(error) }
+                        if Self.shouldCacheFailure(error) {
+                            results[key] = .failure(error)
+                        }
                     }
                     throw error
                 }
@@ -98,7 +100,7 @@ final class TTSCoordinator {
 
     private func generate(_ request: TTSSynthesisRequest, generation id: UUID) async throws -> URL {
         let url = TTSCache.url(for: request, directory: cacheDirectory)
-        let temporary = url.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).mp3")
+        let temporary = url.deletingLastPathComponent().appendingPathComponent("\(UUID().uuidString).tmp")
         defer { try? FileManager.default.removeItem(at: temporary) }
         try await edge.synthesize(request, to: temporary)
         try checkActive(id)
@@ -107,7 +109,24 @@ final class TTSCoordinator {
         }
         if let existing = cached(request) { return existing }
         try FileManager.default.moveItem(at: temporary, to: url)
+        let targetDirectory = cacheDirectory
+        Task.detached(priority: .utility) {
+            TTSCache.pruneIfNeeded(in: targetDirectory)
+        }
         return url
+    }
+
+    private static func shouldCacheFailure(_ error: Error) -> Bool {
+        if error is CancellationError || Task.isCancelled { return false }
+        if let ttsError = error as? TTSSynthesisError {
+            switch ttsError {
+            case .unsupportedConfiguration, .invalidResponse, .emptyAudio:
+                return true
+            case .timeout, .transport:
+                return false
+            }
+        }
+        return false
     }
 
     private func checkActive(_ id: UUID) throws {

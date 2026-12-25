@@ -140,18 +140,39 @@ struct AIModelCatalogServiceTests {
         }
         """
 
-        // Failure with no cache returns empty list cleanly
+        // Failure with no cache throws explicit AIModelCatalogError instead of returning empty list
         CatalogHTTPStub.setHandler { _ in (503, Data()) }
         let service = AIModelCatalogService(session: Self.makeSession(), cacheDirectory: tempDir, ttl: 3600)
         #expect(await service.cachedModels().isEmpty)
-        #expect(await service.loadModels().isEmpty)
+        do {
+            _ = try await service.fetchModels()
+            Issue.record("Expected HTTP 503 error")
+        } catch let error as AIModelCatalogError {
+            #expect(error == .httpStatus(503))
+        }
+
+        CatalogHTTPStub.setHandler { _ in (401, Data()) }
+        do {
+            _ = try await service.fetchModels()
+            Issue.record("Expected HTTP 401 error")
+        } catch let error as AIModelCatalogError {
+            #expect(error == .unauthorized(401))
+        }
+
+        CatalogHTTPStub.setHandler { _ in (200, Data("not-json".utf8)) }
+        do {
+            _ = try await service.fetchModels()
+            Issue.record("Expected invalidResponse error")
+        } catch let error as AIModelCatalogError {
+            #expect(error == .invalidResponse)
+        }
 
         // Successful fetch stores memory and disk cache for OpenRouter
         CatalogHTTPStub.setHandler { request in
             #expect(request.url?.absoluteString == "https://openrouter.ai/api/v1/models")
             return (200, Data(envelopeJSON.utf8))
         }
-        let fetched = await service.loadModels()
+        let fetched = try await service.fetchModels()
         #expect(fetched.count == 1)
         #expect(fetched[0].id == "google/gemini-3.8-flash")
         #expect(fetched[0].supportsAudioInput)
@@ -161,16 +182,19 @@ struct AIModelCatalogServiceTests {
         let cachedService = AIModelCatalogService(session: Self.makeSession(), cacheDirectory: tempDir, ttl: 3600)
         let diskModels = await cachedService.cachedModels()
         #expect(diskModels == fetched)
-        let loadedFromCache = await cachedService.loadModels(forceRefresh: false)
+        let loadedFromCache = try await cachedService.fetchModels(forceRefresh: false)
         #expect(loadedFromCache == fetched)
 
-        // Force refresh on failure still falls back to cached models
-        let fallbackOnFailure = await cachedService.loadModels(forceRefresh: true)
-        #expect(fallbackOnFailure == fetched)
+        // Force refresh on failure surfaces the error while cachedModels retains last good snapshot
+        do {
+            _ = try await cachedService.fetchModels(forceRefresh: true)
+            Issue.record("Expected URLError on forced refresh while offline")
+        } catch is URLError {}
+        #expect(await cachedService.cachedModels() == fetched)
 
         // Custom OpenAI-compatible profile without API key skips network and stays isolated from OpenRouter cache
         let customProfile = try AIProviderProfile.customOpenAI(baseURLString: "https://relay.example.com/v1")
-        #expect(await cachedService.loadModels(for: customProfile, apiKey: nil).isEmpty)
+        #expect(try await cachedService.fetchModels(for: customProfile, apiKey: nil).isEmpty)
 
         // Minimal OpenAI /models JSON decodes cleanly with Authorization header
         let minimalJSON = """
@@ -181,7 +205,7 @@ struct AIModelCatalogServiceTests {
             #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer relay-key")
             return (200, Data(minimalJSON.utf8))
         }
-        let customModels = await cachedService.loadModels(for: customProfile, apiKey: "relay-key")
+        let customModels = try await cachedService.fetchModels(for: customProfile, apiKey: "relay-key")
         #expect(customModels.map(\.id) == ["deepseek-chat", "gpt-4o"])
         #expect(customModels[0].name == "deepseek-chat")
         #expect(customModels[0].supportsTextChat)

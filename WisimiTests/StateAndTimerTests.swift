@@ -192,6 +192,22 @@ struct StateAndTimerTests {
         browser.mode = .latest
         await browser.reload(token: nil, recommenderUUID: nil)
         #expect(browser.page.errorMessage != nil && !browser.page.isLoading)
+
+        // PlaylistCatalog supports pagination beyond 20 playlists with deduplication
+        HTTPStub.respond = { request in
+            let page = request.url?.query?.contains("page=2") == true ? 2 : 1
+            let json = page == 1
+                ? #"{"playlists":[{"id":"p1","name":"列表 1","privacy":0,"description":"","works_count":1,"exist":false}],"pagination":{"currentPage":1,"pageSize":1,"totalCount":2}}"#
+                : #"{"playlists":[{"id":"p1","name":"列表 1","privacy":0,"description":"","works_count":1,"exist":false},{"id":"p2","name":"列表 2","privacy":0,"description":"","works_count":3,"exist":false}],"pagination":{"currentPage":2,"pageSize":1,"totalCount":2}}"#
+            return (200, json)
+        }
+        catalog.reset()
+        _ = try await catalog.ensureSelection(token: "test")
+        #expect(catalog.playlists.map(\.id) == ["p1"])
+        #expect(catalog.hasMore)
+        try await catalog.loadMore(token: "test")
+        #expect(catalog.playlists.map(\.id) == ["p1", "p2"])
+        #expect(!catalog.hasMore)
     }
 
     @Test func workDetailPageState() async {
@@ -255,6 +271,22 @@ struct StateAndTimerTests {
         #expect(state.errorMessage == URLError(.notConnectedToInternet).userFacingMessage)
         let decodingFailure = DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "bad"))
         #expect(decodingFailure.userFacingMessage == "服务器返回的数据无法识别，请稍后重试")
+
+        // ASMRClient preserves HTTP status: 401 vs 500 produce distinct messages
+        HTTPStub.respond = { _ in (401, "{}") }
+        do {
+            _ = try await makeStubClient().fetchFavorites(page: 1, token: "expired")
+            Issue.record("Expected 401 error")
+        } catch {
+            #expect(error.localizedDescription.contains("登录"))
+        }
+        HTTPStub.respond = { _ in (503, "{}") }
+        do {
+            _ = try await makeStubClient().fetchWorks(page: 1)
+            Issue.record("Expected 503 error")
+        } catch {
+            #expect(error.localizedDescription.contains("503"))
+        }
         HTTPStub.respond = { _ in (200, Self.mutationJSON) }
         await state.toggle(state.playlists[0], token: "test")
         #expect(!state.playlists[0].exist && state.errorMessage == nil)

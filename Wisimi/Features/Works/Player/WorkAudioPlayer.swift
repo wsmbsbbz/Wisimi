@@ -71,6 +71,7 @@ final class WorkAudioPlayer {
     private(set) var activeSubtitleSource: SubtitleSourceKind = .original
     private(set) var availableSubtitleSources: [SubtitleSourceKind] = []
     private(set) var activeSubtitlePreview: AISubtitlePreviewSnapshot?
+    private(set) var activeSubtitleHeader: AISubtitleVTTHeader?
     private(set) var narrationState: NarrationState = .off
     private(set) var isNarrationEnabled: Bool
 
@@ -408,12 +409,14 @@ final class WorkAudioPlayer {
         lines: [SubtitleLine],
         sources: [SubtitleSourceKind],
         active: SubtitleSourceKind,
-        preview: AISubtitlePreviewSnapshot? = nil
+        preview: AISubtitlePreviewSnapshot? = nil,
+        header: AISubtitleVTTHeader? = nil
     ) {
         subtitles = lines
         availableSubtitleSources = sources
         activeSubtitleSource = active
         activeSubtitlePreview = preview
+        activeSubtitleHeader = header
     }
 
     #if DEBUG
@@ -497,6 +500,7 @@ final class WorkAudioPlayer {
         availableSubtitleSources = []
         activeSubtitleSource = .original
         activeSubtitlePreview = nil
+        activeSubtitleHeader = nil
         subtitleLoadGeneration &+= 1
         subtitleController.reset()
         playbackError = nil

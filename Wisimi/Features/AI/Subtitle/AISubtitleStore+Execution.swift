@@ -220,9 +220,17 @@ extension AISubtitleStore {
         try Task.checkCancellation()
         let (localWorkID, trackKey) = (job.localWorkID, job.trackKey)
         let completed = checkpoint?.completedChunkCount ?? 0
-        if let target = job.skipIndex, completed < target { throw AISubtitleError.transcriptionFailed("缺少跳过位置之前的断点") }
+        let skipNextChunk = resolveSkipFlag(for: id, target: job.skipIndex, completed: completed)
+        let shouldSkip: Bool
+        switch skipNextChunk {
+        case .skip:
+            shouldSkip = true
+        case .none:
+            shouldSkip = false
+        case .missingCheckpoint:
+            throw AISubtitleError.transcriptionFailed("缺少跳过位置之前的断点，请重试")
+        }
         let runID = activeRunID
-        let skipNextChunk = job.skipIndex == completed
         let projector = CloudPreviewProjector()
         return try await multimodalEngine.generateSubtitles(
             audioURL: audioURL,
@@ -231,7 +239,7 @@ extension AISubtitleStore {
             options: job.multimodalOptions,
             context: workContext,
             checkpoint: checkpoint,
-            skipNextChunk: skipNextChunk,
+            skipNextChunk: shouldSkip,
             onStageDetail: { [weak self] detail in
                 guard !Task.isCancelled, let self, self.activeRunID == runID, self.activeJobID == id else { return }
                 self.updateJob(id) { current in
@@ -248,6 +256,9 @@ extension AISubtitleStore {
                 let snapshot = await projector.project(checkpoint: updated, job: job, sequence: sequence)
                 let stageDetail = "已完成 \(updated.completedChunkCount)/\(updated.totalChunkCount) 片 · 已出 \(snapshot.lines.count) 条"
                 await MainActor.run { [weak self] in
+                    if shouldSkip, updated.completedChunkCount > completed {
+                        self?.updateJob(id) { $0.skipIndex = nil }
+                    }
                     self?.publishLivePreview(snapshot, jobID: id, runID: runID, stageDetail: stageDetail)
                 }
             },
@@ -402,16 +413,23 @@ extension AISubtitleStore {
             ? cloudTranslator
             : appleTranslator
         let completed = translationCheckpoint?.completedCount ?? 0
-        if let target = job.skipIndex, completed < target { throw AISubtitleError.transcriptionFailed("缺少跳过位置之前的断点") }
+        let shouldSkip: Bool
+        switch resolveSkipFlag(for: id, target: job.skipIndex, completed: completed) {
+        case .skip:
+            shouldSkip = true
+        case .none:
+            shouldSkip = false
+        case .missingCheckpoint:
+            throw AISubtitleError.transcriptionFailed("缺少跳过位置之前的断点，请重试")
+        }
         let runID = activeRunID
-        let skipNextUnit = job.skipIndex == completed
         storeTranslationSources(sourceLines, for: id)
         let result = try await engine.translate(
             sourceLines,
             sourceLanguage: job.sourceLanguage,
             options: job.translationOptions,
             checkpoint: translationCheckpoint,
-            skipNextUnit: skipNextUnit,
+            skipNextUnit: shouldSkip,
             onCheckpoint: { [weak self, storage] updated in
                 try await storage.saveTranslationCheckpoint(updated, for: localWorkID, trackKey: trackKey)
                 Self.logDebug("字幕翻译进度：\(updated.completedCount)/\(updated.totalCount)")
@@ -424,6 +442,9 @@ extension AISubtitleStore {
                 )
                 let stageDetail = "已翻译 \(updated.completedCount)/\(updated.totalCount) 句"
                 await MainActor.run { [weak self] in
+                    if shouldSkip, updated.completedCount > completed {
+                        self?.updateJob(id) { $0.skipIndex = nil }
+                    }
                     self?.publishLivePreview(snapshot, jobID: id, runID: runID, stageDetail: stageDetail)
                 }
             },
@@ -489,6 +510,7 @@ extension AISubtitleStore {
             $0.status = .completed
             $0.progress = 1.0
             $0.stageDetail = nil
+            $0.skipIndex = nil
             $0.degradedCueCount = degradedCount
             $0.hasIntermediateTranscript = false
             $0.errorMessage = nil
@@ -503,6 +525,25 @@ extension AISubtitleStore {
             trackTitle: job.trackTitle,
             mediaURLString: job.existingSubtitleURLString ?? job.audioURLString
         ))
+    }
+
+    private enum SkipResolution {
+        case none
+        case skip
+        case missingCheckpoint
+    }
+
+    private func resolveSkipFlag(for jobID: UUID, target: Int?, completed: Int) -> SkipResolution {
+        guard let target else { return .none }
+        if completed < target {
+            updateJob(jobID) { $0.skipIndex = nil }
+            return .missingCheckpoint
+        }
+        if completed > target {
+            updateJob(jobID) { $0.skipIndex = nil }
+            return .none
+        }
+        return .skip
     }
 
     func job(withID id: UUID) -> AISubtitleJob? {

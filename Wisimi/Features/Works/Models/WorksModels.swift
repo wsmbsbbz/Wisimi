@@ -317,17 +317,31 @@ nonisolated extension Array where Element == TrackNode {
 
 nonisolated enum TrackTextDecodeError: LocalizedError {
     case fileTooLarge(limitBytes: Int)
+    case unreadableEncoding
 
     var errorDescription: String? {
         switch self {
         case .fileTooLarge(let limitBytes):
             return "文件超过 \(limitBytes / 1_000_000) MB，暂不支持预览。"
+        case .unreadableEncoding:
+            return "无法识别文件文本编码，暂不支持预览。"
         }
     }
 }
 
 nonisolated enum TrackTextDecoder {
     static let defaultMaxBytes = 2_000_000
+
+    private static let candidateEncodings: [NSNumber] = [
+        String.Encoding.utf8.rawValue,
+        String.Encoding.utf16.rawValue,
+        String.Encoding.shiftJIS.rawValue,
+        String.Encoding.japaneseEUC.rawValue,
+        CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)),
+        CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.big5.rawValue)),
+        String.Encoding.iso2022JP.rawValue,
+        CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.EUC_KR.rawValue))
+    ].map { NSNumber(value: $0) }
 
     static func decode(_ data: Data, maxBytes: Int = defaultMaxBytes) throws -> String {
         guard data.count <= maxBytes else {
@@ -338,15 +352,20 @@ nonisolated enum TrackTextDecoder {
             return utf8
         }
         var converted: NSString?
+        var usedLossy: ObjCBool = false
         let encoding = NSString.stringEncoding(
             for: data,
-            encodingOptions: nil,
+            encodingOptions: [
+                .suggestedEncodingsKey: candidateEncodings,
+                .useOnlySuggestedEncodingsKey: true,
+                .allowLossyKey: false
+            ],
             convertedString: &converted,
-            usedLossyConversion: nil
+            usedLossyConversion: &usedLossy
         )
-        if encoding != 0, let text = converted as String? {
+        if encoding != 0, !usedLossy.boolValue, let text = converted as String? {
             return text
         }
-        return ""
+        throw TrackTextDecodeError.unreadableEncoding
     }
 }

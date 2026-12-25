@@ -1095,10 +1095,18 @@ struct AISubtitleTests {
 
         AISubtitleHTTPStub.respond = { _ in (200, "ok") }
         await account.verifyAndSave(providerID: .customOpenAI, baseURLString: "https://api.example.com/v1", candidateToken: nil)
-        if case .valid(let summary, _) = account.validationState {
-            #expect(summary == "连接成功")
+        if case .invalid(let msg) = account.validationState {
+            #expect(msg.contains("异常"))
         } else {
-            Issue.record("200 /models without JSON envelope should still succeed")
+            Issue.record("200 /models with non-JSON body must fail validation")
+        }
+
+        AISubtitleHTTPStub.respond = { _ in (200, "<html><body>Wi-Fi Login</body></html>") }
+        await account.verifyAndSave(providerID: .customOpenAI, baseURLString: "https://api.example.com/v1", candidateToken: nil)
+        if case .invalid(let msg) = account.validationState {
+            #expect(msg.contains("异常"))
+        } else {
+            Issue.record("200 /models with HTML body must fail validation")
         }
 
         // Custom OpenAI 401, 500, and timeout errors
@@ -1182,7 +1190,7 @@ struct AISubtitleTests {
         }
 
         let service = AIModelCatalogService(session: session, cacheDirectory: root, ttl: 3600)
-        let first = await service.loadModels()
+        let first = try await service.fetchModels()
         #expect(fetchCount == 1)
         #expect(first.count == 2)
         let deepseek = try #require(first.first(where: { $0.id == "deepseek/deepseek-chat" }))
@@ -1192,14 +1200,17 @@ struct AISubtitleTests {
         #expect(first.first(where: { $0.id == "openai/dall-e-3" })?.supportsTextChat == false)
 
         // Second call hits TTL cache without hitting network
-        let second = await service.loadModels()
+        let second = try await service.fetchModels()
         #expect(fetchCount == 1)
         #expect(second == first)
 
-        // Force refresh falls back to stale cache if offline
+        // Force refresh surfaces error when offline while cachedModels retains last snapshot
         AISubtitleHTTPStub.respond = { _ in throw URLError(.notConnectedToInternet) }
-        let fallback = await service.loadModels(forceRefresh: true)
-        #expect(fallback == first)
+        do {
+            _ = try await service.fetchModels(forceRefresh: true)
+            Issue.record("Expected URLError on forced refresh while offline")
+        } catch is URLError {}
+        #expect(await service.cachedModels() == first)
     }
 
     @Test func subtitlePreferencesAndModelAvailability() throws {
@@ -1719,7 +1730,7 @@ struct AISubtitleTests {
             return (200, json)
         }
         let catalog = AIModelCatalogService(session: session, cacheDirectory: root.appendingPathComponent("catalog-dir"), ttl: 3600)
-        let models = await catalog.loadModels()
+        let models = try await catalog.fetchModels()
         let audioModels = models.filter(\.supportsAudioInput)
         #expect(audioModels.count == 1)
         #expect(audioModels[0].id == "google/gemini-3.8-flash")

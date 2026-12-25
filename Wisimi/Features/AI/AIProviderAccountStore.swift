@@ -378,7 +378,7 @@ final class AIProviderAccountStore {
                 let envelope = try JSONDecoder().decode(MinimalModelsEnvelope.self, from: data)
                 return envelope.data.count
             } catch {
-                return 0
+                throw AIProviderAccountError.invalidResponse(profile.displayName)
             }
         case 401, 403:
             throw AIProviderAccountError.invalidToken

@@ -43,10 +43,25 @@ struct AISettingsSheet: View {
             .navigationTitle("AI 设置")
             .navigationBarTitleDisplayMode(.inline)
             .task(id: catalogRefreshKey) {
-                modelCatalog = await catalogService.loadModels(
-                    for: accountStore.activeProfile,
-                    apiKey: accountStore.activeAPIKeyOrNil()
-                )
+                let profile = accountStore.activeProfile
+                do {
+                    let fetched = try await catalogService.fetchModels(
+                        for: profile,
+                        apiKey: accountStore.activeAPIKeyOrNil()
+                    )
+                    guard !Task.isCancelled else { return }
+                    modelCatalog = fetched
+                } catch is CancellationError {
+                    return
+                } catch let error as URLError where error.code == .cancelled {
+                    return
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    let cached = await catalogService.cachedModels(for: profile)
+                    guard !Task.isCancelled else { return }
+                    modelCatalog = cached
+                }
+                guard !Task.isCancelled else { return }
                 await accountStore.refreshKeyInfoIfConfigured()
             }
             .toolbar {

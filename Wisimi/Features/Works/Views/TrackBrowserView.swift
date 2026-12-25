@@ -307,7 +307,7 @@ struct TrackBrowserView: View {
                 Text("已选 \(selectedFiles.count) 个文件 · \(ByteCountFormatter.string(fromByteCount: selectedFiles.reduce(0) { $0 + Int64($1.size ?? 0) }, countStyle: .file))\(selectedFiles.contains { $0.size == nil } ? "（部分大小未知）" : "")")
                     .font(.caption).foregroundStyle(.secondary)
                 Button {
-                    guard let onlineWork else { return }
+                    guard let onlineWork, !selectedFiles.isEmpty else { return }
                     let files = DownloadSelection.includingSubtitles(selectedFiles, in: tracks, workID: onlineWork.id)
                     if downloads.enqueue(files, work: onlineWork, tracks: tracks) {
                         submissionMessage = "已加入下载，匹配字幕会一并缓存。可在「本地」中查看进度。"
@@ -319,7 +319,7 @@ struct TrackBrowserView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(selection.isEmpty || !downloads.isReady)
+                .disabled(selectedFiles.isEmpty || !downloads.isReady)
             } else if downloadManagedWorkID != nil {
                 Text("已选 \(selectedEntries.count) 个文件 · \(ByteCountFormatter.string(fromByteCount: selectedEntries.reduce(0) { $0 + max($1.received, 0) }, countStyle: .file))")
                     .font(.caption).foregroundStyle(.secondary)
