@@ -199,4 +199,22 @@ struct DownloadQueueCoreTests {
 
         #expect(Set(outputs).count == outputs.count)
     }
+
+    @Test
+    func sanitizedPathComponentDeduplicatesCaseInsensitively() {
+        var used: Set<String> = []
+        let first = DownloadQueueCore.sanitizedPathComponent("Track.mp3", used: &used)
+        let second = DownloadQueueCore.sanitizedPathComponent("track.mp3", used: &used)
+        let third = DownloadQueueCore.sanitizedPathComponent("TRACK.MP3", used: &used)
+
+        #expect(first == "Track.mp3")
+        #expect(second.lowercased() != first.lowercased())
+        #expect(third.lowercased() != first.lowercased())
+        #expect(third.lowercased() != second.lowercased())
+
+        var folders: Set<String> = []
+        let f1 = DownloadQueueCore.sanitizedPathComponent("Bonus", used: &folders)
+        let f2 = DownloadQueueCore.sanitizedPathComponent("bonus", used: &folders)
+        #expect(f1.lowercased() != f2.lowercased())
+    }
 }

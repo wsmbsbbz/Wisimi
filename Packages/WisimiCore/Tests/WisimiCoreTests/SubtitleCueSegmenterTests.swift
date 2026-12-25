@@ -92,6 +92,25 @@ struct SubtitleCueSegmenterTests {
     }
 
     @Test
+    func splitLongCuesShortDurationDoesNotOverlapNextCue() {
+        let cues = [
+            SubtitleLine(
+                start: 0.0,
+                end: 0.4,
+                text: "今日は本当に静かな夜ですね、温かいお茶でも飲みながら、ゆっくり深呼吸しましょう。"
+            ),
+            SubtitleLine(start: 0.4, end: 2.0, text: "次のセリフ。")
+        ]
+        let split = SubtitleCueSegmenter.splitLongCues(cues)
+        #expect(split.count >= 2)
+        for idx in 1..<split.count {
+            #expect(split[idx].start >= split[idx - 1].end - 1e-6)
+        }
+        #expect(split.last?.start == 0.4)
+        #expect(split.last?.end == 2.0)
+    }
+
+    @Test
     func textSimilarityCoversExactEmptyAndBigrams() {
         #expect(SubtitleCueSegmenter.textSimilarity("", "abc") == 0)
         #expect(SubtitleCueSegmenter.textSimilarity("今夜はおやすみ！", "今夜はおやすみ") == 1.0)

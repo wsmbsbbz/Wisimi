@@ -40,6 +40,25 @@ struct DiagnosticLogTests {
         #expect(!redacted.contains("escaped-tok"))
     }
 
+    @Test("Redacts quoted API key headers containing whitespace")
+    func redactsQuotedAPIKeyWithSpaces() {
+        let raw = """
+        x-api-key="my secret token"
+        api-key: 'another secret value'
+        x-api-key="part1 \\"part2\\" part3"
+        """
+        let redacted = DiagnosticRedactor.redact(raw)
+
+        #expect(!redacted.contains("my"))
+        #expect(!redacted.contains("secret"))
+        #expect(!redacted.contains("token"))
+        #expect(!redacted.contains("another"))
+        #expect(!redacted.contains("value"))
+        #expect(!redacted.contains("part1"))
+        #expect(!redacted.contains("part2"))
+        #expect(!redacted.contains("part3"))
+    }
+
     @Test("Preserves valid log lines when a segment contains a corrupt UTF-8 byte")
     func preservesValidLinesAroundCorruptUTF8() async throws {
         let dir = FileManager.default.temporaryDirectory
