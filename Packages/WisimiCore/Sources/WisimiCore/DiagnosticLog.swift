@@ -32,7 +32,7 @@ public enum DiagnosticRedactor {
 
     private static let rules: [Rule] = [
         Rule(
-            pattern: #"(?i)\b(authorization|x-api-key|api-key)(\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$))"#,
+            pattern: #"(?is)(authorization|\b(?:x-api-key|api-key))(\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*+(?:"|\\?$)|'(?:[^'\\]|\\.)*+(?:'|\\?$))"#,
             template: "$1$2\(redactedToken)"
         ),
         // Unquoted Authorization headers (Bearer / Basic / ApiKey / arbitrary schemes)

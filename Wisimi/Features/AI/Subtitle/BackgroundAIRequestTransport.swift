@@ -17,10 +17,12 @@ nonisolated struct SubtitleRequestFailure: Error {
 nonisolated protocol AIRequestTransport: Sendable {
     func send(_ request: URLRequest, taskKey: String) async throws -> (Data, URLResponse)
     func clearCachedResponse(for taskKey: String) async
+    func acknowledgeDelivery(for key: String)
 }
 
 extension AIRequestTransport {
     func clearCachedResponse(for taskKey: String) async {}
+    func acknowledgeDelivery(for key: String) {}
 }
 
 nonisolated struct SubtitleTokenUsage: Equatable {

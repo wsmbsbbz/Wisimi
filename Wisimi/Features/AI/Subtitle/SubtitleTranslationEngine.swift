@@ -402,7 +402,7 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
             (data, response) = try await transport.send(request, taskKey: taskKey)
             try Task.checkCancellation()
         } catch is CancellationError {
-            await transport.clearCachedResponse(for: taskKey)
+            transport.acknowledgeDelivery(for: taskKey)
             throw CancellationError()
         } catch {
             await transport.clearCachedResponse(for: taskKey)

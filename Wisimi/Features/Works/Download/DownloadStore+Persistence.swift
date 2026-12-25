@@ -409,10 +409,11 @@ extension DownloadStore {
     static func moveFiles(_ moves: [FileMove]) throws -> [FileMove] {
         let files = FileManager.default
         var pending: [FileMove] = []
+        var missingDestinations: [URL] = []
         for move in moves {
             var isDirectory: ObjCBool = false
             guard files.fileExists(atPath: move.source.path, isDirectory: &isDirectory) else {
-                if files.fileExists(atPath: move.destination.path) { throw CocoaError(.fileWriteFileExists) }
+                missingDestinations.append(move.destination)
                 continue
             }
             guard !isDirectory.boolValue else { throw POSIXError(.EISDIR) }
@@ -428,6 +429,9 @@ extension DownloadStore {
                 try files.moveItem(at: source, to: temporary)
                 completed.append((source, temporary))
                 pending[index].source = temporary
+            }
+            if missingDestinations.contains(where: { files.fileExists(atPath: $0.path) }) {
+                throw CocoaError(.fileWriteFileExists)
             }
             for move in pending {
                 try files.moveItem(at: move.source, to: move.destination)

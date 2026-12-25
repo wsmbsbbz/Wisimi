@@ -355,7 +355,17 @@ struct AISubtitleTests {
         await #expect(throws: CancellationError.self) { try await attempt.value }
         let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
         #expect(!files.contains { $0.hasSuffix(".pending.json") })
-        #expect(files.contains { $0.hasSuffix(".resp.json") } == (status == 200))
+        if status == 200 {
+            let filename = try #require(files.first { $0.hasSuffix(".resp.json") })
+            let key = String(filename.dropLast(".resp.json".count))
+            let resumed = BackgroundAIRequestTransport(cacheDirectory: root, configuration: .ephemeral)
+            defer { resumed.getOrCreateSession().invalidateAndCancel() }
+            let request = URLRequest(url: URL(string: "https://example.invalid/translation")!)
+            let (data, _) = try await resumed.send(request, taskKey: key)
+            #expect(data == transport.body)
+        } else {
+            #expect(files.isEmpty)
+        }
     }
 
     @Test func middleRefusalResumesAfterOnlyTheRefusedLine() async throws {

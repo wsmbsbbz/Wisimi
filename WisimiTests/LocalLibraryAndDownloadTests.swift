@@ -981,6 +981,9 @@ struct LocalLibraryAndDownloadTests {
             }
             #expect(try Data(contentsOf: fileB) == Data("audio-a".utf8))
             let saved = try JSONDecoder().decode(LocalWorkManifest.self, from: Data(contentsOf: indexURL))
+            if scenario == .swapWithMissingFile {
+                #expect(saved.downloadRecord?.entries.first { $0.trackID == "hb" }?.state == .failed)
+            }
             #expect(saved.downloadRecord?.entries.first { $0.trackID == "ha" }?.relativePath == "b/01.mp3")
             #expect(saved.downloadRecord?.entries.first { $0.trackID == "hb" }?.relativePath == "a/01.mp3")
             return
