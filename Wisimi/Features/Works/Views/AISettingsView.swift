@@ -57,7 +57,9 @@ struct AISettingsSheet: View {
                     return
                 } catch {
                     guard !Task.isCancelled else { return }
-                    modelCatalog = await catalogService.cachedModels(for: profile)
+                    let cached = await catalogService.cachedModels(for: profile)
+                    guard !Task.isCancelled else { return }
+                    modelCatalog = cached
                 }
                 guard !Task.isCancelled else { return }
                 await accountStore.refreshKeyInfoIfConfigured()

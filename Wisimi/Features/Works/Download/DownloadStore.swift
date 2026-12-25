@@ -334,6 +334,14 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
                         works.removeAll { $0.id == workID }
                     } catch {
                         message = "删除失败：\(error.localizedDescription)"
+                        if let idx = works.firstIndex(where: { $0.id == workID }) {
+                            works[idx].tracks = []
+                            let localWorkID = works[idx].localWorkID
+                            if let cover = works[idx].coverFilename,
+                               !FileManager.default.fileExists(atPath: filesDirectory(for: localWorkID).appendingPathComponent(cover).path) {
+                                works[idx].coverFilename = detectRootCover(localWorkID: localWorkID)
+                            }
+                        }
                         updatedLocalWorkIDs.insert(saved.localWorkID)
                     }
                 } else {

@@ -117,6 +117,7 @@ nonisolated private final class BoundedRemoteDataLoader: NSObject, URLSessionDat
         let cont: CheckedContinuation<Data, Error>? = state.withLock { current in
             guard !current.finished else { return nil }
             current.finished = true
+            current.buffer = Data()
             let saved = current.continuation
             current.continuation = nil
             current.activeTask = nil
@@ -157,6 +158,7 @@ nonisolated private final class BoundedRemoteDataLoader: NSObject, URLSessionDat
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         let exceeded: Bool = state.withLock { current in
+            guard !current.finished else { return false }
             if let maxBytes, current.buffer.count + data.count > maxBytes {
                 return true
             }
@@ -174,8 +176,18 @@ nonisolated private final class BoundedRemoteDataLoader: NSObject, URLSessionDat
             complete(with: .failure(error))
             return
         }
-        let resultData = state.withLock { $0.buffer }
-        complete(with: .success(resultData))
+        let contAndData: (CheckedContinuation<Data, Error>, Data)? = state.withLock { current in
+            guard !current.finished, let cont = current.continuation else { return nil }
+            current.finished = true
+            let result = current.buffer
+            current.buffer = Data()
+            current.continuation = nil
+            current.activeTask = nil
+            return (cont, result)
+        }
+        if let (cont, data) = contAndData {
+            cont.resume(returning: data)
+        }
     }
 }
 

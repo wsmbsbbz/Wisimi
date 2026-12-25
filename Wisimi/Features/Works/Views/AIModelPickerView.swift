@@ -294,7 +294,9 @@ struct AISubtitleAdvancedSettingsView: View {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                loadedCatalog = await catalogService.cachedModels(for: profile)
+                let cached = await catalogService.cachedModels(for: profile)
+                guard !Task.isCancelled else { return }
+                loadedCatalog = cached
             }
         }
     }

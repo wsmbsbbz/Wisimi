@@ -910,10 +910,12 @@ struct LocalLibraryAndDownloadTests {
         let after = try Data(contentsOf: validDir.appendingPathComponent("index.json"))
         #expect(before == after)
 
-        // Removing the last entry removes the work directory cleanly.
-        store.remove([entry.id])
+        // Removing the last entry removes the work directory cleanly and returns removed IDs.
+        let removedIDs = store.remove([entry.id])
+        #expect(removedIDs == [entry.id])
         #expect(store.works.isEmpty && store.entries.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: validDir.path))
+        #expect(store.removeWork(localWorkID: validID))
     }
 
     enum Relocation: CaseIterable {

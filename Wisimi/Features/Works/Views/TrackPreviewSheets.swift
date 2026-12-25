@@ -89,12 +89,16 @@ struct TextReaderSheet: View {
         errorMessage = nil
         do {
             let data = try await Data.load(from: url, maxBytes: TrackTextDecoder.defaultMaxBytes)
-            text = try await Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return }
+            let decoded = try await Task.detached(priority: .userInitiated) {
                 try TrackTextDecoder.decode(data, maxBytes: TrackTextDecoder.defaultMaxBytes)
             }.value
+            guard !Task.isCancelled else { return }
+            text = decoded
         } catch is CancellationError {
         } catch let error as URLError where error.code == .cancelled {
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -156,6 +160,7 @@ private struct ZoomableRemoteImage: View {
         } catch is CancellationError {
         } catch let error as URLError where error.code == .cancelled {
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = error.localizedDescription
         }
     }

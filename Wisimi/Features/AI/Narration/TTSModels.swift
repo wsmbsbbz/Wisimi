@@ -118,7 +118,7 @@ enum TTSCache {
         }
 
         var audioFile: AudioFileID?
-        let status = AudioFileOpenURL(url as CFURL, .readPermission, 0, &audioFile)
+        let status = AudioFileOpenURL(url as CFURL, .readPermission, kAudioFileMP3Type, &audioFile)
         if let audioFile {
             AudioFileClose(audioFile)
         }
