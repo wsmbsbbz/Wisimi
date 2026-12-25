@@ -403,15 +403,14 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
         do {
             switch parts[0] {
             case "tr":
-                let items = try CloudTranslationEngine.parseTranslationResponse(data: data, wireProtocol: wire)
+                let items = try CloudTranslationEngine.parseTranslationResponse(data: data)
                 guard let count = Int(parts[2]), items.count == count else { return false }
                 return (0..<count).allSatisfy { index in
                     guard let text = items[index] else { return false }
                     return !text.isEmpty && !RefusalDetector.isRefusalText(text)
                 }
             case "mm":
-                let adapter = AIWireAdapterFactory.multimodalAdapter(for: wire)
-                _ = try adapter.parseResponse(data: data, expectTranslation: parts[2] == "zh")
+                _ = try OpenAICompatibleAudioWireAdapter.parseResponse(data: data, expectTranslation: parts[2] == "zh")
                 return true
             default: return false
             }

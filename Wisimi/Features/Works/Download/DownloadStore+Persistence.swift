@@ -94,12 +94,6 @@ extension DownloadStore {
         }
     }
 
-    func persistLocalManifest(for saved: DownloadedWork) throws {
-        LocalWorkLibrary.manifestLock.lock()
-        defer { LocalWorkLibrary.manifestLock.unlock() }
-        try persistLocalManifestLocked(for: saved)
-    }
-
     private func persistLocalManifestLocked(for saved: DownloadedWork) throws {
         let workDir = workDirectory(for: saved.localWorkID)
         let filesDir = filesDirectory(for: saved.localWorkID)

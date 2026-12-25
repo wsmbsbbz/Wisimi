@@ -106,7 +106,6 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
 
     private let transport: any AIRequestTransport
     private let endpointProvider: @Sendable () async throws -> AIResolvedEndpoint
-    private let adapterFactory: @Sendable (AIWireProtocol) -> any MultimodalAudioWireAdapter
     private let scanWindows: ChunkScanner
     private let encodeChunk: ChunkEncoder
     private let extractWordTokens: WordTokenExtractor
@@ -116,7 +115,6 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         session: URLSession? = nil,
         transport: (any AIRequestTransport)? = nil,
         endpointProvider: (@Sendable () async throws -> AIResolvedEndpoint)? = nil,
-        adapterFactory: (@Sendable (AIWireProtocol) -> any MultimodalAudioWireAdapter)? = nil,
         scanWindows: ChunkScanner? = nil,
         encodeChunk: ChunkEncoder? = nil,
         extractWordTokens: WordTokenExtractor? = nil,
@@ -125,9 +123,6 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         self.transport = AICloudRequestHelper.resolveTransport(transport: transport, session: session)
         self.endpointProvider = endpointProvider ?? {
             try await MainActor.run { try AIProviderAccountStore.shared.resolvedActiveEndpoint() }
-        }
-        self.adapterFactory = adapterFactory ?? { wireProtocol in
-            AIWireAdapterFactory.multimodalAdapter(for: wireProtocol)
         }
         self.scanWindows = scanWindows ?? { url, progress in
             try await AcousticChunker.scanAudioWindows(from: url, onProgress: progress)
@@ -159,7 +154,6 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
             throw AISubtitleError.missingAudioFile
         }
         let endpoint = try await endpointProvider()
-        let wireAdapter = adapterFactory(endpoint.profile.wireProtocol)
 
         let effectiveOptions = options.modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? AIMultimodalSubtitleOptions.default
@@ -228,8 +222,7 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
                     options: effectiveOptions,
                     context: context,
                     previousTail: Array(accumulated.suffix(3)),
-                    endpoint: endpoint,
-                    wireAdapter: wireAdapter
+                    endpoint: endpoint
                 )
 
                 try Task.checkCancellation()
@@ -338,12 +331,11 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         options: AIMultimodalSubtitleOptions,
         context: AISubtitleWorkContext,
         previousTail: [SubtitleLine],
-        endpoint: AIResolvedEndpoint,
-        wireAdapter: any MultimodalAudioWireAdapter
+        endpoint: AIResolvedEndpoint
     ) async throws -> ([SubtitleLine], String) {
         try Task.checkCancellation()
 
-        let request = try wireAdapter.makeRequest(
+        let request = try OpenAICompatibleAudioWireAdapter.makeRequest(
             chunk: chunk,
             language: language,
             translateToChinese: translateToChinese,
@@ -373,7 +365,6 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         do {
             rawLines = try await performRequest(
                 request,
-                wireAdapter: wireAdapter,
                 taskKey: taskKey,
                 chunkIndex: index + 1,
                 totalChunks: totalChunks,
@@ -414,7 +405,6 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
 
     private func performRequest(
         _ request: URLRequest,
-        wireAdapter: any MultimodalAudioWireAdapter,
         taskKey: String,
         chunkIndex: Int,
         totalChunks: Int,
@@ -473,7 +463,7 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
             throw AISubtitleError.cloudRateLimited
         default:
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) body=\(Self.responsePreview(data))")
-            let message = wireAdapter.extractAPIErrorMessage(from: data) ?? "HTTP \(http.statusCode)"
+            let message = OpenAICompatibleAudioWireAdapter.extractAPIErrorMessage(from: data) ?? "HTTP \(http.statusCode)"
             throw AISubtitleError.multimodalChunkFailed(
                 chunkIndex: chunkIndex,
                 totalChunks: totalChunks,
@@ -482,7 +472,7 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         }
 
         do {
-            let cues = try wireAdapter.parseResponse(data: data, expectTranslation: translateToChinese)
+            let cues = try OpenAICompatibleAudioWireAdapter.parseResponse(data: data, expectTranslation: translateToChinese)
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) cues=\(cues.count)")
             return cues
         } catch MultimodalParseFailure.blocked {
@@ -498,7 +488,7 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
             throw AISubtitleError.multimodalChunkFailed(
                 chunkIndex: chunkIndex,
                 totalChunks: totalChunks,
-                reason: wireAdapter.describeParseError(error, chunkIndex: chunkIndex, totalChunks: totalChunks)
+                reason: OpenAICompatibleAudioWireAdapter.describeParseError(error, chunkIndex: chunkIndex, totalChunks: totalChunks)
             )
         }
     }

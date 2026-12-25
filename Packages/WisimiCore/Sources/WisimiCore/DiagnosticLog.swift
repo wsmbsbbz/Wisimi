@@ -13,7 +13,7 @@ public enum DiagnosticLogLevel: String, Sendable, CaseIterable {
 }
 
 public enum DiagnosticRedactor {
-    public static let redactedToken = "[REDACTED]"
+    static let redactedToken = "[REDACTED]"
 
     private struct Rule: Sendable {
         let regex: NSRegularExpression
@@ -173,7 +173,7 @@ public enum DiagnosticLogFormatter {
         return sections.joined(separator: "\n") + "\n"
     }
 
-    public static func truncateUTF8(_ text: String, maxBytes: Int) -> String {
+    static func truncateUTF8(_ text: String, maxBytes: Int) -> String {
         guard text.utf8.count > maxBytes else { return text }
         let suffixBytes = truncationSuffix.utf8.count
         let budget = max(0, maxBytes - suffixBytes)
@@ -198,7 +198,7 @@ public enum DiagnosticLogFormatter {
 
 public actor DiagnosticRingFileStore {
     public static let defaultMaxSegmentBytes = 256 * 1024
-    public static let defaultMaxEntryBytes = 4096
+    static let defaultMaxEntryBytes = 4096
 
     public let directoryURL: URL
     public let maxSegmentBytes: Int
@@ -211,7 +211,7 @@ public actor DiagnosticRingFileStore {
     public init(
         directoryURL: URL,
         maxSegmentBytes: Int = DiagnosticRingFileStore.defaultMaxSegmentBytes,
-        maxEntryBytes: Int = DiagnosticRingFileStore.defaultMaxEntryBytes
+        maxEntryBytes: Int = 4096
     ) {
         self.directoryURL = directoryURL
         self.maxSegmentBytes = max(128, maxSegmentBytes)

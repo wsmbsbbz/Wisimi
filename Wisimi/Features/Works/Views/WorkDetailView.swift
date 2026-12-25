@@ -150,20 +150,22 @@ struct WorkDetailView: View {
         }
         .navigationTitle("作品详情")
         .navigationBarTitleDisplayMode(.inline)
-        .workResumeToolbarMenu(
-            isVisible: !player.isActiveWork(
-                onlineWorkID: pageState.work?.id ?? workID,
-                localWorkID: downloads.savedWork(id: pageState.work?.id ?? workID)?.localWorkID
-            ) && player.savedWorkProgress(
-                onlineWorkID: pageState.work?.id ?? workID,
-                localWorkID: downloads.savedWork(id: pageState.work?.id ?? workID)?.localWorkID
-            ) != nil
-        ) {
+        .toolbar {
             let resolvedID = pageState.work?.id ?? workID
-            player.clearWorkProgress(
-                onlineWorkID: resolvedID,
-                localWorkID: downloads.savedWork(id: resolvedID)?.localWorkID
-            )
+            let localWorkID = downloads.savedWork(id: resolvedID)?.localWorkID
+            if !player.isActiveWork(onlineWorkID: resolvedID, localWorkID: localWorkID),
+               player.savedWorkProgress(onlineWorkID: resolvedID, localWorkID: localWorkID) != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Button("清除收听记录", systemImage: "xmark.circle", role: .destructive) {
+                            player.clearWorkProgress(onlineWorkID: resolvedID, localWorkID: localWorkID)
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .accessibilityLabel("更多操作")
+                    }
+                }
+            }
         }
         .task {
             await loadDetail(force: false)

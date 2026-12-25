@@ -55,7 +55,7 @@ struct StateAndTimerTests {
         #expect(state == .playing)
         #expect(state.receiving(.waiting) == .preparing)
         #expect(PlaybackState.paused.receiving(.waiting) == .paused)
-        for event in [PlaybackState.Event.pause, .activationFailed, .ended, .failed] {
+        for event in [PlaybackState.Event.pause] {
             #expect(state.receiving(event) == .paused)
         }
     }

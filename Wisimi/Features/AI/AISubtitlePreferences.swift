@@ -15,7 +15,6 @@ final class AISubtitlePreferences {
         static let multimodalModelPreset = "AISubtitlePreferences.multimodalModelPreset"
         static let customMultimodalModelID = "AISubtitlePreferences.customMultimodalModelID"
         static let customOpenAIMultimodalModelID = "AISubtitlePreferences.customOpenAIMultimodalModelID"
-        static let translationEngine = "AISubtitlePreferences.translationEngine"
         static let modelPreset = "AISubtitlePreferences.modelPreset"
         static let customModelID = "AISubtitlePreferences.customModelID"
         static let customOpenAITranslationModelID = "AISubtitlePreferences.customOpenAITranslationModelID"
@@ -50,10 +49,6 @@ final class AISubtitlePreferences {
 
     var customOpenAIMultimodalModelID: String {
         didSet { defaults.set(customOpenAIMultimodalModelID, forKey: Keys.customOpenAIMultimodalModelID) }
-    }
-
-    var defaultTranslationEngine: AISubtitleTranslationEngineKind {
-        didSet { defaults.set(defaultTranslationEngine.rawValue, forKey: Keys.translationEngine) }
     }
 
     var translationModelPreset: AITranslationModelPreset {
@@ -105,8 +100,6 @@ final class AISubtitlePreferences {
             .flatMap(AIMultimodalAudioModelPreset.init(rawValue:)) ?? .gemini38Flash
         self.customMultimodalModelID = defaults.string(forKey: Keys.customMultimodalModelID) ?? ""
         self.customOpenAIMultimodalModelID = defaults.string(forKey: Keys.customOpenAIMultimodalModelID) ?? ""
-        self.defaultTranslationEngine = defaults.string(forKey: Keys.translationEngine)
-            .flatMap(AISubtitleTranslationEngineKind.init(rawValue:)) ?? .appleOffline
         self.translationModelPreset = defaults.string(forKey: Keys.modelPreset)
             .flatMap(AITranslationModelPreset.init(rawValue:)) ?? .deepseekChat
         self.customTranslationModelID = defaults.string(forKey: Keys.customModelID) ?? ""
@@ -126,7 +119,6 @@ final class AISubtitlePreferences {
         get { AISubtitleServiceMode(asrEngine: defaultASREngine) }
         set {
             defaultASREngine = newValue.asrEngine
-            defaultTranslationEngine = newValue.translationEngine
         }
     }
 

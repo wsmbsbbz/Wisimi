@@ -67,7 +67,7 @@ public enum JapanesePhoneticTokenizer {
         return output
     }
 
-    public static func normalizedPhoneticKey(for text: String, language: AISubtitleLanguage) -> String {
+    static func normalizedPhoneticKey(for text: String, language: AISubtitleLanguage) -> String {
         let stripped = stripParentheticalTags(text)
         guard !stripped.isEmpty else { return "" }
         switch language {
@@ -84,7 +84,7 @@ public enum JapanesePhoneticTokenizer {
         }
     }
 
-    public static func stripParentheticalTags(_ text: String) -> String {
+    static func stripParentheticalTags(_ text: String) -> String {
         let pattern = #"（[^）]{1,14}）|\([^)]{1,14}\)"#
         let cleaned = text.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
         return SubtitlePostProcessor.normalizeWhitespace(cleaned)

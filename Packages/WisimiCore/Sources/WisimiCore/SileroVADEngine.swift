@@ -5,23 +5,23 @@ import Foundation
 
 public enum SileroVADEngine {
     public static let sampleRate: Double = 16_000
-    public static let windowSampleCount = 512
-    public static let contextSampleCount = 64
-    public static let inputSampleCount = contextSampleCount + windowSampleCount
-    public static let defaultThreshold: Float = 0.35
-    public static let defaultMinSpeechSeconds: TimeInterval = 0.15
-    public static let defaultMinSilenceSeconds: TimeInterval = 0.25
-    public static let defaultSpeechPadSeconds: TimeInterval = 0.08
+    static let windowSampleCount = 512
+    static let contextSampleCount = 64
+    static let inputSampleCount = contextSampleCount + windowSampleCount
+    static let defaultThreshold: Float = 0.35
+    static let defaultMinSpeechSeconds: TimeInterval = 0.15
+    static let defaultMinSilenceSeconds: TimeInterval = 0.25
+    static let defaultSpeechPadSeconds: TimeInterval = 0.08
 
     private final class BundleToken {}
 
     public static func detectSpeechIntervals(
         from audioURL: URL,
         onProgress: @escaping @Sendable (Double) -> Void = { _ in },
-        threshold: Float = defaultThreshold,
-        minSpeechSeconds: TimeInterval = defaultMinSpeechSeconds,
-        minSilenceSeconds: TimeInterval = defaultMinSilenceSeconds,
-        speechPadSeconds: TimeInterval = defaultSpeechPadSeconds
+        threshold: Float = 0.35,
+        minSpeechSeconds: TimeInterval = 0.15,
+        minSilenceSeconds: TimeInterval = 0.25,
+        speechPadSeconds: TimeInterval = 0.08
     ) async throws -> (intervals: [SpeechInterval], duration: TimeInterval) {
         guard FileManager.default.fileExists(atPath: audioURL.path) else {
             throw AISubtitleError.missingAudioFile
@@ -151,40 +151,6 @@ public enum SileroVADEngine {
         }
     }
 
-    public static func runModelProbabilities(samples: [Float], weightsURL: URL? = nil) throws -> [Float] {
-        guard !samples.isEmpty else { return [] }
-        let weights = try weightsURL.map(SileroVADWeights.init(contentsOf:)) ?? loadWeights()
-        let session = SileroVADSession(weights: weights)
-        let frameCount = (samples.count + windowSampleCount - 1) / windowSampleCount
-        var probs: [Float] = []
-        probs.reserveCapacity(frameCount)
-
-        var tailBuffer = [Float](repeating: 0, count: windowSampleCount)
-        try samples.withUnsafeBufferPointer { sampleBuf in
-            guard let basePtr = sampleBuf.baseAddress else { return }
-            for frameIdx in 0..<frameCount {
-                if Task.isCancelled {
-                    throw CancellationError()
-                }
-                let start = frameIdx * windowSampleCount
-                let validCount = min(windowSampleCount, samples.count - start)
-                if validCount == windowSampleCount {
-                    probs.append(session.processFrame(basePtr + start, count: windowSampleCount))
-                } else {
-                    for i in 0..<validCount {
-                        tailBuffer[i] = basePtr[start + i]
-                    }
-                    for i in validCount..<windowSampleCount {
-                        tailBuffer[i] = 0
-                    }
-                    let prob = try processFrameBuffer(tailBuffer, with: session)
-                    probs.append(prob)
-                }
-            }
-        }
-        return probs
-    }
-
     private static func processFrameBuffer(_ buffer: [Float], with session: SileroVADSession) throws -> Float {
         try buffer.withUnsafeBufferPointer { buf in
             guard let baseAddress = buf.baseAddress, buf.count >= windowSampleCount else {
@@ -196,12 +162,12 @@ public enum SileroVADEngine {
 
     public static func segmentProbabilities(
         _ probabilities: [Float],
-        frameDuration: TimeInterval = Double(windowSampleCount) / sampleRate,
+        frameDuration: TimeInterval = 512.0 / 16_000,
         totalDuration: TimeInterval,
-        threshold: Float = defaultThreshold,
-        minSpeechSeconds: TimeInterval = defaultMinSpeechSeconds,
-        minSilenceSeconds: TimeInterval = defaultMinSilenceSeconds,
-        speechPadSeconds: TimeInterval = defaultSpeechPadSeconds
+        threshold: Float = 0.35,
+        minSpeechSeconds: TimeInterval = 0.15,
+        minSilenceSeconds: TimeInterval = 0.25,
+        speechPadSeconds: TimeInterval = 0.08
     ) -> [SpeechInterval] {
         guard !probabilities.isEmpty, frameDuration > 0, totalDuration > 0 else { return [] }
         let negThreshold = max(0.01, threshold - 0.15)

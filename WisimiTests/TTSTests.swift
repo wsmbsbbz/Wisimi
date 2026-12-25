@@ -255,24 +255,6 @@ struct TTSTests {
         let service = "wisimi.refactor-token-errors.\(UUID().uuidString)"
         let token = AICredentialStore(service: service, operations: keychain.operations)
         defer { try? token.delete(for: .openRouter) }
-        var storedAccessibility: CFString?
-        var storedValue: Data? = Data("existing-token".utf8)
-        let background = AICredentialStore(
-            service: service,
-            operations: KeychainOperations(
-                read: { _ in (errSecSuccess, storedValue) },
-                update: { _, attributes in
-                    storedAccessibility = attributes[kSecAttrAccessible as String] as! CFString?
-                    storedValue = attributes[kSecValueData as String] as? Data
-                    return errSecSuccess
-                },
-                add: { _ in errSecSuccess },
-                delete: { _ in errSecSuccess }
-            )
-        )
-        try background.prepareForBackgroundAccess()
-        #expect(storedAccessibility == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
-        #expect(storedValue == Data("existing-token".utf8))
 
         let blockedStore = AICredentialStore(operations: KeychainOperations(
             read: { _ in (errSecInteractionNotAllowed, nil) },

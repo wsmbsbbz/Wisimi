@@ -37,34 +37,7 @@ nonisolated enum AICloudRequestHelper {
     }
 }
 
-nonisolated protocol MultimodalAudioWireAdapter: Sendable {
-    func makeRequest(
-        chunk: EncodedAudioChunk,
-        language: AISubtitleLanguage,
-        translateToChinese: Bool,
-        options: AIMultimodalSubtitleOptions,
-        context: AISubtitleWorkContext,
-        previousCues: [SubtitleLine],
-        endpoint: AIResolvedEndpoint
-    ) throws -> URLRequest
-
-    func parseResponse(
-        data: Data,
-        expectTranslation: Bool
-    ) throws -> [RawMultimodalCue]
-
-    func extractAPIErrorMessage(from data: Data) -> String?
-    func describeParseError(_ error: Error, chunkIndex: Int, totalChunks: Int) -> String
-}
-
-nonisolated enum AIWireAdapterFactory {
-    static func multimodalAdapter(for wireProtocol: AIWireProtocol) -> any MultimodalAudioWireAdapter {
-        _ = wireProtocol
-        return OpenAICompatibleAudioWireAdapter()
-    }
-}
-
-nonisolated struct OpenAICompatibleAudioWireAdapter: MultimodalAudioWireAdapter {
+nonisolated enum OpenAICompatibleAudioWireAdapter {
     static let systemPrompt = """
     You are an expert ASMR and audio drama subtitle transcriber and translator.
     Listen carefully to the provided audio clip and produce accurate, natural, well-paced subtitle cues.
@@ -86,41 +59,6 @@ nonisolated struct OpenAICompatibleAudioWireAdapter: MultimodalAudioWireAdapter 
        - Do not omit dialogue.
     6. Output strictly valid JSON matching the required schema with no extra commentary.
     """
-
-    func makeRequest(
-        chunk: EncodedAudioChunk,
-        language: AISubtitleLanguage,
-        translateToChinese: Bool,
-        options: AIMultimodalSubtitleOptions,
-        context: AISubtitleWorkContext,
-        previousCues: [SubtitleLine],
-        endpoint: AIResolvedEndpoint
-    ) throws -> URLRequest {
-        try Self.makeRequest(
-            chunk: chunk,
-            language: language,
-            translateToChinese: translateToChinese,
-            options: options,
-            context: context,
-            previousCues: previousCues,
-            endpoint: endpoint
-        )
-    }
-
-    func parseResponse(
-        data: Data,
-        expectTranslation: Bool
-    ) throws -> [RawMultimodalCue] {
-        try Self.parseResponse(data: data, expectTranslation: expectTranslation)
-    }
-
-    func extractAPIErrorMessage(from data: Data) -> String? {
-        Self.extractAPIErrorMessage(from: data)
-    }
-
-    func describeParseError(_ error: Error, chunkIndex: Int, totalChunks: Int) -> String {
-        Self.describeParseError(error, chunkIndex: chunkIndex, totalChunks: totalChunks)
-    }
 
     static func makeRequest(
         chunk: EncodedAudioChunk,

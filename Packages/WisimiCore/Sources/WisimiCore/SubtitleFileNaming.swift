@@ -35,7 +35,7 @@ public struct ParsedSubtitleFileName: Equatable, Sendable {
 }
 
 public enum SubtitleFileNaming {
-    public static let supportedExtensions: Set<String> = ["vtt", "lrc", "srt"]
+    static let supportedExtensions: Set<String> = ["vtt", "lrc", "srt"]
 
     public static func parse(fileName: String) -> ParsedSubtitleFileName? {
         let nsName = fileName as NSString

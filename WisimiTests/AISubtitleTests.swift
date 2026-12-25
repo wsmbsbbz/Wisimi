@@ -864,7 +864,13 @@ struct AISubtitleTests {
             localWorkID: workID
         )
 
-        player.reloadSubtitlesIfNeeded(localWorkID: workID, trackID: siblings[0].id)
+        player.handleSubtitleEvent(.finalized(
+            localWorkID: workID,
+            trackID: siblings[0].id,
+            trackKey: key,
+            trackTitle: siblings[0].title,
+            mediaURLString: nil
+        ))
         try await waitUntil { player.activeSubtitleSource == .aiGenerated }
 
         #expect(player.availableSubtitleSources == [.original, .aiGenerated])
@@ -1076,7 +1082,6 @@ struct AISubtitleTests {
 
         account.removeToken(for: .openRouter)
         #expect(!account.isConfigured(for: .openRouter))
-        account.syncFromKeychain()
         #expect(account.validationState == .idle)
     }
 
@@ -1132,14 +1137,12 @@ struct AISubtitleTests {
         #expect(prefs.defaultSourceLanguage == .japanese)
         #expect(prefs.defaultTranslateToChinese)
         #expect(prefs.defaultServiceMode == .onDeviceOffline)
-        #expect(prefs.defaultTranslationEngine == .appleOffline)
         #expect(prefs.translationModelPreset == .deepseekChat)
         #expect(prefs.effectiveTranslationModelID(for: .openRouter) == "deepseek/deepseek-chat")
         #expect(prefs.temperature == 0.2)
 
         prefs.defaultServiceMode = .cloudAI
         #expect(prefs.defaultASREngine == .cloudAI)
-        #expect(prefs.defaultTranslationEngine == .cloudAI)
         prefs.applySelectedModelSlug("anthropic/claude-3.5-sonnet")
         #expect(prefs.translationModelPreset == .claudeSonnet)
 
@@ -1158,7 +1161,7 @@ struct AISubtitleTests {
         prefs.applySelectedMultimodalModelSlug("gpt-4o-audio-preview", for: .customOpenAI)
 
         let restored = AISubtitlePreferences(defaults: defaults)
-        #expect(restored.defaultTranslationEngine == .cloudAI)
+        #expect(restored.defaultASREngine == .cloudAI)
         #expect(restored.effectiveTranslationModelID(for: .openRouter) == "meta-llama/llama-3.3-70b-instruct")
         #expect(restored.effectiveTranslationModelID(for: .customOpenAI) == "gpt-4o-mini")
         #expect(restored.effectiveMultimodalModelID(for: .customOpenAI) == "gpt-4o-audio-preview")
@@ -2107,8 +2110,7 @@ struct AISubtitleTests {
         }
 
         let openRouterEndpoint = try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "sk-or-test")
-        let adapter = AIWireAdapterFactory.multimodalAdapter(for: .openRouter)
-        let request = try adapter.makeRequest(
+        let request = try OpenAICompatibleAudioWireAdapter.makeRequest(
             chunk: chunk,
             language: .english,
             translateToChinese: false,
@@ -2124,8 +2126,7 @@ struct AISubtitleTests {
 
         let customProfile = try AIProviderProfile.customOpenAI(baseURLString: "https://relay.example.com/v1")
         let customEndpoint = try AIResolvedEndpoint(profile: customProfile, apiKey: "sk-relay")
-        let customAdapter = AIWireAdapterFactory.multimodalAdapter(for: customProfile.wireProtocol)
-        let customRequest = try customAdapter.makeRequest(
+        let customRequest = try OpenAICompatibleAudioWireAdapter.makeRequest(
             chunk: chunk,
             language: .english,
             translateToChinese: false,
@@ -2142,7 +2143,7 @@ struct AISubtitleTests {
 
         // Empty choices -> malformedResponse
         do {
-            _ = try adapter.parseResponse(
+            _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
                 data: Data(#"{"choices":[]}"#.utf8),
                 expectTranslation: true
             )

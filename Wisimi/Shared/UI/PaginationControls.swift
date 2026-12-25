@@ -4,11 +4,10 @@ struct PaginationControls: View {
     let currentPage: Int
     let totalPages: Int?
     let isLoading: Bool
-    var hidesWhenSinglePage = true
     let onPageChanged: (Int) -> Void
 
     var body: some View {
-        if !hidesWhenSinglePage || (totalPages ?? 1) > 1 {
+        if (totalPages ?? 1) > 1 {
             HStack(spacing: 4) {
                 pageButton(
                     symbol: "chevron.left",

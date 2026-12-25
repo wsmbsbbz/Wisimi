@@ -62,7 +62,7 @@ public struct AISubtitleVTTHeader: Codable, Sendable, Equatable {
         self.degradedCount = max(0, degradedCount)
     }
 
-    public var noteLine: String {
+    var noteLine: String {
         "NOTE wisimi-ai-subtitle: v1; bilingual=\(bilingual); source=\(source.rawValue); lang=\(languageCode); degraded=\(degradedCount)"
     }
 
@@ -153,7 +153,7 @@ public struct SubtitleLine: Identifiable, Hashable, Codable, Sendable {
         return Self.cleanedForNarration(base)
     }
 
-    public static func cleanedForNarration(_ raw: String) -> String {
+    static func cleanedForNarration(_ raw: String) -> String {
         var result = stripBalancedAnnotations(raw, openers: ["(", "（"], closers: [")", "）"])
         result = stripBalancedAnnotations(result, openers: ["[", "【"], closers: ["]", "】"])
         for pattern in [#"\*[^*]*\*"#, #"＊[^＊]*＊"#] {

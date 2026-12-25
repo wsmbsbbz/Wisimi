@@ -82,12 +82,6 @@ final class AIProviderAccountStore {
         let restored = Self.loadConfig(from: resolvedConfigURL)
         self.activeProviderID = restored.activeProviderID
         self.customBaseURLString = restored.customBaseURLString
-
-        do {
-            try store.prepareForBackgroundAccess()
-        } catch {
-            Self.logger.debug("Background Keychain prep skipped: \(error.localizedDescription, privacy: .public)")
-        }
     }
 
     var activeProfile: AIProviderProfile {
@@ -255,14 +249,6 @@ final class AIProviderAccountStore {
         let targetProvider = providerID ?? activeProviderID
         try credentialStore.delete(for: targetProvider)
         if targetProvider == .openRouter {
-            keyInfo = nil
-        }
-        validationState = .idle
-        notifyCredentialChange()
-    }
-
-    func syncFromKeychain() {
-        if !isConfigured(for: .openRouter) {
             keyInfo = nil
         }
         validationState = .idle

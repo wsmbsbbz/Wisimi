@@ -17,7 +17,12 @@ extension WorkAudioPlayer {
             active: subtitleController.activeSource,
             preview: subtitleController.previewSnapshot
         )
-        applyLoadedSubtitles(updated)
+        updateSubtitle()
+        stopNarration(clearLast: true)
+        cancelPrefetchTasks()
+        synthesis.reset()
+        syncNarration()
+        prefetchUpcomingNarration()
     }
 
     func setSubtitleDisplayMode(_ mode: SubtitleDisplayMode) {
@@ -68,19 +73,6 @@ extension WorkAudioPlayer {
             }
             reloadSubtitlesSmoothly(localWorkID: localWorkID)
         }
-    }
-
-    func reloadSubtitlesIfNeeded(localWorkID: UUID, trackID: String) {
-        guard matchesCurrentTrack(
-            localWorkID: localWorkID,
-            trackID: trackID,
-            trackKey: nil,
-            trackTitle: nil,
-            mediaURLString: nil
-        ) else {
-            return
-        }
-        reloadSubtitlesSmoothly(localWorkID: localWorkID)
     }
 
     private func matchesCurrentTrack(
@@ -190,21 +182,6 @@ extension WorkAudioPlayer {
         }
 
         reconcilePrefetchTasks()
-        prefetchUpcomingNarration()
-    }
-
-    func applyLoadedSubtitles(_ lines: [SubtitleLine]) {
-        setSubtitleState(
-            lines: lines,
-            sources: subtitleController.availableSources,
-            active: subtitleController.activeSource,
-            preview: subtitleController.previewSnapshot
-        )
-        updateSubtitle()
-        stopNarration(clearLast: true)
-        cancelPrefetchTasks()
-        synthesis.reset()
-        syncNarration()
         prefetchUpcomingNarration()
     }
 }

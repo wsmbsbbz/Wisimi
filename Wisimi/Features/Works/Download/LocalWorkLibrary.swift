@@ -84,7 +84,7 @@ actor LocalWorkLibrary {
     }
 
     func loadWork(_ id: UUID) throws -> SourceWork {
-        let manifest = try read(id)
+        let manifest = try Self.readManifest(id, in: directory)
         let root = contentDirectory(for: id)
         return SourceWork(work: manifest.entry.presentation(in: root), tracks: resolve(manifest.tracks, in: root),
                           metadataWarning: manifest.entry.metadataWarning, onlineWorkID: manifest.entry.onlineWorkID)
@@ -93,7 +93,7 @@ actor LocalWorkLibrary {
     func subtitleWorkContext(for id: UUID, workTitle: String, trackTitle: String) -> AISubtitleWorkContext {
         let manifest: LocalWorkManifest
         do {
-            manifest = try read(id)
+            manifest = try Self.readManifest(id, in: directory)
         } catch {
             Self.logWarning("读取 AI 字幕上下文清单失败（\(id.uuidString)）：\(error.localizedDescription)")
             return AISubtitleWorkContext(workTitle: workTitle, trackTitle: trackTitle)
@@ -359,10 +359,10 @@ actor LocalWorkLibrary {
         return result
     }
 
-    func persistUpdatedEntry(_ updated: LocalWorkEntry, manifest: LocalWorkManifest? = nil) throws {
+    func persistUpdatedEntry(_ updated: LocalWorkEntry) throws {
         let rootDir = directory
         try Self.manifestLock.withLock {
-            let currentManifest = try manifest ?? Self.readManifest(updated.id, in: rootDir)
+            let currentManifest = try Self.readManifest(updated.id, in: rootDir)
             let updatedManifest = LocalWorkManifest(
                 entry: updated,
                 tracks: currentManifest.tracks,
@@ -431,11 +431,4 @@ actor LocalWorkLibrary {
     }
 
     func workDirectory(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString, isDirectory: true) }
-
-    private func read(_ id: UUID) throws -> LocalWorkManifest {
-        let index = workDirectory(id).appendingPathComponent("index.json")
-        let manifest = try JSONDecoder().decode(LocalWorkManifest.self, from: Data(contentsOf: index))
-        guard manifest.entry.id == id else { throw CocoaError(.fileReadCorruptFile) }
-        return manifest
-    }
 }
