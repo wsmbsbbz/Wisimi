@@ -2149,7 +2149,7 @@ struct AISubtitleTests {
             )
             Issue.record("Expected malformedResponse")
         } catch {
-            #expect(adapter.describeParseError(error, chunkIndex: 0, totalChunks: 1).contains("为空"))
+            #expect(OpenAICompatibleAudioWireAdapter.describeParseError(error, chunkIndex: 0, totalChunks: 1).contains("为空"))
         }
 
         // Content filter with native reason, provider, and numeric error code
@@ -2167,19 +2167,19 @@ struct AISubtitleTests {
         }
         """
         do {
-            _ = try adapter.parseResponse(
+            _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
                 data: Data(blockedJSON.utf8),
                 expectTranslation: true
             )
             Issue.record("Expected blocked error")
         } catch {
-            let description = adapter.describeParseError(error, chunkIndex: 0, totalChunks: 1)
+            let description = OpenAICompatibleAudioWireAdapter.describeParseError(error, chunkIndex: 0, totalChunks: 1)
             #expect(description.contains("SAFETY") && description.contains("Google") && description.contains("429"))
         }
 
         // Empty content string -> malformedResponse
         do {
-            _ = try adapter.parseResponse(
+            _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
                 data: Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"   "}}]}"#.utf8),
                 expectTranslation: false
             )
@@ -2203,7 +2203,7 @@ struct AISubtitleTests {
           ]
         }
         """
-        let parsed = try adapter.parseResponse(
+        let parsed = try OpenAICompatibleAudioWireAdapter.parseResponse(
             data: Data(fencedJSON.utf8),
             expectTranslation: true
         )
@@ -2221,20 +2221,20 @@ struct AISubtitleTests {
             finishReason: "stop"
         )
         do {
-            _ = try adapter.parseResponse(
+            _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
                 data: Data(zhRefusalJSON.utf8),
                 expectTranslation: true
             )
             Issue.record("Expected blocked error on zh refusal")
         } catch {
-            #expect(adapter.describeParseError(error, chunkIndex: 0, totalChunks: 1).contains("拒答"))
+            #expect(OpenAICompatibleAudioWireAdapter.describeParseError(error, chunkIndex: 0, totalChunks: 1).contains("拒答"))
         }
 
         // extractAPIErrorMessage + generic JSON decode error description
-        #expect(adapter.extractAPIErrorMessage(from: Data(#"{"error":{"message":"Quota exceeded"}}"#.utf8)) == "Quota exceeded")
-        #expect(adapter.extractAPIErrorMessage(from: Data(#"{"error":{"message":""}}"#.utf8)) == nil)
-        #expect(adapter.extractAPIErrorMessage(from: Data("{".utf8)) == nil)
-        #expect(adapter.describeParseError(URLError(.cannotDecodeContentData), chunkIndex: 0, totalChunks: 1).contains("JSON"))
+        #expect(OpenAICompatibleAudioWireAdapter.extractAPIErrorMessage(from: Data(#"{"error":{"message":"Quota exceeded"}}"#.utf8)) == "Quota exceeded")
+        #expect(OpenAICompatibleAudioWireAdapter.extractAPIErrorMessage(from: Data(#"{"error":{"message":""}}"#.utf8)) == nil)
+        #expect(OpenAICompatibleAudioWireAdapter.extractAPIErrorMessage(from: Data("{".utf8)) == nil)
+        #expect(OpenAICompatibleAudioWireAdapter.describeParseError(URLError(.cannotDecodeContentData), chunkIndex: 0, totalChunks: 1).contains("JSON"))
     }
 
     @Test func cloudMultimodalEngineScopesTaskKeyPerEndpoint() async throws {
