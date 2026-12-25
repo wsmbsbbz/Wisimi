@@ -13,12 +13,22 @@ final class SubtitleTrackController {
     private let previewLoader: PreviewLoader?
 
     private(set) var originalLines: [SubtitleLine] = []
+    private(set) var originalHeader: AISubtitleVTTHeader?
     private(set) var completedAILines: [SubtitleLine] = []
+    private(set) var completedAIHeader: AISubtitleVTTHeader?
     private(set) var previewSnapshot: AISubtitlePreviewSnapshot?
     private(set) var availableSources: [SubtitleSourceKind] = []
     private(set) var activeSource: SubtitleSourceKind = .original
     private(set) var userSelectedSource: SubtitleSourceKind?
     private(set) var displayMode: SubtitleDisplayMode
+
+    var activeHeader: AISubtitleVTTHeader? {
+        switch activeSource {
+        case .original: originalHeader
+        case .aiGenerated:
+            previewSnapshot.map { !$0.lines.isEmpty } == true ? nil : completedAIHeader
+        }
+    }
 
     var aiLines: [SubtitleLine] {
         if let previewSnapshot, !previewSnapshot.lines.isEmpty {
@@ -66,7 +76,9 @@ final class SubtitleTrackController {
 
     func reset() {
         originalLines = []
+        originalHeader = nil
         completedAILines = []
+        completedAIHeader = nil
         previewSnapshot = nil
         availableSources = []
         activeSource = .original
@@ -91,8 +103,10 @@ final class SubtitleTrackController {
         }
         guard !Task.isCancelled else { return [] }
 
-        originalLines = loadedOriginal
-        completedAILines = loadedAI
+        originalLines = loadedOriginal.lines
+        originalHeader = loadedOriginal.header
+        completedAILines = loadedAI.lines
+        completedAIHeader = loadedAI.header
         if let hydratedPreview {
             if let currentPreview = previewSnapshot, currentPreview.sequence > hydratedPreview.sequence {
                 // Keep newer live preview received while disk load was in flight.
@@ -164,10 +178,12 @@ final class SubtitleTrackController {
 
         let previousSource = activeSource
         let previousAI = aiLines
-        originalLines = loadedOriginal
+        originalLines = loadedOriginal.lines
+        originalHeader = loadedOriginal.header
         completedAILines = previousAI.isEmpty
-            ? loadedAI
-            : SubtitleLineReconciler.reconcileIDs(previous: previousAI, incoming: loadedAI)
+            ? loadedAI.lines
+            : SubtitleLineReconciler.reconcileIDs(previous: previousAI, incoming: loadedAI.lines)
+        completedAIHeader = loadedAI.header
         let currentPreviewToken = previewSnapshot.map { ($0.jobID, $0.sequence) }
         if currentPreviewToken?.0 == preLoadPreviewToken?.0 && currentPreviewToken?.1 == preLoadPreviewToken?.1 {
             previewSnapshot = nil
@@ -180,31 +196,32 @@ final class SubtitleTrackController {
         track: TrackNode,
         siblings: [TrackNode],
         localWorkID: UUID?
-    ) async -> (original: [SubtitleLine], ai: [SubtitleLine]) {
+    ) async -> (original: ParsedSubtitleDocument, ai: ParsedSubtitleDocument) {
         let matched = siblings.matchingSubtitles(for: track)
+        let empty = ParsedSubtitleDocument(lines: [], header: nil)
 
-        async let originalTask: [SubtitleLine] = {
+        async let originalTask: ParsedSubtitleDocument = {
             guard let subtitle = matched.bundled,
                   let url = subtitle.downloadSourceURL else {
-                return []
+                return empty
             }
             do {
                 let content = try await source.subtitleText(at: url)
-                return SubtitleParser.parse(content)
+                return SubtitleParser.parseDocument(content)
             } catch {
                 DiagnosticLogService.shared.record(
                     level: .debug,
                     category: "SubtitleTrackController",
                     message: "Load bundled subtitle failed: \(error.localizedDescription)"
                 )
-                return []
+                return empty
             }
         }()
 
-        async let aiTask: [SubtitleLine] = {
+        async let aiTask: ParsedSubtitleDocument = {
             if let aiNode = matched.preferredAI, let url = aiNode.downloadSourceURL {
                 do {
-                    if let loaded = try await storage.loadSubtitles(at: url) { return loaded }
+                    if let loaded = try await storage.loadSubtitleDocument(at: url) { return loaded }
                 } catch {
                     DiagnosticLogService.shared.record(
                         level: .debug,
@@ -217,7 +234,7 @@ final class SubtitleTrackController {
                audioURL.isFileURL,
                let diskURL = Self.findSiblingAISubtitleURL(forAudioFileURL: audioURL) {
                 do {
-                    if let loaded = try await storage.loadSubtitles(at: diskURL) { return loaded }
+                    if let loaded = try await storage.loadSubtitleDocument(at: diskURL) { return loaded }
                 } catch {
                     DiagnosticLogService.shared.record(
                         level: .debug,
@@ -226,17 +243,17 @@ final class SubtitleTrackController {
                     )
                 }
             }
-            guard let localWorkID else { return [] }
+            guard let localWorkID else { return empty }
             let key = AISubtitleKey.trackKey(for: track)
             do {
-                return try await storage.loadSubtitles(for: localWorkID, trackKey: key) ?? []
+                return try await storage.loadSubtitleDocument(for: localWorkID, trackKey: key) ?? empty
             } catch {
                 DiagnosticLogService.shared.record(
                     level: .debug,
                     category: "SubtitleTrackController",
                     message: "Load stored AI subtitle failed: \(error.localizedDescription)"
                 )
-                return []
+                return empty
             }
         }()
 
@@ -290,10 +307,14 @@ final class SubtitleTrackController {
     func configureDebugSubtitles(
         original: [SubtitleLine],
         ai: [SubtitleLine],
-        preferredSource: SubtitleSourceKind
+        preferredSource: SubtitleSourceKind,
+        originalHeader: AISubtitleVTTHeader? = nil,
+        aiHeader: AISubtitleVTTHeader? = nil
     ) -> [SubtitleLine] {
         originalLines = original
+        self.originalHeader = originalHeader
         completedAILines = ai
+        completedAIHeader = aiHeader
         previewSnapshot = nil
         userSelectedSource = nil
         var sources: [SubtitleSourceKind] = []

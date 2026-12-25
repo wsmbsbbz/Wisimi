@@ -90,7 +90,9 @@ struct WorksListView: View {
             .toolbar { browserToolbar }
             .navigationDestination(for: WorksRoute.self, destination: destination)
             .sheet(isPresented: $isFilterPresented) { filterSheet }
-            .sheet(isPresented: $isLoginPresented) {
+            .sheet(isPresented: $isLoginPresented, onDismiss: {
+                pendingMode = nil
+            }) {
                 LoginSheet(auth: auth) {
                     if let mode = pendingMode {
                         pendingMode = nil
@@ -199,6 +201,7 @@ struct WorksListView: View {
                     }
                 } else {
                     Button {
+                        pendingMode = nil
                         isLoginPresented = true
                     } label: {
                         Label("登录", systemImage: "person.crop.circle")
@@ -246,7 +249,10 @@ struct WorksListView: View {
                 auth: auth,
                 player: player,
                 onSearch: search,
-                onLoginRequired: { isLoginPresented = true },
+                onLoginRequired: {
+                    pendingMode = nil
+                    isLoginPresented = true
+                },
                 onOpenWork: { path.append(.detail($0)) },
                 onOpenLocalLibrary: {
                     showsLocalLibrary = true
@@ -382,8 +388,8 @@ private struct LoginSheet: View {
                 Task {
                     await auth.login(name: name, password: password)
                     if auth.isLoggedIn {
-                        dismiss()
                         onSuccess()
+                        dismiss()
                     }
                 }
             },

@@ -1,6 +1,7 @@
 import AudioToolbox
 import CryptoKit
 import Foundation
+import WisimiCore
 
 struct TTSVoice: Identifiable, Hashable {
     let id: String
@@ -128,6 +129,76 @@ enum TTSCache {
         let manager = FileManager.default
         guard manager.fileExists(atPath: url.path), !containsValidAudio(at: url) else { return }
         try? manager.removeItem(at: url)
+    }
+
+    static func pruneIfNeeded(
+        in directory: URL? = nil,
+        maxBytes: Int64 = 50_000_000,
+        maxFiles: Int = 200
+    ) {
+        let manager = FileManager.default
+        let targetDir = directory ?? manager.temporaryDirectory
+            .appendingPathComponent("wisimi-tts-v2", isDirectory: true)
+        guard manager.fileExists(atPath: targetDir.path) else { return }
+        let urls: [URL]
+        do {
+            urls = try manager.contentsOfDirectory(
+                at: targetDir,
+                includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey],
+                options: .skipsHiddenFiles
+            )
+        } catch {
+            DiagnosticLogService.shared.record(
+                level: .debug,
+                category: "TTSCache",
+                message: "List cache failed: \(error.localizedDescription)"
+            )
+            return
+        }
+
+        struct Entry {
+            let url: URL
+            let modifiedAt: Date
+            let size: Int64
+        }
+
+        var entries: [Entry] = []
+        var totalBytes: Int64 = 0
+        for url in urls where url.pathExtension.lowercased() == "mp3" {
+            let values: URLResourceValues
+            do {
+                values = try url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            } catch {
+                DiagnosticLogService.shared.record(
+                    level: .debug,
+                    category: "TTSCache",
+                    message: "Read cache metadata failed: \(error.localizedDescription)"
+                )
+                continue
+            }
+            let size = Int64(values.fileSize ?? 0)
+            let modified = values.contentModificationDate ?? .distantPast
+            entries.append(Entry(url: url, modifiedAt: modified, size: size))
+            totalBytes += size
+        }
+
+        guard entries.count > maxFiles || totalBytes > maxBytes else { return }
+        entries.sort { $0.modifiedAt < $1.modifiedAt }
+        var remainingCount = entries.count
+        for entry in entries {
+            guard remainingCount > maxFiles || totalBytes > maxBytes else { break }
+            do {
+                try manager.removeItem(at: entry.url)
+                remainingCount -= 1
+                totalBytes -= entry.size
+            } catch {
+                DiagnosticLogService.shared.record(
+                    level: .debug,
+                    category: "TTSCache",
+                    message: "Prune cache file failed: \(error.localizedDescription)"
+                )
+            }
+        }
     }
 }
 

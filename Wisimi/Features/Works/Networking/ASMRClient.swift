@@ -224,8 +224,16 @@ struct ASMRClient {
     }
 
     func fetchText(_ url: URL) async throws -> String {
-        let data = try await data(for: request(url: url))
-        return try TrackTextDecoder.decode(data)
+        let data = try await Data.loadRemote(
+            from: url,
+            session: session,
+            maxBytes: TrackTextDecoder.defaultMaxBytes
+        ) { status in
+            status == 401 ? ASMRClientError.unauthorized : ASMRClientError.httpStatus(status)
+        }
+        return try await Task.detached(priority: .userInitiated) {
+            try TrackTextDecoder.decode(data, maxBytes: TrackTextDecoder.defaultMaxBytes)
+        }.value
     }
 
     private func fetch<T: Decodable>(_ url: URL, token: String? = nil) async throws -> T {
@@ -264,8 +272,13 @@ struct ASMRClient {
 
     private func data(for request: URLRequest) async throws -> Data {
         let (data, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse, 200..<300 ~= httpResponse.statusCode else {
-            throw ASMRClientError.badResponse
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw ASMRClientError.invalidResponse
+        }
+        guard 200..<300 ~= httpResponse.statusCode else {
+            throw httpResponse.statusCode == 401
+                ? ASMRClientError.unauthorized
+                : ASMRClientError.httpStatus(httpResponse.statusCode)
         }
         return data
     }
@@ -481,9 +494,11 @@ private struct RecommendedRequest: Encodable {
     let withPlaylistStatus: [Int] = []
 }
 
-enum ASMRClientError: LocalizedError {
+enum ASMRClientError: LocalizedError, Equatable {
     case invalidURL
-    case badResponse
+    case invalidResponse
+    case unauthorized
+    case httpStatus(Int)
     case loginRequired
     case missingRecommenderUuid
     case noPlaylists
@@ -491,7 +506,9 @@ enum ASMRClientError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidURL: "请求地址无效"
-        case .badResponse: "接口返回异常"
+        case .invalidResponse: "接口返回异常"
+        case .unauthorized: "登录已过期，请重新登录"
+        case .httpStatus(let code): "接口返回异常（HTTP \(code)）"
         case .loginRequired: "请先登录"
         case .missingRecommenderUuid: "当前账号缺少推荐标识"
         case .noPlaylists: "暂无播放列表"

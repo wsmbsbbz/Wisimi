@@ -88,9 +88,9 @@ struct TextReaderSheet: View {
         text = nil
         errorMessage = nil
         do {
-            let data = try await Data.load(from: url)
+            let data = try await Data.load(from: url, maxBytes: TrackTextDecoder.defaultMaxBytes)
             text = try await Task.detached(priority: .userInitiated) {
-                try TrackTextDecoder.decode(data)
+                try TrackTextDecoder.decode(data, maxBytes: TrackTextDecoder.defaultMaxBytes)
             }.value
         } catch is CancellationError {
         } catch {
@@ -100,42 +100,61 @@ struct TextReaderSheet: View {
 }
 
 private struct ZoomableRemoteImage: View {
+    private static let maxPreviewImageBytes = 20_000_000
+
     let url: URL
     @State private var image: UIImage?
-    @State private var didFail = false
+    @State private var errorMessage: String?
+    @State private var reloadToken = 0
 
     var body: some View {
         Group {
             if let image {
                 ZoomableImage(image: image)
-            } else if didFail {
-                Image(systemName: "photo")
-                    .font(.largeTitle)
-                    .foregroundStyle(.secondary)
+            } else if let errorMessage {
+                VStack(spacing: 12) {
+                    Image(systemName: "photo")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text(errorMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("重试") {
+                        reloadToken += 1
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+                }
+                .padding()
             } else {
                 ProgressView()
                     .tint(.white)
             }
         }
-        .task(id: url) {
+        .task(id: "\(url.absoluteString)-\(reloadToken)") {
             await load()
         }
     }
 
     private func load() async {
         image = nil
-        didFail = false
+        errorMessage = nil
         do {
-            let data = try await Data.load(from: url)
+            let data = try await Data.load(from: url, maxBytes: Self.maxPreviewImageBytes)
             guard !Task.isCancelled else { return }
-            guard let loadedImage = UIImage(data: data) else {
-                didFail = true
+            let loadedImage = await Task.detached(priority: .userInitiated) {
+                UIImage(data: data)
+            }.value
+            guard !Task.isCancelled else { return }
+            guard let loadedImage else {
+                errorMessage = "无法解析图片内容。"
                 return
             }
             image = loadedImage
         } catch is CancellationError {
         } catch {
-            didFail = true
+            errorMessage = error.localizedDescription
         }
     }
 }

@@ -306,8 +306,11 @@ public enum AISubtitleQueueReducer {
             jobs[index].status = .queued
             jobs[index].pauseReason = nil
             jobs[index].errorMessage = nil
-            if resetOfflineFailedProgress && jobs[index].asrEngine != .cloudAI {
-                jobs[index].progress = jobs[index].hasIntermediateTranscript ? 0.5 : 0
+            if resetOfflineFailedProgress {
+                jobs[index].skipIndex = nil
+                if jobs[index].mode != .translateExistingSubtitle && jobs[index].asrEngine != .cloudAI {
+                    jobs[index].progress = jobs[index].hasIntermediateTranscript ? 0.5 : 0
+                }
             }
             count += 1
         }

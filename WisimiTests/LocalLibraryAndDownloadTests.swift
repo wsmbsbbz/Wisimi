@@ -142,9 +142,19 @@ struct LocalLibraryAndDownloadTests {
             _ = try TrackTextDecoder.decode(Data(repeating: 65, count: 16), maxBytes: 8)
         }
         // Invalid byte sequences must throw rather than silently returning ""
-        let invalidBytes = Data([0xFF, 0xFE, 0xFF, 0xFE, 0x00, 0xD8, 0x80, 0x81, 0xC0, 0xAF, 0xFF])
+        let invalidBytes = Data([0x80, 0x81, 0xC0, 0xAF, 0xF5, 0xFE, 0xFF, 0x80])
         #expect(throws: (any Error).self) {
             _ = try TrackTextDecoder.decode(invalidBytes)
+        }
+        // Data.load enforces maxBytes for local files before reading unbounded content
+        let oversizedFile = files.temporaryDirectory.appendingPathComponent("oversized-\(UUID().uuidString).txt")
+        defer { try? files.removeItem(at: oversizedFile) }
+        try Data(repeating: 65, count: 64).write(to: oversizedFile)
+        do {
+            _ = try await Data.load(from: oversizedFile, maxBytes: 16)
+            Issue.record("Expected DataLoadError.fileTooLarge")
+        } catch let error as DataLoadError {
+            #expect(error == .fileTooLarge(limitBytes: 16))
         }
 
         let metadataURL = original.appendingPathComponent("wisimi.json")

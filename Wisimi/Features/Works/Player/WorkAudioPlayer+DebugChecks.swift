@@ -105,12 +105,14 @@ extension WorkAudioPlayer {
         let loaded = subtitleController.configureDebugSubtitles(
             original: original,
             ai: ai,
-            preferredSource: .aiGenerated
+            preferredSource: .aiGenerated,
+            aiHeader: AISubtitleVTTHeader(bilingual: true, source: .asr, languageCode: "ja", degradedCount: 1)
         )
         setSubtitleState(
             lines: loaded,
             sources: subtitleController.availableSources,
-            active: subtitleController.activeSource
+            active: subtitleController.activeSource,
+            header: subtitleController.activeHeader
         )
         setCurrentSubtitleIndex(1)
         setNarrationState(.enabled)

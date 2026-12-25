@@ -82,7 +82,12 @@ struct WorkSource {
     }
 
     func subtitleText(at url: URL) async throws -> String {
-        if url.isFileURL { return try TrackTextDecoder.decode(Data(contentsOf: url)) }
+        if url.isFileURL {
+            let data = try await Data.load(from: url, maxBytes: TrackTextDecoder.defaultMaxBytes)
+            return try await Task.detached(priority: .userInitiated) {
+                try TrackTextDecoder.decode(data, maxBytes: TrackTextDecoder.defaultMaxBytes)
+            }.value
+        }
         return try await client.fetchText(url)
     }
 }

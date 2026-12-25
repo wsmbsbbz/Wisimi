@@ -490,15 +490,16 @@ struct LocalWorkDetailView: View {
     private func deleteEntries(_ entries: [DownloadEntry]) async {
         guard !entries.isEmpty else { return }
         downloads.message = nil
-        downloads.remove(Set(entries.map(\.id)))
+        let removedIDs = downloads.remove(Set(entries.map(\.id)))
         if let error = downloads.message {
             deleteError = error
             downloads.message = nil
-            return
         }
-        await aiSubtitles.removeSubtitlesForDeletedTracks(localWorkID: id, tracks: entries.map(\.track))
+        let removedEntries = entries.filter { removedIDs.contains($0.id) }
+        guard !removedEntries.isEmpty else { return }
+        await aiSubtitles.removeSubtitlesForDeletedTracks(localWorkID: id, tracks: removedEntries.map(\.track))
         let resolvedOnlineID = onlineWorkID
-        for entry in entries {
+        for entry in removedEntries {
             player.removeLocalWorkFromPlayback(
                 id,
                 onlineWorkID: resolvedOnlineID,
@@ -525,11 +526,14 @@ struct LocalWorkDetailView: View {
         isRemoving = true
         defer { isRemoving = false }
         let resolvedOnlineID = onlineWorkID
+        downloads.message = nil
+        if downloads.savedWork(localWorkID: id) != nil, !downloads.removeWork(localWorkID: id) {
+            deleteError = downloads.message ?? "删除失败"
+            downloads.message = nil
+            return
+        }
         do {
             aiSubtitles.cancelJobs(forLocalWork: id)
-            if downloads.savedWork(localWorkID: id) != nil {
-                downloads.removeWork(localWorkID: id)
-            }
             try await source.library.remove(id)
             player.removeLocalWorkFromPlayback(id, onlineWorkID: resolvedOnlineID)
             onDeleted()

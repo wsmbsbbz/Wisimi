@@ -106,7 +106,8 @@ extension WorkAudioPlayer {
                 lines: lines,
                 sources: self.subtitleController.availableSources,
                 active: self.subtitleController.activeSource,
-                preview: self.subtitleController.previewSnapshot
+                preview: self.subtitleController.previewSnapshot,
+                header: self.subtitleController.activeHeader
             )
             self.updateSubtitle()
             self.syncNarration()

@@ -192,6 +192,22 @@ struct StateAndTimerTests {
         browser.mode = .latest
         await browser.reload(token: nil, recommenderUUID: nil)
         #expect(browser.page.errorMessage != nil && !browser.page.isLoading)
+
+        // PlaylistCatalog supports pagination beyond 20 playlists with deduplication
+        HTTPStub.respond = { request in
+            let page = request.url?.query?.contains("page=2") == true ? 2 : 1
+            let json = page == 1
+                ? #"{"playlists":[{"id":"p1","name":"列表 1","privacy":0,"description":"","works_count":1,"exist":false}],"pagination":{"currentPage":1,"pageSize":1,"totalCount":2}}"#
+                : #"{"playlists":[{"id":"p1","name":"列表 1","privacy":0,"description":"","works_count":1,"exist":false},{"id":"p2","name":"列表 2","privacy":0,"description":"","works_count":3,"exist":false}],"pagination":{"currentPage":2,"pageSize":1,"totalCount":2}}"#
+            return (200, json)
+        }
+        catalog.reset()
+        _ = try await catalog.ensureSelection(token: "test")
+        #expect(catalog.playlists.map(\.id) == ["p1"])
+        #expect(catalog.hasMore)
+        try await catalog.loadMore(token: "test")
+        #expect(catalog.playlists.map(\.id) == ["p1", "p2"])
+        #expect(!catalog.hasMore)
     }
 
     @Test func workDetailPageState() async {

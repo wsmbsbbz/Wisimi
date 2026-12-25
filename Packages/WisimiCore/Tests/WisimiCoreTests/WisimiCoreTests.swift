@@ -28,6 +28,8 @@ struct WisimiCoreTests {
         let rendered = VTTWriter.render(lines, header: header)
         let parsed = SubtitleParser.parseDocument(rendered)
         #expect(parsed.header == header)
+        #expect(parsed.header?.badgeSummary == "AI 听译 · JA · 1 句保留原文")
+        #expect(AISubtitleVTTHeader(bilingual: true, source: .translate, languageCode: "ja").badgeSummary == "AI 翻译 · JA")
         #expect(parsed.lines.count == 2)
         #expect(parsed.lines[0].isBilingual)
         #expect(parsed.lines[0].displayText(for: .originalOnly) == "おやすみなさい（小声）")

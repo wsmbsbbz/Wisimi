@@ -92,7 +92,7 @@ actor AISubtitleStorage {
         try writeManifest(manifest, for: localWorkID)
     }
 
-    func loadSubtitles(at fileURL: URL) throws -> [SubtitleLine]? {
+    func loadSubtitleDocument(at fileURL: URL) throws -> ParsedSubtitleDocument? {
         guard files.fileExists(atPath: fileURL.path) else { return nil }
         let data = try Data(contentsOf: fileURL)
         guard data.count <= 10_000_000 else {
@@ -101,13 +101,21 @@ actor AISubtitleStorage {
         guard let text = String(bytes: data, encoding: .utf8) else {
             throw AISubtitleError.existingSubtitleUnreadable
         }
-        return SubtitleParser.parse(text)
+        return SubtitleParser.parseDocument(text)
+    }
+
+    func loadSubtitleDocument(for localWorkID: UUID, trackKey: String) throws -> ParsedSubtitleDocument? {
+        guard let record = record(for: localWorkID, trackKey: trackKey) else { return nil }
+        let url = subtitleDirectory(for: localWorkID).appendingPathComponent(record.fileName)
+        return try loadSubtitleDocument(at: url)
+    }
+
+    func loadSubtitles(at fileURL: URL) throws -> [SubtitleLine]? {
+        try loadSubtitleDocument(at: fileURL)?.lines
     }
 
     func loadSubtitles(for localWorkID: UUID, trackKey: String) throws -> [SubtitleLine]? {
-        guard let record = record(for: localWorkID, trackKey: trackKey) else { return nil }
-        let url = subtitleDirectory(for: localWorkID).appendingPathComponent(record.fileName)
-        return try loadSubtitles(at: url)
+        try loadSubtitleDocument(for: localWorkID, trackKey: trackKey)?.lines
     }
 
     func removeSubtitleFile(at fileURL: URL) throws {

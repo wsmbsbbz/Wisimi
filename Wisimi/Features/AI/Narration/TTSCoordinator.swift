@@ -62,7 +62,9 @@ final class TTSCoordinator {
                 } catch {
                     if id == generation {
                         jobs[key] = nil
-                        if !(error is CancellationError), !Task.isCancelled { results[key] = .failure(error) }
+                        if Self.shouldCacheFailure(error) {
+                            results[key] = .failure(error)
+                        }
                     }
                     throw error
                 }
@@ -107,7 +109,22 @@ final class TTSCoordinator {
         }
         if let existing = cached(request) { return existing }
         try FileManager.default.moveItem(at: temporary, to: url)
+        TTSCache.pruneIfNeeded(in: cacheDirectory)
         return url
+    }
+
+    private static func shouldCacheFailure(_ error: Error) -> Bool {
+        if error is CancellationError || Task.isCancelled { return false }
+        if error is URLError { return false }
+        if let ttsError = error as? TTSSynthesisError {
+            switch ttsError {
+            case .timeout, .transport:
+                return false
+            case .unsupportedConfiguration, .invalidResponse, .emptyAudio:
+                return true
+            }
+        }
+        return true
     }
 
     private func checkActive(_ id: UUID) throws {

@@ -68,6 +68,20 @@ public struct AIModelInfo: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+public enum AIModelCatalogError: LocalizedError, Equatable, Sendable {
+    case unauthorized(Int)
+    case httpStatus(Int)
+    case invalidResponse
+
+    public var errorDescription: String? {
+        switch self {
+        case .unauthorized(let code): "API Key 无效或已过期（HTTP \(code)）"
+        case .httpStatus(let code): "模型目录接口返回异常（HTTP \(code)）"
+        case .invalidResponse: "模型目录响应格式异常"
+        }
+    }
+}
+
 public actor AIModelCatalogService {
     public static let shared = AIModelCatalogService()
 
@@ -100,11 +114,11 @@ public actor AIModelCatalogService {
         return []
     }
 
-    public func loadModels(
+    public func fetchModels(
         for profile: AIProviderProfile = .openRouterDefault,
         apiKey: String? = nil,
         forceRefresh: Bool = false
-    ) async -> [AIModelInfo] {
+    ) async throws -> [AIModelInfo] {
         let scope = profile.cacheScopeKey
         let fileURL = cacheURL(forScope: scope)
 
@@ -125,19 +139,11 @@ public actor AIModelCatalogService {
             }
         }
 
-        do {
-            let models = try await fetchRemoteModels(from: profile.modelsURL, apiKey: apiKey)
-            let snapshot = CachedCatalog(fetchedAt: Date(), models: models)
-            memoryCacheByScope[scope] = snapshot
-            saveDiskCache(snapshot, to: fileURL)
-            return models
-        } catch {
-            if let fallback = memoryCacheByScope[scope] ?? loadDiskCache(from: fileURL) {
-                memoryCacheByScope[scope] = fallback
-                return fallback.models
-            }
-            return []
-        }
+        let models = try await fetchRemoteModels(from: profile.modelsURL, apiKey: apiKey)
+        let snapshot = CachedCatalog(fetchedAt: Date(), models: models)
+        memoryCacheByScope[scope] = snapshot
+        saveDiskCache(snapshot, to: fileURL)
+        return models
     }
 
     private func fetchRemoteModels(from endpoint: URL, apiKey: String?) async throws -> [AIModelInfo] {
@@ -150,10 +156,23 @@ public actor AIModelCatalogService {
         }
 
         let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
+        guard let http = response as? HTTPURLResponse else {
+            throw AIModelCatalogError.invalidResponse
         }
-        let decoded = try JSONDecoder().decode(AIModelsEnvelope.self, from: data)
+        switch http.statusCode {
+        case 200..<300:
+            break
+        case 401, 403:
+            throw AIModelCatalogError.unauthorized(http.statusCode)
+        default:
+            throw AIModelCatalogError.httpStatus(http.statusCode)
+        }
+        let decoded: AIModelsEnvelope
+        do {
+            decoded = try JSONDecoder().decode(AIModelsEnvelope.self, from: data)
+        } catch {
+            throw AIModelCatalogError.invalidResponse
+        }
         return decoded.data.map { item in
             AIModelInfo(
                 id: item.id,

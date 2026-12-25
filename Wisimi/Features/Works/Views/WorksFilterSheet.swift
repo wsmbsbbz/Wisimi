@@ -48,8 +48,13 @@ struct WorksFilterSheet: View {
                 case .playlists:
                     PlaylistFilterSections(
                         playlists: managedPlaylists,
+                        hasMore: catalog.hasMore,
+                        isLoadingMore: catalog.isLoadingMore,
                         selectedID: $playlistID,
                         editor: $playlistEditor,
+                        onLoadMore: {
+                            Task { await loadMorePlaylists() }
+                        },
                         onDelete: { playlist in
                             Task { await deletePlaylist(playlist) }
                         }
@@ -102,6 +107,21 @@ struct WorksFilterSheet: View {
         }
     }
 
+    private func loadMorePlaylists() async {
+        guard let token else {
+            mutationMessage = "请先登录"
+            return
+        }
+        mutationMessage = nil
+        do {
+            try await catalog.loadMore(token: token)
+        } catch is CancellationError {
+            return
+        } catch {
+            mutationMessage = error.userFacingMessage
+        }
+    }
+
     private func deletePlaylist(_ playlist: PlaylistSummary) async {
         guard let token else {
             mutationMessage = "请先登录"
@@ -147,8 +167,11 @@ private struct ReviewFilterSections: View {
 
 private struct PlaylistFilterSections: View {
     let playlists: [PlaylistSummary]
+    let hasMore: Bool
+    let isLoadingMore: Bool
     @Binding var selectedID: String?
     @Binding var editor: PlaylistEditor?
+    let onLoadMore: () -> Void
     let onDelete: (PlaylistSummary) -> Void
 
     var body: some View {
@@ -169,6 +192,20 @@ private struct PlaylistFilterSections: View {
                             )
                         }
                     }
+                }
+                if hasMore {
+                    Button(action: onLoadMore) {
+                        HStack {
+                            Spacer()
+                            if isLoadingMore {
+                                ProgressView()
+                            } else {
+                                Text("加载更多播放列表")
+                            }
+                            Spacer()
+                        }
+                    }
+                    .disabled(isLoadingMore)
                 }
             }
         }

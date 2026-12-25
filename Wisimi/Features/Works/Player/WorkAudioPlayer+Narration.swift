@@ -86,6 +86,9 @@ extension WorkAudioPlayer {
                       self.lastNarrationID == narrationID,
                       self.position < effectiveCutoff else { return }
                 self.setNarrationState(.enabled)
+                if self.narrationSettings.runtimeNotice != nil {
+                    self.narrationSettings.runtimeNotice = nil
+                }
                 let item = AVPlayerItem(url: audio.url)
                 self.narrationPlayer.replaceCurrentItem(with: item)
                 self.narrationPlayer.volume = Float(self.narrationSettings.volume)

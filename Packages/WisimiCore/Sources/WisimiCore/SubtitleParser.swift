@@ -62,6 +62,22 @@ public struct AISubtitleVTTHeader: Codable, Sendable, Equatable {
         self.degradedCount = max(0, degradedCount)
     }
 
+    public var badgeSummary: String {
+        let sourceLabel = switch source {
+        case .asr: "AI 听译"
+        case .translate: "AI 翻译"
+        }
+        var parts = [sourceLabel]
+        let lang = languageCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !lang.isEmpty, lang.lowercased() != "auto" {
+            parts.append(lang.uppercased())
+        }
+        if degradedCount > 0 {
+            parts.append("\(degradedCount) 句保留原文")
+        }
+        return parts.joined(separator: " · ")
+    }
+
     var noteLine: String {
         "NOTE wisimi-ai-subtitle: v1; bilingual=\(bilingual); source=\(source.rawValue); lang=\(languageCode); degraded=\(degradedCount)"
     }
@@ -327,19 +343,20 @@ public enum SubtitleParser {
     }
 
     private static func parseLRC(_ content: String) -> [SubtitleLine] {
-        let regex = try? NSRegularExpression(pattern: #"\[(\d{2}):(\d{2})\.(\d{2})\]"#)
+        let pattern = #/\[(\d{2,}):(\d{2})\.(\d{2,3})\]/#
         var lines: [SubtitleLine] = []
 
         for row in content.components(separatedBy: .newlines) {
-            let range = NSRange(row.startIndex..<row.endIndex, in: row)
-            let matches = regex?.matches(in: row, range: range) ?? []
-            let text = regex?.stringByReplacingMatches(in: row, range: range, withTemplate: "").trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let matches = row.matches(of: pattern)
+            let text = row.replacing(pattern, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !matches.isEmpty, !text.isEmpty else { continue }
             for match in matches {
-                guard let minutes = Int(row[match.range(at: 1)]),
-                      let seconds = Int(row[match.range(at: 2)]),
-                      let centiseconds = Int(row[match.range(at: 3)]) else { continue }
-                let start = Double(minutes * 60 + seconds) + Double(centiseconds) / 100
+                guard let minutes = Int(match.1),
+                      let seconds = Int(match.2),
+                      let fraction = Double("0.\(match.3)"),
+                      fraction.isFinite else { continue }
+                let start = Double(minutes * 60 + seconds) + fraction
+                guard start.isFinite, start >= 0, start <= VTTWriter.maxTimestampSeconds else { continue }
                 lines.append(SubtitleLine(start: start, end: start + 5, text: text))
             }
         }
@@ -437,12 +454,5 @@ public enum VTTWriter {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: " ")
-    }
-}
-
-private extension String {
-    subscript(_ range: NSRange) -> String {
-        guard let range = Range(range, in: self) else { return "" }
-        return String(self[range])
     }
 }

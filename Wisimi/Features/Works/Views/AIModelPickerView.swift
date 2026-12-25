@@ -35,7 +35,7 @@ struct AIModelPickerView: View {
             supportsRichMetadata: profile.capabilities.supportsRichModelCatalog,
             loadCached: { await catalogService.cachedModels(for: profile) },
             loadRemote: { force in
-                await catalogService.loadModels(for: profile, apiKey: apiKey, forceRefresh: force)
+                try await catalogService.fetchModels(for: profile, apiKey: apiKey, forceRefresh: force)
             }
         ) { model in
             onSelect(model)
@@ -56,12 +56,13 @@ private struct AIModelCatalogBrowser: View {
     let mode: AIModelCatalogBrowserMode
     let supportsRichMetadata: Bool
     let loadCached: () async -> [AIModelInfo]
-    let loadRemote: (Bool) async -> [AIModelInfo]
+    let loadRemote: (Bool) async throws -> [AIModelInfo]
     let onSelect: (AIModelInfo) -> Void
 
     @State private var models: [AIModelInfo] = []
     @State private var searchText = ""
     @State private var isLoading = false
+    @State private var errorMessage: String?
 
     private var filteredModels: [AIModelInfo] {
         let base: [AIModelInfo]
@@ -85,6 +86,17 @@ private struct AIModelCatalogBrowser: View {
             if isLoading && models.isEmpty {
                 ProgressView("正在拉取模型列表…")
                     .frame(maxWidth: .infinity, alignment: .center)
+            } else if let errorMessage, models.isEmpty {
+                ContentUnavailableView {
+                    Label("无法加载模型目录", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(errorMessage)
+                } actions: {
+                    Button("重试") {
+                        Task { await reload(force: true) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
             } else if filteredModels.isEmpty {
                 ContentUnavailableView(
                     models.isEmpty ? "暂无目录数据" : "没有匹配的模型",
@@ -92,6 +104,20 @@ private struct AIModelCatalogBrowser: View {
                     description: Text(models.isEmpty ? "可下拉刷新或返回直接手填 Model ID。" : "尝试更换关键词，或返回手填 Model ID。")
                 )
             } else {
+                if let errorMessage {
+                    Section {
+                        HStack(spacing: 10) {
+                            Label(errorMessage, systemImage: "exclamationmark.triangle")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                            Spacer(minLength: 8)
+                            Button("重试") {
+                                Task { await reload(force: true) }
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                    }
+                }
                 ForEach(filteredModels) { model in
                     Button {
                         onSelect(model)
@@ -168,7 +194,14 @@ private struct AIModelCatalogBrowser: View {
     private func reload(force: Bool) async {
         isLoading = true
         defer { isLoading = false }
-        models = await loadRemote(force)
+        do {
+            models = try await loadRemote(force)
+            errorMessage = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            errorMessage = error.userFacingMessage
+        }
     }
 }
 
@@ -242,10 +275,15 @@ struct AISubtitleAdvancedSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: "\(accountStore.activeProviderID.rawValue)|\(accountStore.credentialRevision)") {
             guard catalog.isEmpty else { return }
-            loadedCatalog = await catalogService.loadModels(
-                for: accountStore.activeProfile,
-                apiKey: accountStore.activeAPIKeyOrNil()
-            )
+            let profile = accountStore.activeProfile
+            do {
+                loadedCatalog = try await catalogService.fetchModels(
+                    for: profile,
+                    apiKey: accountStore.activeAPIKeyOrNil()
+                )
+            } catch {
+                loadedCatalog = await catalogService.cachedModels(for: profile)
+            }
         }
     }
 

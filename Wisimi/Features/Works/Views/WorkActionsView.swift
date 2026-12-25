@@ -128,13 +128,23 @@ private struct PlaylistMembershipSheet: View {
         FormSheet(title: "添加到播放列表", errorMessage: state.errorMessage) {
             Section("播放列表") {
                 if state.playlists.isEmpty {
-                    if state.errorMessage == nil {
-                        if state.pagination == nil {
-                            ProgressView("加载播放列表...")
-                        } else {
-                            Text("暂无播放列表")
+                    if let errorMessage = state.errorMessage {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(errorMessage)
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
+                            Button("重试") {
+                                Task { await state.load(page: 1, token: token) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(state.isLoading)
                         }
+                        .padding(.vertical, 4)
+                    } else if state.pagination == nil {
+                        ProgressView("加载播放列表...")
+                    } else {
+                        Text("暂无播放列表")
+                            .foregroundStyle(.secondary)
                     }
                 } else {
                     ForEach(state.playlists) { playlist in

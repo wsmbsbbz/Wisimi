@@ -1,16 +1,85 @@
 import Foundation
 
+nonisolated enum DataLoadError: LocalizedError, Equatable {
+    case fileTooLarge(limitBytes: Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .fileTooLarge(let limitBytes):
+            if limitBytes >= 1_000_000 {
+                return "文件超过 \(limitBytes / 1_000_000) MB，暂不支持加载。"
+            }
+            return "文件超过 \(max(limitBytes / 1_000, 1)) KB，暂不支持加载。"
+        }
+    }
+}
+
 extension Data {
-    /// Loads bytes from a local file URL off the main actor or from an HTTP(S) URL with status validation.
-    nonisolated static func load(from url: URL, session: URLSession = .shared) async throws -> Data {
+    /// Loads bytes from a local file URL off the main actor or from an HTTP(S) URL with status validation and optional byte cap.
+    nonisolated static func load(
+        from url: URL,
+        session: URLSession = .shared,
+        maxBytes: Int? = nil
+    ) async throws -> Data {
         if url.isFileURL {
             return try await Task.detached(priority: .userInitiated) {
-                try Data(contentsOf: url, options: .mappedIfSafe)
+                if let maxBytes {
+                    let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    if let size, size > maxBytes {
+                        throw DataLoadError.fileTooLarge(limitBytes: maxBytes)
+                    }
+                    let handle = try FileHandle(forReadingFrom: url)
+                    defer { try? handle.close() }
+                    let data = try handle.read(upToCount: maxBytes + 1) ?? Data()
+                    guard data.count <= maxBytes else {
+                        throw DataLoadError.fileTooLarge(limitBytes: maxBytes)
+                    }
+                    return data
+                }
+                return try Data(contentsOf: url, options: .mappedIfSafe)
             }.value
         }
-        let (data, response) = try await session.data(from: url)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+        return try await loadRemote(from: url, session: session, maxBytes: maxBytes) { status in
+            URLError(status == 401 ? .userAuthenticationRequired : .badServerResponse)
+        }
+    }
+
+    nonisolated static func loadRemote(
+        from url: URL,
+        session: URLSession,
+        maxBytes: Int?,
+        statusError: @Sendable (Int) -> Error
+    ) async throws -> Data {
+        guard let maxBytes else {
+            let (data, response) = try await session.data(from: url)
+            guard let http = response as? HTTPURLResponse else {
+                throw URLError(.badServerResponse)
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                throw statusError(http.statusCode)
+            }
+            return data
+        }
+
+        let (bytes, response) = try await session.bytes(from: url)
+        guard let http = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw statusError(http.statusCode)
+        }
+        if response.expectedContentLength > Int64(maxBytes) {
+            throw DataLoadError.fileTooLarge(limitBytes: maxBytes)
+        }
+        var data = Data()
+        if response.expectedContentLength > 0 {
+            data.reserveCapacity(Swift.min(Int(response.expectedContentLength), maxBytes))
+        }
+        for try await byte in bytes {
+            if data.count >= maxBytes {
+                throw DataLoadError.fileTooLarge(limitBytes: maxBytes)
+            }
+            data.append(byte)
         }
         return data
     }
