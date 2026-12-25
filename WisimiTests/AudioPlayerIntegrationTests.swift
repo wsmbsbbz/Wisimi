@@ -48,6 +48,16 @@ struct AudioPlayerIntegrationTests {
         #expect(context?.index == 1)
     }
 
+    @Test func scheduledCutoffDoesNotRetainPlayer() async throws {
+        weak var released: WorkAudioPlayer?
+        do {
+            let player = Self.makePlayer()
+            released = player
+            player.scheduleNarrationCutoff(at: 60, narrationID: "line")
+        }
+        try await waitUntil { released == nil }
+    }
+
     @Test func narrationCutoffAndStaleStateReset() async throws {
         let player = Self.makePlayer()
         try player.prepareDebugPlayback()

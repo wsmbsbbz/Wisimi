@@ -43,12 +43,16 @@ struct DiagnosticLogTests {
     @Test("Redacts quoted API key headers containing whitespace")
     func redactsQuotedAPIKeyWithSpaces() {
         let raw = """
+        x-api-key="alpha'privateSuffix"
+        api-key='alpha"otherSuffix'
         x-api-key="my secret token"
         api-key: 'another secret value'
         x-api-key="part1 \\"part2\\" part3"
         """
         let redacted = DiagnosticRedactor.redact(raw)
 
+        #expect(!redacted.contains("privateSuffix"))
+        #expect(!redacted.contains("otherSuffix"))
         #expect(!redacted.contains("my"))
         #expect(!redacted.contains("secret"))
         #expect(!redacted.contains("token"))

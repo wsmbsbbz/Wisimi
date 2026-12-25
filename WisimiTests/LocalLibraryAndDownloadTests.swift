@@ -888,10 +888,14 @@ struct LocalLibraryAndDownloadTests {
         #expect(!FileManager.default.fileExists(atPath: validDir.path))
     }
 
-    @Test func enqueueRollsBackPartialRelocatedFilesOnFailure() async throws {
+    enum Relocation: CaseIterable {
+        case blockedParent, occupiedFile, occupiedDirectory, swap, swapWithManifestFailure
+    }
+
+    @Test(arguments: Relocation.allCases)
+    func enqueuePreservesRelocatedFiles(_ scenario: Relocation) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("wisimi-rollback-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 
         let localID = UUID()
         let workDir = root.appendingPathComponent(localID.uuidString, isDirectory: true)
@@ -901,7 +905,7 @@ struct LocalLibraryAndDownloadTests {
         try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
         let fileA = dirA.appendingPathComponent("01.mp3")
-        let fileB = dirB.appendingPathComponent("02.mp3")
+        let fileB = dirB.appendingPathComponent("01.mp3")
         try Data("audio-a".utf8).write(to: fileA)
         try Data("audio-b".utf8).write(to: fileB)
 
@@ -911,8 +915,8 @@ struct LocalLibraryAndDownloadTests {
         )
         let trackA = TrackNode(type: "audio", title: "01.mp3", hash: "ha", duration: 1, children: nil,
                                mediaStreamUrl: nil, mediaDownloadUrl: "https://example.test/01.mp3", size: 7)
-        let trackB = TrackNode(type: "audio", title: "02.mp3", hash: "hb", duration: 1, children: nil,
-                               mediaStreamUrl: nil, mediaDownloadUrl: "https://example.test/02.mp3", size: 7)
+        let trackB = TrackNode(type: "audio", title: "01.mp3", hash: "hb", duration: 1, children: nil,
+                               mediaStreamUrl: nil, mediaDownloadUrl: "https://example.test/01.mp3", size: 7)
         let entryA = DownloadEntry(
             id: UUID(), key: DownloadStore.key(for: trackA, workID: 88),
             workID: 88, localWorkID: localID, trackID: "ha",
@@ -921,14 +925,17 @@ struct LocalLibraryAndDownloadTests {
         let entryB = DownloadEntry(
             id: UUID(), key: DownloadStore.key(for: trackB, workID: 88),
             workID: 88, localWorkID: localID, trackID: "hb",
-            track: trackB, relativePath: "b/02.mp3", state: .completed, received: 7, expected: 7
+            track: trackB, relativePath: "b/01.mp3", state: .completed, received: 7, expected: 7
         )
-        let originalTree = [
-            TrackNode(type: "folder", title: "a", hash: "fa", duration: nil, children: [trackA],
-                      mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil),
-            TrackNode(type: "folder", title: "b", hash: "fb", duration: nil, children: [trackB],
-                      mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil)
-        ]
+        func tree(_ folderA: String, _ folderB: String) -> [TrackNode] {
+            [
+                TrackNode(type: "folder", title: folderA, hash: "fa", duration: nil, children: [trackA],
+                          mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil),
+                TrackNode(type: "folder", title: folderB, hash: "fb", duration: nil, children: [trackB],
+                          mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil)
+            ]
+        }
+        let originalTree = tree("a", "b")
         let meta = LocalWorkMetadata(title: work.title, circle: work.name, duration: nil)
         let localEntry = LocalWorkEntry(
             id: localID, importedAt: Date(), folderName: work.title, metadata: meta,
@@ -939,27 +946,50 @@ struct LocalLibraryAndDownloadTests {
             tracks: originalTree,
             downloadRecord: DownloadWorkRecord(work: work, tracks: originalTree, coverFilename: nil, entries: [entryA, entryB])
         )
-        try JSONEncoder().encode(manifest).write(to: workDir.appendingPathComponent("index.json"))
-
-        // Block creating movedB directory with a regular file so the second file move throws.
-        try Data("blocker".utf8).write(to: filesDir.appendingPathComponent("movedB"))
+        let indexURL = workDir.appendingPathComponent("index.json")
+        let originalIndex = try JSONEncoder().encode(manifest)
+        try originalIndex.write(to: indexURL)
 
         let store = DownloadStore(directory: root, configuration: Self.downloadSessionConfiguration())
         defer { store.closeForCheck() }
         try await waitUntil({ store.isReady }, maxAttempts: 1000)
 
-        let movedTree = [
-            TrackNode(type: "folder", title: "movedA", hash: "fa", duration: nil, children: [trackA],
-                      mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil),
-            TrackNode(type: "folder", title: "movedB", hash: "fb", duration: nil, children: [trackB],
-                      mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil)
-        ]
-        #expect(!store.enqueue([], work: work, tracks: movedTree))
-        #expect(FileManager.default.fileExists(atPath: fileA.path))
-        #expect(FileManager.default.fileExists(atPath: fileB.path))
+        let movedB = filesDir.appendingPathComponent("movedB")
+        let destination = movedB.appendingPathComponent("01.mp3")
+        let blocker = Data("keep me".utf8)
+        switch scenario {
+        case .blockedParent:
+            try blocker.write(to: movedB)
+            #expect(!store.enqueue([], work: work, tracks: tree("movedA", "movedB")))
+            #expect(try Data(contentsOf: movedB) == blocker)
+        case .occupiedFile, .occupiedDirectory:
+            let existing = scenario == .occupiedFile ? destination : destination.appendingPathComponent("keep.txt")
+            try FileManager.default.createDirectory(at: existing.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try blocker.write(to: existing)
+            #expect(!store.enqueue([], work: work, tracks: tree("movedA", "movedB")))
+            #expect(try Data(contentsOf: existing) == blocker)
+        case .swapWithManifestFailure:
+            try FileManager.default.removeItem(at: indexURL)
+            try FileManager.default.createDirectory(at: indexURL, withIntermediateDirectories: false)
+            #expect(!store.enqueue([], work: work, tracks: tree("b", "a")))
+        case .swap:
+            #expect(store.enqueue([], work: work, tracks: tree("b", "a")))
+            #expect(try Data(contentsOf: fileA) == Data("audio-b".utf8))
+            #expect(try Data(contentsOf: fileB) == Data("audio-a".utf8))
+            let saved = try JSONDecoder().decode(LocalWorkManifest.self, from: Data(contentsOf: indexURL))
+            #expect(saved.downloadRecord?.entries.first { $0.trackID == "ha" }?.relativePath == "b/01.mp3")
+            #expect(saved.downloadRecord?.entries.first { $0.trackID == "hb" }?.relativePath == "a/01.mp3")
+            return
+        }
+
+        #expect(try Data(contentsOf: fileA) == Data("audio-a".utf8))
+        #expect(try Data(contentsOf: fileB) == Data("audio-b".utf8))
         #expect(!FileManager.default.fileExists(atPath: filesDir.appendingPathComponent("movedA/01.mp3").path))
         #expect(store.entries.first(where: { $0.trackID == "ha" })?.relativePath == "a/01.mp3")
-        #expect(store.entries.first(where: { $0.trackID == "hb" })?.relativePath == "b/02.mp3")
+        #expect(store.entries.first(where: { $0.trackID == "hb" })?.relativePath == "b/01.mp3")
+        if scenario != .swapWithManifestFailure {
+            #expect(try Data(contentsOf: indexURL) == originalIndex)
+        }
     }
 
     @Test func dlsiteSyncPreservesConcurrentHasSubtitleUpdate() async throws {
@@ -1003,7 +1033,6 @@ struct LocalLibraryAndDownloadTests {
         let syncTask = Task { await library.syncPendingDLsiteMetadataIfNeeded() }
 
         for await _ in stub.started.stream { break }
-        // Simulate a concurrent refreshSubtitleAvailability setting hasSubtitle = true while DLsite fetch is in flight.
         let concurrentEntry = initialEntry.updating(
             metadata: initialEntry.metadata,
             hasSubtitle: true,

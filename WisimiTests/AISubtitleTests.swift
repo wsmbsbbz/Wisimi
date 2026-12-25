@@ -1580,6 +1580,11 @@ struct AISubtitleTests {
             #expect(refusal.index == 1)
         }
 
+        let report = await DiagnosticLogService.shared.exportReport(
+            appName: "Wisimi", version: "test", build: "test", activeProvider: "OpenRouter"
+        )
+        #expect(report.contains("blocked=finish_reason=content_filter"))
+
         let saved = await checkpoints.items
         #expect(saved.count == 1)
         #expect(saved[0].completedChunkCount == 1)
@@ -2381,6 +2386,8 @@ struct AISubtitleTests {
             configURL: configURL
         )
 
+        let pending = OSAllocatedUnfairLock<[(@Sendable () -> Void)]>(initialState: [])
+        AISubtitleHTTPStub.holdResponse = { send in pending.withLock { $0.append(send) } }
         AISubtitleHTTPStub.respond = { _ in (200, #"{"data":[{"id":"gpt-4o"}]}"#) }
         account.selectProvider(.customOpenAI)
         let staleTask = Task {
@@ -2390,14 +2397,36 @@ struct AISubtitleTests {
                 candidateToken: "sk-stale-custom"
             )
         }
-        try await Task.sleep(for: .milliseconds(30))
+        try await waitUntil { pending.withLock { $0.count == 1 } }
         account.selectProvider(.openRouter)
-        await staleTask.value
+        pending.withLock { $0.removeFirst() }()
+        #expect(await staleTask.value == false)
 
         #expect(account.activeProviderID == .openRouter)
         #expect(account.customBaseURLString.isEmpty)
         #expect(try account.token(for: .customOpenAI) == nil)
         #expect(account.validationState == .idle)
+
+        try credentialStore.save("old", for: .openRouter)
+        AISubtitleHTTPStub.respond = { request in
+            let isNew = request.value(forHTTPHeaderField: "Authorization") == "Bearer new"
+            return (200, isNew ? #"{"data":{"limit_remaining":90}}"# : #"{"data":{"limit_remaining":10}}"#)
+        }
+        let verify = Task { await account.verifyAndSave(candidateToken: "new") }
+        try await waitUntil { pending.withLock { $0.count == 1 } }
+        let refresh = Task { await account.refreshKeyInfoIfConfigured() }
+        try await waitUntil { pending.withLock { $0.count == 2 } }
+        pending.withLock { $0.removeFirst() }()
+        #expect(await verify.value)
+        pending.withLock { $0.removeFirst() }()
+        await refresh.value
+        #expect(account.keyInfo?.limitRemaining == 90)
+        #expect(try account.token(for: .openRouter) == "new")
+
+        AISubtitleHTTPStub.respond = { _ in throw URLError(.cancelled) }
+        #expect(await account.verifyAndSave(candidateToken: "cancelled") == false)
+        #expect(account.validationState == .idle)
+        #expect(try account.token(for: .openRouter) == "new")
     }
 
     @Test func suspendActiveForSystemSkipsFlagWhenNoActiveJobPaused() throws {
@@ -2646,6 +2675,7 @@ private final class StubBackgroundExecutor: AISubtitleBackgroundExecuting {
 }
 
 nonisolated private final class AISubtitleHTTPStub: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var holdResponse: ((@escaping @Sendable () -> Void) -> Void)?
     nonisolated(unsafe) static var respond: ((URLRequest) throws -> (Int, String))?
 
     override static func canInit(with request: URLRequest) -> Bool { true }
@@ -2675,7 +2705,9 @@ nonisolated private final class AISubtitleHTTPStub: URLProtocol, @unchecked Send
         do {
             let (status, body) = try respond(hydratedRequest)
             let response = HTTPURLResponse(url: hydratedRequest.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
-            if request.url?.host == "example.invalid" {
+            if let hold = Self.holdResponse {
+                hold { self.finish(response, body: body) }
+            } else if request.url?.host == "example.invalid" {
                 DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { self.finish(response, body: body) }
             } else {
                 finish(response, body: body)
@@ -2694,6 +2726,7 @@ nonisolated private final class AISubtitleHTTPStub: URLProtocol, @unchecked Send
     override func stopLoading() {}
 
     static func reset() {
+        holdResponse = nil
         respond = nil
     }
 }
