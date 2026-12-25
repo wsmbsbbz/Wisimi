@@ -1110,4 +1110,13 @@ struct StateAndTimerTests {
         #expect(coordinator.imageView?.frame.size == CGSize(width: 150, height: 600))
         #expect(scrollView.contentInset == UIEdgeInsets(top: 0, left: 75, bottom: 0, right: 75))
     }
+
+    @Test func doubleFormattedDurationGuardsExtremeAndNegativeValues() {
+        #expect((-10.0).formattedDuration == "0m 0s")
+        #expect(Double.nan.formattedDuration == "0m 0s")
+        #expect(Double.infinity.formattedDuration == "0m 0s")
+        #expect(Double.greatestFiniteMagnitude.formattedDuration == "0m 0s")
+        #expect((3661.0).formattedDuration == "1h 1m")
+        #expect((65.0).formattedDuration == "1m 5s")
+    }
 }

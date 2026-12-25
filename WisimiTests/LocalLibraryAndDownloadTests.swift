@@ -887,4 +887,141 @@ struct LocalLibraryAndDownloadTests {
         #expect(store.works.isEmpty && store.entries.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: validDir.path))
     }
+
+    @Test func enqueueRollsBackPartialRelocatedFilesOnFailure() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("wisimi-rollback-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let localID = UUID()
+        let workDir = root.appendingPathComponent(localID.uuidString, isDirectory: true)
+        let filesDir = workDir.appendingPathComponent("files", isDirectory: true)
+        let dirA = filesDir.appendingPathComponent("a", isDirectory: true)
+        let dirB = filesDir.appendingPathComponent("b", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        let fileA = dirA.appendingPathComponent("01.mp3")
+        let fileB = dirB.appendingPathComponent("02.mp3")
+        try Data("audio-a".utf8).write(to: fileA)
+        try Data("audio-b".utf8).write(to: fileB)
+
+        let work = try JSONDecoder().decode(
+            WorkDetail.self,
+            from: Data(#"{"id":88,"title":"Rollback","name":"Circle","dl_count":1,"has_subtitle":false,"tags":[],"vas":[]}"#.utf8)
+        )
+        let trackA = TrackNode(type: "audio", title: "01.mp3", hash: "ha", duration: 1, children: nil,
+                               mediaStreamUrl: nil, mediaDownloadUrl: "https://example.test/01.mp3", size: 7)
+        let trackB = TrackNode(type: "audio", title: "02.mp3", hash: "hb", duration: 1, children: nil,
+                               mediaStreamUrl: nil, mediaDownloadUrl: "https://example.test/02.mp3", size: 7)
+        let entryA = DownloadEntry(
+            id: UUID(), key: DownloadStore.key(for: trackA, workID: 88),
+            workID: 88, localWorkID: localID, trackID: "ha",
+            track: trackA, relativePath: "a/01.mp3", state: .completed, received: 7, expected: 7
+        )
+        let entryB = DownloadEntry(
+            id: UUID(), key: DownloadStore.key(for: trackB, workID: 88),
+            workID: 88, localWorkID: localID, trackID: "hb",
+            track: trackB, relativePath: "b/02.mp3", state: .completed, received: 7, expected: 7
+        )
+        let originalTree = [
+            TrackNode(type: "folder", title: "a", hash: "fa", duration: nil, children: [trackA],
+                      mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil),
+            TrackNode(type: "folder", title: "b", hash: "fb", duration: nil, children: [trackB],
+                      mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil)
+        ]
+        let meta = LocalWorkMetadata(title: work.title, circle: work.name, duration: nil)
+        let localEntry = LocalWorkEntry(
+            id: localID, importedAt: Date(), folderName: work.title, metadata: meta,
+            hasSubtitle: false, metadataWarning: nil, needsDLsiteSync: false, onlineWorkID: 88, byteCount: 14
+        )
+        let manifest = LocalWorkManifest(
+            entry: localEntry,
+            tracks: originalTree,
+            downloadRecord: DownloadWorkRecord(work: work, tracks: originalTree, coverFilename: nil, entries: [entryA, entryB])
+        )
+        try JSONEncoder().encode(manifest).write(to: workDir.appendingPathComponent("index.json"))
+
+        // Block creating movedB directory with a regular file so the second file move throws.
+        try Data("blocker".utf8).write(to: filesDir.appendingPathComponent("movedB"))
+
+        let store = DownloadStore(directory: root, configuration: Self.downloadSessionConfiguration())
+        defer { store.closeForCheck() }
+        try await waitUntil({ store.isReady }, maxAttempts: 1000)
+
+        let movedTree = [
+            TrackNode(type: "folder", title: "movedA", hash: "fa", duration: nil, children: [trackA],
+                      mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil),
+            TrackNode(type: "folder", title: "movedB", hash: "fb", duration: nil, children: [trackB],
+                      mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil)
+        ]
+        #expect(!store.enqueue([], work: work, tracks: movedTree))
+        #expect(FileManager.default.fileExists(atPath: fileA.path))
+        #expect(FileManager.default.fileExists(atPath: fileB.path))
+        #expect(!FileManager.default.fileExists(atPath: filesDir.appendingPathComponent("movedA/01.mp3").path))
+        #expect(store.entries.first(where: { $0.trackID == "ha" })?.relativePath == "a/01.mp3")
+        #expect(store.entries.first(where: { $0.trackID == "hb" })?.relativePath == "b/02.mp3")
+    }
+
+    @Test func dlsiteSyncPreservesConcurrentHasSubtitleUpdate() async throws {
+        final class GatedDLsiteStub: DLsiteMetadataFetching, @unchecked Sendable {
+            let started = AsyncStream<Void>.makeStream()
+            let gate = AsyncStream<Void>.makeStream()
+            func fetchMetadata(for rjCode: String) async throws -> DLsiteMetadataResult {
+                started.continuation.yield()
+                for await _ in gate.stream { break }
+                return DLsiteMetadataResult(
+                    metadata: LocalWorkMetadata(title: "Synced Title", circle: "Circle", duration: nil),
+                    coverURL: nil
+                )
+            }
+            func downloadCover(from url: URL) async throws -> Data { Data() }
+        }
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("wisimi-dlsite-race-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let localID = UUID()
+        let workDir = root.appendingPathComponent(localID.uuidString, isDirectory: true)
+        let filesDir = workDir.appendingPathComponent("files", isDirectory: true)
+        try FileManager.default.createDirectory(at: filesDir, withIntermediateDirectories: true)
+        let initialEntry = LocalWorkEntry(
+            id: localID,
+            importedAt: Date(),
+            folderName: "RJ99887766",
+            metadata: LocalWorkMetadata(title: nil, circle: nil, duration: 120),
+            hasSubtitle: false,
+            metadataWarning: nil,
+            needsDLsiteSync: true,
+            onlineWorkID: nil,
+            byteCount: 4096
+        )
+        let initialManifest = LocalWorkManifest(entry: initialEntry, tracks: [], downloadRecord: nil)
+        let indexURL = workDir.appendingPathComponent("index.json")
+        try JSONEncoder().encode(initialManifest).write(to: indexURL)
+
+        let stub = GatedDLsiteStub()
+        let library = LocalWorkLibrary(directory: root, requiresSecurityScope: false, dlsiteClient: stub)
+        let syncTask = Task { await library.syncPendingDLsiteMetadataIfNeeded() }
+
+        for await _ in stub.started.stream { break }
+        // Simulate a concurrent refreshSubtitleAvailability setting hasSubtitle = true while DLsite fetch is in flight.
+        let concurrentEntry = initialEntry.updating(
+            metadata: initialEntry.metadata,
+            hasSubtitle: true,
+            needsDLsiteSync: true,
+            warning: nil,
+            byteCount: 8192
+        )
+        try JSONEncoder().encode(LocalWorkManifest(entry: concurrentEntry, tracks: [], downloadRecord: nil))
+            .write(to: indexURL, options: .atomic)
+        stub.gate.continuation.yield()
+        stub.gate.continuation.finish()
+
+        #expect(await syncTask.value)
+        let reloaded = try await library.loadWork(localID)
+        #expect(reloaded.work.title == "Synced Title")
+        #expect(reloaded.work.hasSubtitle == true)
+        #expect(reloaded.work.duration == 120)
+        let reloadedManifest = try JSONDecoder().decode(LocalWorkManifest.self, from: Data(contentsOf: indexURL))
+        #expect(reloadedManifest.entry.byteCount == 8192)
+    }
 }
