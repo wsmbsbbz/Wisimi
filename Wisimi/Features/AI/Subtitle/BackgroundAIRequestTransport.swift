@@ -313,10 +313,13 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
         error: Error?
     ) {
         let identity = Self.identity(taskDescription)
-        let (data, reqFile, waiters, wasCancelled): (
-            Data, URL?, [TaskWaiter], Bool
+        let (data, reqFile, waiters, wasCancelled, didProcess): (
+            Data, URL?, [TaskWaiter], Bool, Bool
         ) = state.withLock { locked in
-            locked.completedTaskIDs.insert(taskID)
+            guard locked.completedTaskIDs.insert(taskID).inserted else {
+                locked.cancelledTaskIDs.remove(taskID)
+                return (Data(), nil, [], false, false)
+            }
             let cancelled = locked.cancelledTaskIDs.remove(taskID) != nil
             locked.tasksByTaskID.removeValue(forKey: taskID)
             let key = locked.taskKeyByTaskID.removeValue(forKey: taskID) ?? identity?.key
@@ -336,8 +339,9 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
                     saveResponse(data: collected, response: http, to: pendingResponseURL(for: key))
                 }
             }
-            return (collected, fileURL, pendingWaiters, cancelled)
+            return (collected, fileURL, pendingWaiters, cancelled, true)
         }
+        guard didProcess else { return }
 
         if error == nil, let identity {
             SubtitleTokenUsage.log(data, key: identity.key)

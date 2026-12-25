@@ -2318,7 +2318,11 @@ struct AISubtitleTests {
     @Test func clearCachedResponseRemovesPendingErrorAndDuplicateCancelMarksCancelled() async throws {
         let root = try Self.makeTempDir("pending-clear")
         defer { try? FileManager.default.removeItem(at: root) }
-        let transport = BackgroundAIRequestTransport(cacheDirectory: root, configuration: .ephemeral)
+        let stubConfig = URLSessionConfiguration.ephemeral
+        stubConfig.protocolClasses = [AISubtitleHTTPStub.self]
+        AISubtitleHTTPStub.respond = { _ in (200, #"{"ok":true}"#) }
+        defer { AISubtitleHTTPStub.reset() }
+        let transport = BackgroundAIRequestTransport(cacheDirectory: root, configuration: stubConfig)
         defer { transport.getOrCreateSession().invalidateAndCancel() }
 
         let key = "mm-openRouter-zh-err"
@@ -2355,10 +2359,6 @@ struct AISubtitleTests {
         #expect(!afterDupCancel.contains("\(dupKey).pending.json"))
 
         // Verify next send() does not throw the cancelled error from undelivered.
-        let stubConfig = URLSessionConfiguration.ephemeral
-        stubConfig.protocolClasses = [AISubtitleHTTPStub.self]
-        AISubtitleHTTPStub.respond = { _ in (200, #"{"ok":true}"#) }
-        defer { AISubtitleHTTPStub.reset() }
         let retried = try await transport.send(URLRequest(url: url), taskKey: dupKey)
         #expect((retried.1 as? HTTPURLResponse)?.statusCode == 200)
     }
