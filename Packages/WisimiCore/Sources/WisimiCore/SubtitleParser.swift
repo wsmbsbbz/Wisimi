@@ -351,11 +351,11 @@ public enum SubtitleParser {
             let text = row.replacing(pattern, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !matches.isEmpty, !text.isEmpty else { continue }
             for match in matches {
-                guard let minutes = Int(match.1),
-                      let seconds = Int(match.2),
+                guard let minutes = parseNonNegativeDigits(match.1),
+                      let seconds = parseNonNegativeDigits(match.2),
                       let fraction = Double("0.\(match.3)"),
                       fraction.isFinite else { continue }
-                let start = Double(minutes * 60 + seconds) + fraction
+                let start = minutes * 60 + seconds + fraction
                 guard start.isFinite, start >= 0, start <= VTTWriter.maxTimestampSeconds else { continue }
                 lines.append(SubtitleLine(start: start, end: start + 5, text: text))
             }

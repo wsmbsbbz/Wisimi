@@ -93,6 +93,7 @@ struct TextReaderSheet: View {
                 try TrackTextDecoder.decode(data, maxBytes: TrackTextDecoder.defaultMaxBytes)
             }.value
         } catch is CancellationError {
+        } catch let error as URLError where error.code == .cancelled {
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -153,6 +154,7 @@ private struct ZoomableRemoteImage: View {
             }
             image = loadedImage
         } catch is CancellationError {
+        } catch let error as URLError where error.code == .cancelled {
         } catch {
             errorMessage = error.localizedDescription
         }

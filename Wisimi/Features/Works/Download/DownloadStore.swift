@@ -297,7 +297,10 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
         var touchedWorkIDs: Set<Int> = []
         for entry in entries where ids.contains(entry.id) {
             let task = tasks[entry.id]
-            task?.suspend()
+            let didSuspend = task?.state == .running
+            if didSuspend {
+                task?.suspend()
+            }
             let url = fileURL(for: entry)
             do {
                 if FileManager.default.fileExists(atPath: url.path) {
@@ -309,7 +312,7 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
                 removed.insert(entry.id)
                 touchedWorkIDs.insert(entry.workID)
             } catch {
-                if entry.state == .downloading {
+                if didSuspend {
                     task?.resume()
                 }
                 message = "删除失败：\(error.localizedDescription)"
@@ -318,7 +321,6 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
         guard !removed.isEmpty else { return [] }
         entries.removeAll { removed.contains($0.id) }
         var updatedLocalWorkIDs: Set<UUID> = []
-        var catalogChanged = true
         for workID in touchedWorkIDs {
             let remaining = entries.filter { $0.workID == workID }
             if remaining.isEmpty {
@@ -332,7 +334,7 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
                         works.removeAll { $0.id == workID }
                     } catch {
                         message = "删除失败：\(error.localizedDescription)"
-                        catalogChanged = true
+                        updatedLocalWorkIDs.insert(saved.localWorkID)
                     }
                 } else {
                     works.removeAll { $0.id == workID }
@@ -348,12 +350,8 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
                 updatedLocalWorkIDs.insert(localWorkID)
             }
         }
-        if !persist(localWorkIDs: updatedLocalWorkIDs) {
-            // Keep message set by persist so caller surfaces manifest failure instead of claiming silent success.
-        }
-        if catalogChanged {
-            notifyCatalogChanged()
-        }
+        persist(localWorkIDs: updatedLocalWorkIDs)
+        notifyCatalogChanged()
         return removed
     }
 
@@ -361,8 +359,12 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
     func removeWork(localWorkID: UUID) -> Bool {
         let matching = entries.filter { $0.localWorkID == localWorkID }
         guard !matching.isEmpty || works.contains(where: { $0.localWorkID == localWorkID }) else { return true }
+        var suspendedTasks: [URLSessionDownloadTask] = []
         for entry in matching {
-            tasks[entry.id]?.suspend()
+            if let task = tasks[entry.id], task.state == .running {
+                task.suspend()
+                suspendedTasks.append(task)
+            }
         }
         let workDir = workDirectory(for: localWorkID)
         do {
@@ -370,8 +372,8 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
                 try FileManager.default.removeItem(at: workDir)
             }
         } catch {
-            for entry in matching where entry.state == .downloading {
-                tasks[entry.id]?.resume()
+            for task in suspendedTasks {
+                task.resume()
             }
             message = "删除失败：\(error.localizedDescription)"
             return false

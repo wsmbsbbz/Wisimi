@@ -45,13 +45,21 @@ struct AISettingsSheet: View {
             .task(id: catalogRefreshKey) {
                 let profile = accountStore.activeProfile
                 do {
-                    modelCatalog = try await catalogService.fetchModels(
+                    let fetched = try await catalogService.fetchModels(
                         for: profile,
                         apiKey: accountStore.activeAPIKeyOrNil()
                     )
+                    guard !Task.isCancelled else { return }
+                    modelCatalog = fetched
+                } catch is CancellationError {
+                    return
+                } catch let error as URLError where error.code == .cancelled {
+                    return
                 } catch {
+                    guard !Task.isCancelled else { return }
                     modelCatalog = await catalogService.cachedModels(for: profile)
                 }
+                guard !Task.isCancelled else { return }
                 await accountStore.refreshKeyInfoIfConfigured()
             }
             .toolbar {

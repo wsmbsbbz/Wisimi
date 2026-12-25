@@ -131,7 +131,7 @@ enum TTSCache {
         try? manager.removeItem(at: url)
     }
 
-    static func pruneIfNeeded(
+    nonisolated static func pruneIfNeeded(
         in directory: URL? = nil,
         maxBytes: Int64 = 50_000_000,
         maxFiles: Int = 200

@@ -41,7 +41,7 @@ struct WisimiCoreTests {
         #expect(parsedLRC.count == 2)
         #expect(parsedLRC[0].end == 3.0)
 
-        let lrcMillis = "[00:01.250]first\n[01:02.345]second"
+        let lrcMillis = "[00:01.250]first\n[01:02.345]second\n[999999999999999999:00.00]overflow"
         let parsedLRCMillis = SubtitleParser.parse(lrcMillis)
         try #require(parsedLRCMillis.count == 2)
         #expect(abs(parsedLRCMillis[0].start - 1.25) < 0.0001)

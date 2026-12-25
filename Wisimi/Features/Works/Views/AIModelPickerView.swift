@@ -195,11 +195,16 @@ private struct AIModelCatalogBrowser: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            models = try await loadRemote(force)
+            let fetched = try await loadRemote(force)
+            guard !Task.isCancelled else { return }
+            models = fetched
             errorMessage = nil
         } catch is CancellationError {
             return
+        } catch let error as URLError where error.code == .cancelled {
+            return
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = error.userFacingMessage
         }
     }
@@ -277,11 +282,18 @@ struct AISubtitleAdvancedSettingsView: View {
             guard catalog.isEmpty else { return }
             let profile = accountStore.activeProfile
             do {
-                loadedCatalog = try await catalogService.fetchModels(
+                let fetched = try await catalogService.fetchModels(
                     for: profile,
                     apiKey: accountStore.activeAPIKeyOrNil()
                 )
+                guard !Task.isCancelled else { return }
+                loadedCatalog = fetched
+            } catch is CancellationError {
+                return
+            } catch let error as URLError where error.code == .cancelled {
+                return
             } catch {
+                guard !Task.isCancelled else { return }
                 loadedCatalog = await catalogService.cachedModels(for: profile)
             }
         }
