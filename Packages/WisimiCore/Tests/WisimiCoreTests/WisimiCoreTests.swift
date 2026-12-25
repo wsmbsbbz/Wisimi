@@ -142,12 +142,6 @@ struct WisimiCoreTests {
             totalCount: plan.windows.count
         )
         #expect(!chunk.m4aData.isEmpty)
-
-        // 60s continuous PCM stream regression (~1875 frames)
-        let pcm60s = [Float](repeating: 0, count: 16_000 * 60)
-        let probs60s = try SileroVADEngine.runModelProbabilities(samples: pcm60s)
-        #expect(probs60s.count == 1875)
-        #expect(probs60s.allSatisfy { $0 >= 0 && $0 <= 1 })
     }
 
     @Test func hybridAligner4CharWhisperAndPostProcessorRegressions() {

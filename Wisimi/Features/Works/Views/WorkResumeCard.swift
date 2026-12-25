@@ -85,20 +85,3 @@ struct WorkResumeCard: View {
         }
     }
 }
-
-extension View {
-    func workResumeToolbarMenu(isVisible: Bool, onClear: @escaping () -> Void) -> some View {
-        toolbar {
-            if isVisible {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("清除收听记录", systemImage: "xmark.circle", role: .destructive, action: onClear)
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .accessibilityLabel("更多操作")
-                    }
-                }
-            }
-        }
-    }
-}

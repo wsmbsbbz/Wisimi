@@ -430,18 +430,14 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
                 throw AISubtitleError.translationFailed("HTTP \(http.statusCode)")
             }
 
-            return try (Self.parseTranslationResponse(data: data, wireProtocol: endpoint.profile.wireProtocol), taskKey)
+            return try (Self.parseTranslationResponse(data: data), taskKey)
         } catch {
             await transport.clearCachedResponse(for: taskKey)
             throw SubtitleRequestFailure.wrap(error, key: taskKey)
         }
     }
 
-    static func parseTranslationResponse(
-        data: Data,
-        wireProtocol: AIWireProtocol
-    ) throws -> [Int: String] {
-        _ = wireProtocol
+    static func parseTranslationResponse(data: Data) throws -> [Int: String] {
         let decoded = try JSONDecoder().decode(ChatCompletionResponse.self, from: data)
         guard let choice = decoded.choices.first else {
             throw AISubtitleError.translationFailed("返回内容为空")

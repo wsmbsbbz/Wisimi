@@ -60,56 +60,6 @@ struct AISubtitleTests {
         #expect(!prompt.contains("SECRET_RAW_TRACK_TITLE"))
     }
 
-    @Test func contextFiltersSensitiveSafetyTermsWhileKeepingBenignASMR() {
-        let chunk = EncodedAudioChunk(
-            index: 0,
-            totalCount: 1,
-            startOffset: 0,
-            duration: 10,
-            overlapLeadSeconds: 0,
-            m4aData: Data([1]),
-            speechIntervals: []
-        )
-        let context = AISubtitleWorkContext(
-            workTitle: "UnsafeWork R-18",
-            trackTitle: "01_Track_NSFW.mp3",
-            circle: "NSFW Studio",
-            voiceActors: ["18禁ボイス", "蒼井さん"],
-            tags: [
-                "R-18", "NSFW", "explicit", "hentai", "NTR", "BDSM", "SM",
-                "18禁", "調教", "痴漢", "ロリ", "调教", "强奸", "色情", "淫语",
-                "耳かき", "癒し", "安眠", "Whisper", "ASMR", "small", "control", "grape"
-            ],
-            referenceExcerpt: [
-                "登場人物：ミサキ（優しい店員）",
-                "This line mentions NSFW_tag explicitly.",
-                "痴漢や調教を含む行は除外",
-                "包含色情和强奸的行也要过滤",
-                "今日もリラックスしてください。"
-            ].joined(separator: "\n")
-        )
-        let prompt = OpenAICompatibleAudioWireAdapter.buildUserPrompt(
-            chunk: chunk,
-            language: .japanese,
-            translateToChinese: false,
-            style: .naturalSpoken,
-            context: context,
-            previousCues: []
-        )
-        #expect(!prompt.contains("- Circle:"))
-        #expect(prompt.contains("- Voice actors: 蒼井さん"))
-        #expect(!prompt.contains("18禁ボイス"))
-        #expect(prompt.contains("- Tags: 耳かき, 癒し, 安眠, Whisper, ASMR, small, control, grape"))
-        #expect(prompt.contains("- Reference excerpt: 登場人物：ミサキ（優しい店員） 今日もリラックスしてください。"))
-        #expect(!prompt.contains("NSFW"))
-        #expect(!prompt.contains("explicit"))
-        #expect(!prompt.contains("痴漢"))
-        #expect(!prompt.contains("调教"))
-        #expect(!prompt.contains("色情"))
-        #expect(!prompt.contains("UnsafeWork"))
-        #expect(!prompt.contains("01_Track_NSFW.mp3"))
-    }
-
     @Test func contextEnforcesStrictLengthAndCountBudgets() throws {
         let context = AISubtitleWorkContext(
             workTitle: "W",
@@ -140,7 +90,7 @@ struct AISubtitleTests {
         #expect(excerptValue.hasSuffix("..."))
     }
 
-    @Test func emptyOrAllFilteredContextProducesZeroExtraPromptBytes() {
+    @Test func emptyContextProducesZeroExtraPromptBytes() {
         let chunk = EncodedAudioChunk(
             index: 0,
             totalCount: 1,
@@ -151,14 +101,6 @@ struct AISubtitleTests {
             speechIntervals: [SpeechInterval(start: 1, end: 4)]
         )
         let minimalContext = AISubtitleWorkContext(workTitle: "Raw Work", trackTitle: "Raw Track.mp3")
-        let filteredContext = AISubtitleWorkContext(
-            workTitle: "Raw Work",
-            trackTitle: "Raw Track.mp3",
-            circle: "R-18 Circle",
-            voiceActors: ["18禁CV"],
-            tags: ["NSFW", "エロ", "淫语"],
-            referenceExcerpt: "explicit line\n调教\n痴漢"
-        )
         let baseline = OpenAICompatibleAudioWireAdapter.buildUserPrompt(
             chunk: chunk,
             language: .japanese,
@@ -167,15 +109,6 @@ struct AISubtitleTests {
             context: minimalContext,
             previousCues: []
         )
-        let filtered = OpenAICompatibleAudioWireAdapter.buildUserPrompt(
-            chunk: chunk,
-            language: .japanese,
-            translateToChinese: true,
-            style: .naturalSpoken,
-            context: filteredContext,
-            previousCues: []
-        )
-        #expect(baseline == filtered)
         #expect(!baseline.contains("Optional work metadata"))
         #expect(!baseline.contains("Raw Work"))
         #expect(!baseline.contains("Raw Track.mp3"))
@@ -193,7 +126,7 @@ struct AISubtitleTests {
         let metadata = LocalWorkMetadata(
             title: "Test Work",
             circle: "Calm Studio",
-            tags: ["耳かき", "R-18", "安眠"],
+            tags: ["耳かき", "安眠"],
             voiceActors: ["テスト声優"]
         )
         let entry = LocalWorkEntry(
@@ -216,7 +149,7 @@ struct AISubtitleTests {
         let ctx = await library.subtitleWorkContext(for: workID, workTitle: "Raw Title", trackTitle: "01.mp3")
         #expect(ctx.circle == "Calm Studio")
         #expect(ctx.voiceActors == ["テスト声優"])
-        #expect(ctx.tags == ["耳かき", "R-18", "安眠"])
+        #expect(ctx.tags == ["耳かき", "安眠"])
         let excerpt = try #require(ctx.referenceExcerpt)
         #expect(excerpt.hasPrefix("README_HEADER"))
         #expect(!excerpt.contains("ignore-me"))
@@ -225,46 +158,12 @@ struct AISubtitleTests {
         let promptLines = ctx.formattedPromptLines()
         #expect(promptLines.contains("- Circle: Calm Studio"))
         #expect(promptLines.contains("- Tags: 耳かき, 安眠"))
-        #expect(!promptLines.joined(separator: "\n").contains("R-18"))
         let excerptLine = try #require(promptLines.first { $0.hasPrefix("- Reference excerpt: ") })
         let excerptValue = String(excerptLine.dropFirst("- Reference excerpt: ".count))
         #expect(excerptValue.count <= AISubtitleWorkContext.maxReferenceExcerptLength)
 
         let missing = await library.subtitleWorkContext(for: UUID(), workTitle: "Missing", trackTitle: "02.mp3")
         #expect(missing == AISubtitleWorkContext(workTitle: "Missing", trackTitle: "02.mp3"))
-    }
-
-    @Test func contextBlocksZeroWidthFullwidthR18GAndCrossLineAndPreservesZWJEmoji() {
-        let context = AISubtitleWorkContext(
-            workTitle: "W",
-            trackTitle: "T",
-            circle: "👨\u{200D}👩\u{200D}👧 Family Studio",
-            tags: [
-                "痴\u{200B}漢",
-                "n\u{200B}s\u{200B}f\u{200B}w",
-                "ex\u{00AD}plicit",
-                "R\u{200C}18",
-                "Ｒ－１８",
-                "ＮＳＦＷ",
-                "１８禁",
-                "１８＋",
-                "R18G",
-                "R-18G",
-                "R 18",
-                "R\u{0000}18",
-                "癒し"
-            ],
-            referenceExcerpt: "登場人物：アカリ\nadult\nonly\n今日も安心してください。"
-        )
-        let lines = context.formattedPromptLines()
-        #expect(lines.contains("- Circle: 👨\u{200D}👩\u{200D}👧 Family Studio"))
-        #expect(lines.contains("- Tags: 癒し"))
-        #expect(lines.contains("- Reference excerpt: 登場人物：アカリ 今日も安心してください。"))
-        let joined = lines.joined(separator: "\n")
-        #expect(!joined.contains("adult only"))
-        #expect(!joined.contains("R18"))
-        #expect(!joined.contains("NSFW"))
-        #expect(!joined.contains("１８禁"))
     }
 
     @Test func localWorkLibrarySubtitleWorkContextSkipsSymlinks() async throws {
@@ -727,7 +626,7 @@ struct AISubtitleTests {
         )
 
         try await waitUntil {
-            store.jobs.first?.status == .completed
+            store.jobs.first?.status == .completed && !updatedEvents.isEmpty
         }
 
         #expect(updatedEvents.count == 1)
@@ -965,7 +864,13 @@ struct AISubtitleTests {
             localWorkID: workID
         )
 
-        player.reloadSubtitlesIfNeeded(localWorkID: workID, trackID: siblings[0].id)
+        player.handleSubtitleEvent(.finalized(
+            localWorkID: workID,
+            trackID: siblings[0].id,
+            trackKey: key,
+            trackTitle: siblings[0].title,
+            mediaURLString: nil
+        ))
         try await waitUntil { player.activeSubtitleSource == .aiGenerated }
 
         #expect(player.availableSubtitleSources == [.original, .aiGenerated])
@@ -1043,7 +948,7 @@ struct AISubtitleTests {
             Issue.record("401 should fail validation")
         }
 
-        // Custom OpenAI-compatible validation via /models and fallback chat probe on 404
+        // Custom OpenAI-compatible validation via /models returns .invalid on 404
         account.selectProvider(.customOpenAI)
         #expect(account.activeProviderID == .customOpenAI)
         #expect(!account.isActiveConfigured)
@@ -1057,20 +962,20 @@ struct AISubtitleTests {
             baseURLString: "https://relay.example.com/v1/",
             candidateToken: "sk-relay-1"
         )
-        if case .needsChatProbe = account.validationState {} else {
-            Issue.record("404 on /models should enter .needsChatProbe")
+        if case .invalid(let msg) = account.validationState {
+            #expect(msg.contains("404"))
+        } else {
+            Issue.record("404 on /models should enter .invalid")
         }
 
         AISubtitleHTTPStub.respond = { request in
-            #expect(request.url?.absoluteString == "https://relay.example.com/v1/chat/completions")
-            #expect(request.httpMethod == "POST")
-            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer sk-relay-1")
-            return (200, #"{"choices":[{"message":{"content":"ok"}}]}"#)
+            #expect(request.url?.absoluteString == "https://relay.example.com/v1/models")
+            return (200, #"{"data":[{"id":"deepseek-chat"}]}"#)
         }
-        await account.probeChatCompletion(
+        await account.verifyAndSave(
+            providerID: .customOpenAI,
             baseURLString: "https://relay.example.com/v1/",
-            candidateToken: "sk-relay-1",
-            modelID: "deepseek-chat"
+            candidateToken: "sk-relay-1"
         )
         #expect(account.isActiveConfigured)
         #expect(account.customBaseURLString == "https://relay.example.com/v1")
@@ -1175,21 +1080,48 @@ struct AISubtitleTests {
         await account.verifyAndSave(providerID: .customOpenAI, baseURLString: "https://api.example.com/v1", candidateToken: "bad")
         if case .invalid(let msg) = account.validationState { #expect(msg.contains("超时")) } else { Issue.record("Expected timeout message") }
 
-        // probeChatCompletion validation & error branches
-        await account.probeChatCompletion(baseURLString: "https://api.example.com/v1", candidateToken: "sk-custom-1", modelID: "  ")
-        if case .invalid(let msg) = account.validationState { #expect(msg.contains("模型")) } else { Issue.record("Expected model ID error") }
+        // Corrupt config file falls back cleanly to defaults
+        try Data("{corrupt".utf8).write(to: configURL)
+        let recovered = AIProviderAccountStore(
+            credentialStore: credentialStore,
+            session: session,
+            configURL: configURL
+        )
+        #expect(recovered.activeProviderID == .openRouter)
+        #expect(recovered.customBaseURLString.isEmpty)
+        #expect(recovered.profile(for: .customOpenAI).baseURL.host == "unconfigured.invalid")
 
+        // Missing OpenRouter token reports invalid state before hitting network
+        try credentialStore.delete(for: .openRouter)
+        await recovered.verifyAndSave(providerID: .openRouter, candidateToken: nil)
+        if case .invalid(let msg) = recovered.validationState {
+            #expect(msg.contains("API Key"))
+        } else {
+            Issue.record("Expected missing API key error")
+        }
+
+        // OpenRouter empty-summary KeyInfo + 401/500/invalid-JSON/network errors
+        #expect(AIProviderKeyInfo(limit: 10, limitRemaining: nil, usage: nil, isFreeTier: false).summaryText == "Key 验证通过")
         AISubtitleHTTPStub.respond = { _ in (401, "{}") }
-        await account.probeChatCompletion(baseURLString: "https://api.example.com/v1", candidateToken: nil, modelID: "gpt-4o")
-        if case .invalid(let msg) = account.validationState { #expect(msg.contains("无效")) } else { Issue.record("Expected 401 on chat probe") }
+        await recovered.verifyAndSave(providerID: .openRouter, candidateToken: "sk-or-bad")
+        if case .invalid(let msg) = recovered.validationState { #expect(msg.contains("无效")) } else { Issue.record("Expected invalid on OpenRouter 401") }
+        AISubtitleHTTPStub.respond = { _ in (503, "{}") }
+        await recovered.verifyAndSave(providerID: .openRouter, candidateToken: "sk-or-bad")
+        if case .invalid(let msg) = recovered.validationState { #expect(msg.contains("503")) } else { Issue.record("Expected 503 on OpenRouter server error") }
+        AISubtitleHTTPStub.respond = { _ in (200, "not-json") }
+        await recovered.verifyAndSave(providerID: .openRouter, candidateToken: "sk-or-bad")
+        if case .invalid(let msg) = recovered.validationState { #expect(msg.contains("异常")) } else { Issue.record("Expected invalidResponse on malformed JSON") }
+        AISubtitleHTTPStub.respond = { _ in throw URLError(.notConnectedToInternet) }
+        await recovered.verifyAndSave(providerID: .openRouter, candidateToken: "sk-or-bad")
+        if case .invalid(let msg) = recovered.validationState { #expect(msg.contains("网络")) } else { Issue.record("Expected network error") }
 
-        AISubtitleHTTPStub.respond = { _ in (502, "{}") }
-        await account.probeChatCompletion(baseURLString: "https://api.example.com/v1", candidateToken: "sk-custom-1", modelID: "gpt-4o")
-        if case .invalid(let msg) = account.validationState { #expect(msg.contains("502")) } else { Issue.record("Expected 502 on chat probe") }
+        // Custom OpenAI is not considered configured when baseURL is invalid despite saved key
+        try credentialStore.save("sk-custom-orphan", for: .customOpenAI)
+        #expect(!recovered.isConfigured(for: .customOpenAI))
+        try credentialStore.delete(for: .customOpenAI)
 
         account.removeToken(for: .openRouter)
         #expect(!account.isConfigured(for: .openRouter))
-        account.syncFromKeychain()
         #expect(account.validationState == .idle)
     }
 
@@ -1245,14 +1177,12 @@ struct AISubtitleTests {
         #expect(prefs.defaultSourceLanguage == .japanese)
         #expect(prefs.defaultTranslateToChinese)
         #expect(prefs.defaultServiceMode == .onDeviceOffline)
-        #expect(prefs.defaultTranslationEngine == .appleOffline)
         #expect(prefs.translationModelPreset == .deepseekChat)
         #expect(prefs.effectiveTranslationModelID(for: .openRouter) == "deepseek/deepseek-chat")
         #expect(prefs.temperature == 0.2)
 
         prefs.defaultServiceMode = .cloudAI
         #expect(prefs.defaultASREngine == .cloudAI)
-        #expect(prefs.defaultTranslationEngine == .cloudAI)
         prefs.applySelectedModelSlug("anthropic/claude-3.5-sonnet")
         #expect(prefs.translationModelPreset == .claudeSonnet)
 
@@ -1271,7 +1201,7 @@ struct AISubtitleTests {
         prefs.applySelectedMultimodalModelSlug("gpt-4o-audio-preview", for: .customOpenAI)
 
         let restored = AISubtitlePreferences(defaults: defaults)
-        #expect(restored.defaultTranslationEngine == .cloudAI)
+        #expect(restored.defaultASREngine == .cloudAI)
         #expect(restored.effectiveTranslationModelID(for: .openRouter) == "meta-llama/llama-3.3-70b-instruct")
         #expect(restored.effectiveTranslationModelID(for: .customOpenAI) == "gpt-4o-mini")
         #expect(restored.effectiveMultimodalModelID(for: .customOpenAI) == "gpt-4o-audio-preview")
@@ -2220,8 +2150,7 @@ struct AISubtitleTests {
         }
 
         let openRouterEndpoint = try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "sk-or-test")
-        let adapter = AIWireAdapterFactory.multimodalAdapter(for: .openRouter)
-        let request = try adapter.makeRequest(
+        let request = try OpenAICompatibleAudioWireAdapter.makeRequest(
             chunk: chunk,
             language: .english,
             translateToChinese: false,
@@ -2237,8 +2166,7 @@ struct AISubtitleTests {
 
         let customProfile = try AIProviderProfile.customOpenAI(baseURLString: "https://relay.example.com/v1")
         let customEndpoint = try AIResolvedEndpoint(profile: customProfile, apiKey: "sk-relay")
-        let customAdapter = AIWireAdapterFactory.multimodalAdapter(for: customProfile.wireProtocol)
-        let customRequest = try customAdapter.makeRequest(
+        let customRequest = try OpenAICompatibleAudioWireAdapter.makeRequest(
             chunk: chunk,
             language: .english,
             translateToChinese: false,
@@ -2255,13 +2183,13 @@ struct AISubtitleTests {
 
         // Empty choices -> malformedResponse
         do {
-            _ = try adapter.parseResponse(
+            _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
                 data: Data(#"{"choices":[]}"#.utf8),
                 expectTranslation: true
             )
             Issue.record("Expected malformedResponse")
         } catch {
-            #expect(adapter.describeParseError(error, chunkIndex: 0, totalChunks: 1).contains("为空"))
+            #expect(OpenAICompatibleAudioWireAdapter.describeParseError(error, chunkIndex: 0, totalChunks: 1).contains("为空"))
         }
 
         // Content filter with native reason, provider, and numeric error code
@@ -2279,19 +2207,19 @@ struct AISubtitleTests {
         }
         """
         do {
-            _ = try adapter.parseResponse(
+            _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
                 data: Data(blockedJSON.utf8),
                 expectTranslation: true
             )
             Issue.record("Expected blocked error")
         } catch {
-            let description = adapter.describeParseError(error, chunkIndex: 0, totalChunks: 1)
+            let description = OpenAICompatibleAudioWireAdapter.describeParseError(error, chunkIndex: 0, totalChunks: 1)
             #expect(description.contains("SAFETY") && description.contains("Google") && description.contains("429"))
         }
 
         // Empty content string -> malformedResponse
         do {
-            _ = try adapter.parseResponse(
+            _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
                 data: Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"   "}}]}"#.utf8),
                 expectTranslation: false
             )
@@ -2315,7 +2243,7 @@ struct AISubtitleTests {
           ]
         }
         """
-        let parsed = try adapter.parseResponse(
+        let parsed = try OpenAICompatibleAudioWireAdapter.parseResponse(
             data: Data(fencedJSON.utf8),
             expectTranslation: true
         )
@@ -2333,20 +2261,20 @@ struct AISubtitleTests {
             finishReason: "stop"
         )
         do {
-            _ = try adapter.parseResponse(
+            _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
                 data: Data(zhRefusalJSON.utf8),
                 expectTranslation: true
             )
             Issue.record("Expected blocked error on zh refusal")
         } catch {
-            #expect(adapter.describeParseError(error, chunkIndex: 0, totalChunks: 1).contains("拒答"))
+            #expect(OpenAICompatibleAudioWireAdapter.describeParseError(error, chunkIndex: 0, totalChunks: 1).contains("拒答"))
         }
 
         // extractAPIErrorMessage + generic JSON decode error description
-        #expect(adapter.extractAPIErrorMessage(from: Data(#"{"error":{"message":"Quota exceeded"}}"#.utf8)) == "Quota exceeded")
-        #expect(adapter.extractAPIErrorMessage(from: Data(#"{"error":{"message":""}}"#.utf8)) == nil)
-        #expect(adapter.extractAPIErrorMessage(from: Data("{".utf8)) == nil)
-        #expect(adapter.describeParseError(URLError(.cannotDecodeContentData), chunkIndex: 0, totalChunks: 1).contains("JSON"))
+        #expect(OpenAICompatibleAudioWireAdapter.extractAPIErrorMessage(from: Data(#"{"error":{"message":"Quota exceeded"}}"#.utf8)) == "Quota exceeded")
+        #expect(OpenAICompatibleAudioWireAdapter.extractAPIErrorMessage(from: Data(#"{"error":{"message":""}}"#.utf8)) == nil)
+        #expect(OpenAICompatibleAudioWireAdapter.extractAPIErrorMessage(from: Data("{".utf8)) == nil)
+        #expect(OpenAICompatibleAudioWireAdapter.describeParseError(URLError(.cannotDecodeContentData), chunkIndex: 0, totalChunks: 1).contains("JSON"))
     }
 
     @Test func cloudMultimodalEngineScopesTaskKeyPerEndpoint() async throws {

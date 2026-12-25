@@ -568,7 +568,7 @@ private actor SteppedMultimodalEngine: MultimodalSubtitleProviding {
 private final class RecordingTTSProvider: TTSProviderSynthesizing, @unchecked Sendable {
     var requestedTexts: [String] = []
 
-    func synthesize(_ request: TTSSynthesisRequest, credential _: String?, to outputURL: URL) async throws {
+    func synthesize(_ request: TTSSynthesisRequest, to outputURL: URL) async throws {
         requestedTexts.append(request.text)
         try FileManager.default.createDirectory(
             at: outputURL.deletingLastPathComponent(),

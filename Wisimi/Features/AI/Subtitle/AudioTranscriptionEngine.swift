@@ -4,7 +4,7 @@ import Foundation
 import Speech
 import WisimiCore
 
-nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding, WordLevelSpeechProviding {
+nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding {
     typealias ChunkScanner = @Sendable (URL) async throws -> ScannedAudioPlan
 
     private let scanWindows: ChunkScanner

@@ -37,18 +37,6 @@ struct AICredentialStore {
         return token
     }
 
-    func prepareForBackgroundAccess() throws {
-        // Update existing items while unlocked, without asking for tokens again.
-        try mapped {
-            for providerID in AIProviderID.allCases {
-                let keychainItem = item(for: providerID)
-                if let data = try keychainItem.load() {
-                    try keychainItem.save(data)
-                }
-            }
-        }
-    }
-
     func save(_ token: String, for providerID: AIProviderID) throws {
         let normalized = token.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { throw AICredentialStoreError.emptyToken }

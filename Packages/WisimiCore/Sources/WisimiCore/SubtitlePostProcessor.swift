@@ -1,9 +1,9 @@
 import Foundation
 
 public enum SubtitlePostProcessor {
-    public static let maxMergeGap: TimeInterval = 0.45
-    public static let maxCueDuration: TimeInterval = 6.0
-    public static let maxCueCharacters = 28
+    static let maxMergeGap: TimeInterval = 0.45
+    static let maxCueDuration: TimeInterval = 6.0
+    static let maxCueCharacters = 28
     public static let minCueDuration: TimeInterval = 0.3
 
     public static func process(_ rawLines: [SubtitleLine]) -> [SubtitleLine] {
@@ -43,7 +43,7 @@ public enum SubtitlePostProcessor {
         return !stripped.isEmpty
     }
 
-    public static func filterRepetitionHallucinations(_ lines: [SubtitleLine]) -> [SubtitleLine] {
+    static func filterRepetitionHallucinations(_ lines: [SubtitleLine]) -> [SubtitleLine] {
         guard !lines.isEmpty else { return [] }
         var result: [SubtitleLine] = []
         var run: [SubtitleLine] = []
@@ -73,7 +73,7 @@ public enum SubtitlePostProcessor {
         return result
     }
 
-    public static func mergeShortFragments(_ lines: [SubtitleLine]) -> [SubtitleLine] {
+    static func mergeShortFragments(_ lines: [SubtitleLine]) -> [SubtitleLine] {
         guard !lines.isEmpty else { return [] }
         var merged: [SubtitleLine] = []
         var current = lines[0]

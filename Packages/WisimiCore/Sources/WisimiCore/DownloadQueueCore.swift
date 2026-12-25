@@ -34,38 +34,6 @@ public protocol DownloadQueueItem {
     var expected: Int64 { get }
 }
 
-public struct DownloadQueueItemSnapshot: DownloadQueueItem, Equatable, Sendable {
-    public let id: UUID
-    public let workID: Int
-    public let localWorkID: UUID
-    public var state: DownloadEntryState
-    public var received: Int64
-    public var expected: Int64
-    public var error: String?
-
-    public init(
-        id: UUID,
-        workID: Int,
-        localWorkID: UUID,
-        state: DownloadEntryState,
-        received: Int64 = 0,
-        expected: Int64 = 0,
-        error: String? = nil
-    ) {
-        self.id = id
-        self.workID = workID
-        self.localWorkID = localWorkID
-        self.state = state
-        self.received = received
-        self.expected = expected
-        self.error = error
-    }
-
-    public var progress: Double? {
-        DownloadQueueCore.itemProgress(received: received, expected: expected)
-    }
-}
-
 public enum DownloadCompletionError: Error, Equatable, Sendable {
     case emptyFile
     case sizeMismatch(expected: Int, actual: Int)

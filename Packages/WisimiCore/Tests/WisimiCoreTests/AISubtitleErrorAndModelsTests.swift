@@ -72,10 +72,14 @@ struct AISubtitleErrorAndModelsTests {
         let provider: any AudioTranscriptionProviding = StubTranscriptionProvider()
         let lines = try await provider.transcribe(
             audioURL: URL(fileURLWithPath: "/tmp/sample.mp3"),
-            language: .japanese
-        ) { progress in
-            progressBox.update(progress)
-        }
+            language: .japanese,
+            modelID: nil,
+            checkpoint: nil,
+            onCheckpoint: { _ in },
+            onProgress: { progress in
+                progressBox.update(progress)
+            }
+        )
         #expect(lines.count == 1)
         #expect(lines[0].originalText == "sample.mp3")
         #expect(progressBox.value == 1.0)

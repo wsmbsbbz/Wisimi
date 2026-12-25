@@ -8,38 +8,25 @@ import WisimiCore
 @MainActor
 struct TTSTests {
     @Test func ttsModelsAndCache() {
-        #expect(TTSModelID.allCases == [.edge, .fishS3ProFree, .qwenAudioFlash, .seedTTS3])
-        #expect(TTSModelID.fishS3ProFree.provider == .openRouter)
-        #expect(TTSModelID.qwenAudioFlash.provider == .openRouter)
-        #expect(TTSModelID.seedTTS3.provider == .openRouter)
-        #expect(TTSModelID.seedTTS3.speechRateRange == (0.5...2))
+        #expect(TTSModelID.allCases == [.edge])
+        #expect(TTSModelID.edge.speechRateRange == (1...1.25))
         #expect(TTSModelID.edge.capabilities.supportsVoiceSelection == false)
-        #expect(TTSModelID.fishS3ProFree.capabilities.supportsVoiceSelection == false)
-        #expect(TTSModelID.qwenAudioFlash.capabilities.supportsVoiceSelection == false)
-        #expect(TTSModelID.seedTTS3.capabilities.supportsVoiceSelection)
-        #expect(TTSModelID.seedTTS3.voices.map(\.id) == [
-            "multi_female_asmrerikoh_v3_uranus_bigtts",
-            "multi_female_roumeinvyou_v3_uranus_bigtts",
-            "multi_female_wenrouxiaoya_v3_uranus_bigtts"
-        ])
-        #expect(TTSModelID.qwenAudioFlash.defaultVoiceID == "longanfengyue_v3.1")
+        #expect(TTSModelID.edge.defaultVoiceID == "zh-CN-XiaoxiaoNeural")
+        #expect(TTSModelID(rawValue: "fish-audio/s3-pro:free") == nil)
+        #expect(TTSModelID(rawValue: "qwen/qwen-audio-3.1-tts-flash") == nil)
+        #expect(TTSModelID(rawValue: "bytedance-seed/seed-tts-3-0") == nil)
         #expect(TTSModelID(rawValue: "minimax/speech-2.8-turbo") == nil)
 
         let base = TTSSynthesisRequest(
-            model: .seedTTS3,
-            voiceID: "multi_female_asmrerikoh_v3_uranus_bigtts",
+            model: .edge,
+            voiceID: TTSModelID.edge.defaultVoiceID,
             text: "你好",
             speechRate: 1
         )
         #expect(TTSCache.url(for: base).pathExtension == "mp3")
         #expect(TTSCache.fingerprint(for: base) == TTSCache.fingerprint(for: base))
-        #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: .edge, voiceID: base.voiceID, text: base.text, speechRate: base.speechRate)))
-        #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: base.model, voiceID: "multi_female_roumeinvyou_v3_uranus_bigtts", text: base.text, speechRate: base.speechRate)))
-        #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: base.model, voiceID: base.voiceID, text: base.text, speechRate: 1.2)))
-        #expect(base.effectiveInstructions == nil)
-        #expect(TTSSynthesisRequest(model: .seedTTS3, voiceID: "multi_female_roumeinvyou_v3_uranus_bigtts", text: "你好", speechRate: 1).effectiveInstructions != nil)
-        #expect(TTSSynthesisRequest(model: .qwenAudioFlash, voiceID: "", text: "你好", speechRate: 1).effectiveInstructions != nil)
-        #expect(TTSSynthesisRequest(model: .fishS3ProFree, voiceID: "", text: "你好", speechRate: 1).effectiveInstructions != nil)
+        #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: .edge, voiceID: base.voiceID, text: "再见", speechRate: base.speechRate)))
+        #expect(TTSCache.fingerprint(for: base) != TTSCache.fingerprint(for: TTSSynthesisRequest(model: .edge, voiceID: base.voiceID, text: base.text, speechRate: 1.2)))
 
         let invalidAudio = FileManager.default.temporaryDirectory.appendingPathComponent("invalid-audio-\(UUID().uuidString).mp3")
         defer { try? FileManager.default.removeItem(at: invalidAudio) }
@@ -47,18 +34,6 @@ struct TTSTests {
         #expect(!TTSCache.containsValidAudio(at: invalidAudio))
         TTSCache.removeIfInvalid(at: invalidAudio)
         #expect(!FileManager.default.fileExists(atPath: invalidAudio.path))
-
-        var session = TTSCircuitBreaker()
-        session.recordFailure(.rateLimited)
-        session.recordFailure(.timeout)
-        #expect(!session.isCircuitOpen)
-        session.recordFailure(.upstream(statusCode: 503))
-        #expect(session.isCircuitOpen)
-        session.reset()
-        #expect(!session.isCircuitOpen && session.consecutiveTransientFailures == 0)
-        session.recordFailure(.invalidCredential)
-        #expect(session.isCircuitOpen)
-        #expect(TTSRetryPolicy.maximumAttempts == 2)
     }
 
     @Test func edgeOnlineTTSAndSignature() {
@@ -86,196 +61,75 @@ struct TTSTests {
         #expect(EdgeSpeechSignature.token(at: 1_791_907_500) == "C9D9CBAF94BE118A-2DDDC327EE532F5937C271B3010E916D04F12E19E00586E8E98938789716A033")
     }
 
-    @Test func openRouterTTSClientRequestsAndValidation() throws {
-        let seedPlainRequest = TTSSynthesisRequest(
-            model: .seedTTS3,
-            voiceID: "multi_female_asmrerikoh_v3_uranus_bigtts",
-            text: "晚安，请休息",
-            speechRate: 1.2
-        )
-        let seedPlainURLRequest = try OpenRouterTTSClient.makeRequest(for: seedPlainRequest, credential: "redacted-self-check")
-        let seedPlainBody = try #require(seedPlainURLRequest.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
-        #expect(seedPlainURLRequest.url?.path == "/api/v1/audio/speech")
-        #expect(Set(seedPlainBody.keys) == ["input", "model", "voice", "response_format", "speed"])
-        #expect(seedPlainBody["model"] as? String == "bytedance-seed/seed-tts-3-0")
-        #expect(seedPlainBody["voice"] as? String == "multi_female_asmrerikoh_v3_uranus_bigtts")
-        #expect(seedPlainBody["speed"] as? Double == 1.2)
-        #expect(seedPlainBody["input"] as? String == "晚安，请休息")
-        #expect(seedPlainBody["response_format"] as? String == "mp3")
-        #expect(seedPlainBody["instructions"] == nil)
-        #expect(seedPlainBody["provider"] == nil)
-
-        let seedInstRequest = TTSSynthesisRequest(
-            model: .seedTTS3,
-            voiceID: "multi_female_roumeinvyou_v3_uranus_bigtts",
-            text: "晚安",
-            speechRate: 1.0
-        )
-        let seedInstURLRequest = try OpenRouterTTSClient.makeRequest(for: seedInstRequest, credential: "redacted-self-check")
-        let seedInstBody = try #require(seedInstURLRequest.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
-        #expect(Set(seedInstBody.keys) == ["input", "model", "voice", "response_format", "speed", "instructions"])
-        #expect((seedInstBody["instructions"] as? String)?.isEmpty == false)
-
-        let qwenRequest = TTSSynthesisRequest(
-            model: .qwenAudioFlash,
-            voiceID: "invalid-voice",
-            text: "晚安",
-            speechRate: 1.1
-        )
-        let qwenURLRequest = try OpenRouterTTSClient.makeRequest(for: qwenRequest, credential: "redacted-self-check")
-        let qwenBody = try #require(qwenURLRequest.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
-        #expect(qwenBody["model"] as? String == "qwen/qwen-audio-3.1-tts-flash")
-        #expect(qwenBody["voice"] as? String == TTSModelID.qwenAudioFlash.defaultVoiceID)
-        #expect((qwenBody["instructions"] as? String)?.isEmpty == false)
-
-        let fishRequest = TTSSynthesisRequest(
-            model: .fishS3ProFree,
-            voiceID: "ignored-voice",
-            text: "晚安",
-            speechRate: 1.0
-        )
-        let fishURLRequest = try OpenRouterTTSClient.makeRequest(for: fishRequest, credential: "redacted-self-check")
-        let fishBody = try #require(fishURLRequest.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })
-        #expect(Set(fishBody.keys) == ["input", "model", "response_format", "speed", "instructions"])
-        #expect(fishBody["model"] as? String == "fish-audio/s3-pro:free")
-        #expect(fishBody["voice"] == nil)
-        #expect(OpenRouterTTSClient.error(for: 401) == .invalidCredential)
-        #expect(OpenRouterTTSClient.error(for: 402) == .insufficientCredit)
-        #expect(OpenRouterTTSClient.error(for: 429) == .rateLimited)
-        #expect(OpenRouterTTSClient.error(for: 503).isTransient)
-
-        let voiceError = Data(#"{"error":{"message":"Voice is not supported"}}"#.utf8)
-        let formatError = Data(#"{"error":{"message":"Invalid response_format"}}"#.utf8)
-        #expect(OpenRouterTTSClient.error(for: 400, responseBody: voiceError) == .invalidVoice)
-        #expect(OpenRouterTTSClient.error(for: 422, responseBody: formatError) == .unsupportedAudioFormat)
-
-        let invalidMP3Source = FileManager.default.temporaryDirectory.appendingPathComponent("openrouter-invalid-\(UUID().uuidString).mp3")
-        let invalidMP3Destination = FileManager.default.temporaryDirectory.appendingPathComponent("openrouter-invalid-finished-\(UUID().uuidString).mp3")
-        defer {
-            try? FileManager.default.removeItem(at: invalidMP3Source)
-            try? FileManager.default.removeItem(at: invalidMP3Destination)
-        }
-        try Data("not an mp3".utf8).write(to: invalidMP3Source)
-        #expect(throws: (any Error).self) {
-            try OpenRouterTTSClient.finishDownload(from: invalidMP3Source, to: invalidMP3Destination)
-        }
-        #expect(!FileManager.default.fileExists(atPath: invalidMP3Destination.path))
-    }
-
-    @Test func ttsCoordinatorFallbackAndCaching() async throws {
+    @Test func ttsCoordinatorDeduplicationAndCaching() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let edge = SpeechStub(), paid = SpeechStub()
-        let synthesis = TTSCoordinator(edge: edge, cloudProvider: paid, cacheDirectory: directory)
-        func request(_ text: String, model: TTSModelID = .qwenAudioFlash) -> TTSSynthesisRequest {
-            TTSSynthesisRequest(model: model, voiceID: model.defaultVoiceID, text: text, speechRate: 1)
+        let edge = SpeechStub()
+        let synthesis = TTSCoordinator(edge: edge, cacheDirectory: directory)
+        func request(_ text: String) -> TTSSynthesisRequest {
+            TTSSynthesisRequest(model: .edge, voiceID: TTSModelID.edge.defaultVoiceID, text: text, speechRate: 1)
         }
 
-        paid.shouldSuspend = true
-        let prefetch = Task { try await synthesis.audio(for: request("shared"), credential: "test") }
-        try await waitUntil { paid.pending != nil }
-        let current = Task { try await synthesis.audio(for: request("shared"), credential: "test") }
+        edge.shouldSuspend = true
+        let prefetch = Task { try await synthesis.audio(for: request("shared")) }
+        try await waitUntil { edge.pending != nil }
+        let current = Task { try await synthesis.audio(for: request("shared")) }
         try await Task.sleep(for: .milliseconds(50))
-        #expect(paid.requests.count == 1)
-        paid.pending?.resume(); paid.pending = nil
+        #expect(edge.requests.count == 1)
+        edge.pending?.resume(); edge.pending = nil
         let prefetched = try await prefetch.value
         let playing = try await current.value
         #expect(prefetched.url == playing.url)
 
-        paid.shouldSuspend = false
-        paid.requests = []
-        let first = try await synthesis.audio(for: request("cached"), credential: "test")
+        edge.shouldSuspend = false
+        edge.requests = []
+        let first = try await synthesis.audio(for: request("cached"))
         #expect(TTSCache.containsValidAudio(at: first.url))
-        _ = try await synthesis.audio(for: request("cached"), credential: nil)
-        #expect(paid.requests.count == 1 && edge.requests.isEmpty)
-        #expect(synthesis.cachedAudio(for: request("cached"), hasCredential: false) == first.url)
-
-        let missing = try await synthesis.audio(for: request("missing"), credential: nil)
-        #expect(missing.notice != nil && edge.requests.count == 1)
-        let repeated = try await synthesis.audio(for: request("missing-again"), credential: "")
-        #expect(repeated.notice == nil)
-        #expect(synthesis.cachedAudio(for: request("missing"), hasCredential: false) == missing.url)
-        #expect(synthesis.cachedAudio(for: request("missing"), hasCredential: true) == nil)
-        #expect(synthesis.cachedAudio(for: request("unknown"), hasCredential: false) == nil)
-
-        paid.failures = [TTSSynthesisError.rateLimited]
-        _ = try await synthesis.audio(for: request("retry"), credential: "test")
-        #expect(paid.requests.filter { $0.text == "retry" }.count == 2)
-
-        paid.failures = [TTSSynthesisError.invalidCredential]
-        _ = try await synthesis.audio(for: request("invalid"), credential: "test")
-        let count = paid.requests.count
-        _ = try await synthesis.audio(for: request("circuit"), credential: "test")
-        #expect(paid.requests.count == count)
-        synthesis.reset()
-        _ = try await synthesis.audio(for: request("reset"), credential: "test")
-        #expect(paid.requests.count == count + 1)
-
-        for i in 0..<3 {
-            paid.failures = [TTSSynthesisError.timeout, TTSSynthesisError.transport]
-            _ = try await synthesis.audio(for: request("transient-\(i)"), credential: "test")
-        }
-        let failedCount = paid.requests.count
-        _ = try await synthesis.audio(for: request("after-transient"), credential: "test")
-        #expect(paid.requests.count == failedCount)
-        synthesis.reset()
-        paid.failures = [TTSSynthesisError.invalidVoice]
-        _ = try await synthesis.audio(for: request("configuration"), credential: "test")
-        paid.failures = [URLError(.timedOut), URLError(.timedOut)]
-        _ = try await synthesis.audio(for: request("transport"), credential: "test")
-        paid.failures = [CancellationError()]
-        do {
-            _ = try await synthesis.audio(for: request("cancelled"), credential: "test")
-            Issue.record("Cancellation must not trigger fallback")
-        } catch is CancellationError {}
+        _ = try await synthesis.audio(for: request("cached"))
+        #expect(edge.requests.count == 1)
+        #expect(synthesis.cachedAudio(for: request("cached")) == first.url)
+        #expect(synthesis.cachedAudio(for: request("unknown")) == nil)
 
         edge.invalidAudio = true
         do {
-            _ = try await synthesis.audio(for: request("invalid-audio", model: .edge), credential: nil)
+            _ = try await synthesis.audio(for: request("invalid-audio"))
             Issue.record("Invalid audio must not be cached")
         } catch let error as TTSSynthesisError {
             #expect(error == .invalidResponse)
         }
-        #expect(synthesis.cachedAudio(for: request("invalid-audio", model: .edge), hasCredential: false) == nil)
+        #expect(synthesis.cachedAudio(for: request("invalid-audio")) == nil)
 
         edge.invalidAudio = false
         let attempts = edge.requests.count
         for _ in 0..<5 {
             do {
-                _ = try await synthesis.audio(for: request("invalid-audio", model: .edge), credential: nil)
+                _ = try await synthesis.audio(for: request("invalid-audio"))
             } catch let error as TTSSynthesisError {
                 #expect(error == .invalidResponse)
             }
         }
         #expect(edge.requests.count == attempts)
         synthesis.reset()
-        _ = try await synthesis.audio(for: request("invalid-audio", model: .edge), credential: nil)
+        _ = try await synthesis.audio(for: request("invalid-audio"))
         let edgeCount = edge.requests.count
-        _ = try await synthesis.audio(for: request("invalid-audio", model: .edge), credential: nil)
+        _ = try await synthesis.audio(for: request("invalid-audio"))
         #expect(edge.requests.count == edgeCount)
 
-        paid.invalidAudio = true
-        let paidInvalidFallback = try await synthesis.audio(for: request("paid-invalid-audio"), credential: "test")
-        #expect(paidInvalidFallback.isFallback)
-        #expect(edge.requests.count == edgeCount + 1)
-        paid.invalidAudio = false
+        edge.shouldSuspend = true
+        let old = Task { try await synthesis.audio(for: request("old-session")) }
+        try await waitUntil { edge.pending != nil }
         synthesis.reset()
-
-        paid.shouldSuspend = true
-        let old = Task { try await synthesis.audio(for: request("old-session"), credential: "test") }
-        try await waitUntil { paid.pending != nil }
-        synthesis.reset()
-        paid.pending?.resume(); paid.pending = nil
+        edge.pending?.resume(); edge.pending = nil
         do {
             _ = try await old.value
             Issue.record("Old session must be cancelled")
         } catch is CancellationError {}
-        #expect(synthesis.cachedAudio(for: request("old-session"), hasCredential: true) == nil)
+        #expect(synthesis.cachedAudio(for: request("old-session")) == nil)
 
-        paid.shouldSuspend = false
+        edge.shouldSuspend = false
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await synthesis.audio(for: request("cancelled-before-cache"), credential: nil)
+            return try await synthesis.audio(for: request("cancelled-before-cache"))
         }
         do {
             _ = try await cancelled.value
@@ -283,8 +137,7 @@ struct TTSTests {
         } catch is CancellationError {}
     }
 
-    @Test func ttsMixSettingsAndConnectionTest() async throws {
-        defer { HTTPStub.reset() }
+    @Test func ttsMixSettings() throws {
         let suite = "RefactorSettings-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -303,12 +156,12 @@ struct TTSTests {
             }
         }
         defer { settings.removeChangeObserver(observerID) }
-        settings.model = .seedTTS3
-        #expect(changes.count == 1 && changes[0].normalizedVoiceID == TTSModelID.seedTTS3.defaultVoiceID)
-        settings.maxSpeechRate = 9
-        #expect(settings.maxSpeechRate == 2)
+        settings.maxSpeechRate = 1.0
+        #expect(changes.count == 1 && changes[0].effectiveSpeechRate == 1.0)
+        settings.maxSpeechRate = 0.2
+        #expect(settings.maxSpeechRate == 1.0)
         let count = changes.count
-        settings.maxSpeechRate = 9
+        settings.maxSpeechRate = 0.2
         #expect(changes.count == count)
         settings.volume = -1
         #expect(settings.volume == 0)
@@ -316,55 +169,10 @@ struct TTSTests {
         let restored = AINarrationSettings(defaults: defaults)
         #expect(restored.configuration == settings.configuration && restored.isEnabled && restored.volume == 0)
 
-        let keychain = InMemoryKeychain()
-        let credentialStore = AICredentialStore(
-            service: "wisimi.refactor-token.\(UUID().uuidString)",
-            operations: keychain.operations
-        )
-        defer { try? credentialStore.delete(for: .openRouter) }
-        let http = URLSessionConfiguration.ephemeral
-        http.protocolClasses = [HTTPStub.self]
-        let session = URLSession(configuration: http)
-        let configURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("wisimi-tts-account-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: configURL) }
-        let accountStore = AIProviderAccountStore(
-            credentialStore: credentialStore,
-            session: session,
-            configURL: configURL
-        )
-        let connection = AINarrationSettings(
-            defaults: defaults,
-            accountStore: accountStore
-        )
-
-        connection.model = .edge
-        HTTPStub.respond = { _ in (200, "") }
-        HTTPStub.payload = Data(#"{"data":{"label":"test","limit":10,"limit_remaining":10,"usage":0,"is_free_tier":false}}"#.utf8)
-        await accountStore.verifyAndSave(providerID: .openRouter, candidateToken: " test ")
-        #expect(connection.isPaidTTSAvailable && connection.model == .edge)
-        #expect(try credentialStore.load(for: .openRouter) == "test")
-
-        connection.model = .qwenAudioFlash
-        #expect(connection.model == .qwenAudioFlash)
-
-        HTTPStub.respond = { _ in (200, #"{"data":[{"id":"gpt-4o"}]}"#) }
-        HTTPStub.payload = nil
-        await accountStore.verifyAndSave(
-            providerID: .customOpenAI,
-            baseURLString: "https://relay.example.com/v1",
-            candidateToken: "sk-custom-tts-guard"
-        )
-        #expect(!connection.isPaidTTSAvailable)
-        #expect(connection.model == .edge)
-        #expect(try connection.paidTTSToken() == nil)
-
-        // Switch back to OpenRouter restores paid TTS availability
-        accountStore.selectProvider(.openRouter)
-        #expect(connection.isPaidTTSAvailable && connection.model == .edge)
-
-        try accountStore.deleteToken(for: .openRouter)
-        #expect(!connection.isPaidTTSAvailable && connection.model == .edge)
+        // Legacy persisted OpenRouter model falls back cleanly to .edge
+        defaults.set("qwen/qwen-audio-3.1-tts-flash", forKey: "TTSMixSettings.model")
+        let fallbackRestored = AINarrationSettings(defaults: defaults)
+        #expect(fallbackRestored.model == .edge)
     }
 
     @Test(.tags(.deviceSmoke))
@@ -447,40 +255,15 @@ struct TTSTests {
         let service = "wisimi.refactor-token-errors.\(UUID().uuidString)"
         let token = AICredentialStore(service: service, operations: keychain.operations)
         defer { try? token.delete(for: .openRouter) }
-        var storedAccessibility: CFString?
-        var storedValue: Data? = Data("existing-token".utf8)
-        let background = AICredentialStore(
-            service: service,
-            operations: KeychainOperations(
-                read: { _ in (errSecSuccess, storedValue) },
-                update: { _, attributes in
-                    storedAccessibility = attributes[kSecAttrAccessible as String] as! CFString?
-                    storedValue = attributes[kSecValueData as String] as? Data
-                    return errSecSuccess
-                },
-                add: { _ in errSecSuccess },
-                delete: { _ in errSecSuccess }
-            )
-        )
-        try background.prepareForBackgroundAccess()
-        #expect(storedAccessibility == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
-        #expect(storedValue == Data("existing-token".utf8))
 
-        let blockedConfigURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("wisimi-blocked-\(UUID().uuidString).json")
-        defer { try? FileManager.default.removeItem(at: blockedConfigURL) }
-        let blockedStore = AIProviderAccountStore(
-            credentialStore: AICredentialStore(operations: KeychainOperations(
-                read: { _ in (errSecInteractionNotAllowed, nil) },
-                update: { _, _ in errSecInteractionNotAllowed },
-                add: { _ in errSecInteractionNotAllowed },
-                delete: { _ in errSecInteractionNotAllowed }
-            )),
-            configURL: blockedConfigURL
-        )
-        let blockedSettings = AINarrationSettings(accountStore: blockedStore)
+        let blockedStore = AICredentialStore(operations: KeychainOperations(
+            read: { _ in (errSecInteractionNotAllowed, nil) },
+            update: { _, _ in errSecInteractionNotAllowed },
+            add: { _ in errSecInteractionNotAllowed },
+            delete: { _ in errSecInteractionNotAllowed }
+        ))
         do {
-            _ = try blockedSettings.paidTTSToken()
+            _ = try blockedStore.load(for: .openRouter)
             Issue.record("Locked Keychain must not be treated as missing token")
         } catch let error as AICredentialStoreError { #expect(error.errorDescription != nil) }
         do {

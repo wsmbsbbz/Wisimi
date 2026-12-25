@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import WisimiCore
 
 @Observable
 @MainActor
@@ -9,7 +8,6 @@ final class AINarrationSettings {
         case volume(Double)
         case isEnabled(Bool)
         case configuration
-        case credential
     }
 
     var isEnabled: Bool {
@@ -49,12 +47,7 @@ final class AINarrationSettings {
         set { update { $0.voiceID = newValue } }
     }
 
-    private(set) var credentialRevision = 0
     var runtimeNotice: String?
-
-    var isPaidTTSAvailable: Bool {
-        accountStore.activeProfile.capabilities.supportsOpenRouterTTS && accountStore.isActiveConfigured
-    }
 
     private static let enabledKey = "TTSMixSettings.isMixEnabled"
     private static let volumeKey = "TTSMixSettings.volume"
@@ -62,17 +55,10 @@ final class AINarrationSettings {
     private static let modelKey = "TTSMixSettings.model"
     private static let voiceKey = "TTSMixSettings.voice"
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let accountStore: AIProviderAccountStore
-    @ObservationIgnored private var credentialObserver: NSObjectProtocol?
     @ObservationIgnored private var changeHandlers: [UUID: @MainActor (Change) -> Void] = [:]
 
-    init(
-        defaults: UserDefaults = .standard,
-        accountStore: AIProviderAccountStore? = nil
-    ) {
+    init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        let resolvedAccountStore = accountStore ?? .shared
-        self.accountStore = resolvedAccountStore
         isEnabled = defaults.bool(forKey: Self.enabledKey)
         if defaults.object(forKey: Self.volumeKey) == nil {
             volume = 0.5
@@ -85,22 +71,6 @@ final class AINarrationSettings {
             voiceID: defaults.string(forKey: Self.voiceKey) ?? restoredModel.defaultVoiceID,
             speechRate: defaults.object(forKey: Self.maxSpeechRateKey) == nil ? 1.25 : defaults.double(forKey: Self.maxSpeechRateKey)
         ).normalized
-
-        credentialObserver = NotificationCenter.default.addObserver(
-            forName: AIProviderAccountStore.credentialDidChangeNotification,
-            object: resolvedAccountStore,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.handleCredentialChange()
-            }
-        }
-    }
-
-    isolated deinit {
-        if let credentialObserver {
-            NotificationCenter.default.removeObserver(credentialObserver)
-        }
     }
 
     @discardableResult
@@ -120,31 +90,8 @@ final class AINarrationSettings {
         }
     }
 
-    var selectedVoice: TTSVoice { model.voices.first(where: { $0.id == voiceID }) ?? model.voices[0] }
-
     func synthesisRequest(text: String) -> TTSSynthesisRequest {
         configuration.request(text: text)
-    }
-
-    func paidTTSToken() throws -> String? {
-        guard accountStore.activeProfile.capabilities.supportsOpenRouterTTS else {
-            return nil
-        }
-        return try accountStore.token(for: .openRouter)
-    }
-
-    private func handleCredentialChange() {
-        if isPaidTTSAvailable {
-            runtimeNotice = nil
-        } else if !accountStore.activeProfile.capabilities.supportsOpenRouterTTS {
-            model = .edge
-            runtimeNotice = "当前服务商不支持付费旁白，已切换到 Edge TTS"
-        } else {
-            model = .edge
-            runtimeNotice = "OpenRouter API Key 已移除，已切换到 Edge TTS"
-        }
-        credentialRevision += 1
-        notify(.credential)
     }
 
     private func update(_ change: (inout TTSSynthesisConfiguration) -> Void) {

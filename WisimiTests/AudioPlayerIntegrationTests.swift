@@ -399,8 +399,8 @@ struct AudioPlayerIntegrationTests {
         #expect(player.isNarrationEnabled)
         #expect(player.narrationState == .enabled)
 
-        player.setNarrationState(.fallback)
-        settings.model = .qwenAudioFlash
+        player.setNarrationState(.preparing)
+        settings.maxSpeechRate = 1.0
         #expect(player.narrationState == .enabled)
 
         settings.isEnabled = false
@@ -750,7 +750,7 @@ private final class NeverFinishingResourceLoader: NSObject, AVAssetResourceLoade
 private final class StubPrefetchTTSProvider: TTSProviderSynthesizing, @unchecked Sendable {
     var requestedTexts: [String] = []
 
-    func synthesize(_ request: TTSSynthesisRequest, credential _: String?, to outputURL: URL) async throws {
+    func synthesize(_ request: TTSSynthesisRequest, to outputURL: URL) async throws {
         requestedTexts.append(request.text)
         if request.text == "失败预取" {
             throw TTSSynthesisError.transport

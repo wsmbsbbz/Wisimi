@@ -869,8 +869,7 @@ struct LocalLibraryAndDownloadTests {
         #expect(store.works.count == 1 && store.entries.count == 1)
 
         // Persisting the valid work preserves synced AI subtitle nodes.
-        let saved = try #require(store.savedWork(localWorkID: validID))
-        try store.persistLocalManifest(for: saved)
+        #expect(store.persist(localWorkIDs: [validID]))
         let reloadedManifest = try JSONDecoder().decode(
             LocalWorkManifest.self,
             from: Data(contentsOf: validDir.appendingPathComponent("index.json"))

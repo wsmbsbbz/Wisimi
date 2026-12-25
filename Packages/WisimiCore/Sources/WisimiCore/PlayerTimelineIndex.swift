@@ -76,12 +76,12 @@ public struct PlaybackProgressState: Equatable, Sendable {
 }
 
 public enum PlayerTimelineIndex {
-    public static let subtitleEndGraceSeconds: TimeInterval = 0.35
+    static let subtitleEndGraceSeconds: TimeInterval = 0.35
 
     public static func currentSubtitleIndex(
         at position: TimeInterval,
         in subtitles: [SubtitleLine],
-        graceSeconds: TimeInterval = subtitleEndGraceSeconds
+        graceSeconds: TimeInterval = 0.35
     ) -> Int? {
         guard position.isFinite, let index = subtitles.lastIndex(where: { position >= $0.start }) else {
             return nil
@@ -189,7 +189,7 @@ public enum SubtitleScrollPolicy {
         newPhase == .interacting ? false : isFollowing
     }
 
-    public static func returnIndex(at position: TimeInterval, in subtitles: [SubtitleLine]) -> Int? {
+    static func returnIndex(at position: TimeInterval, in subtitles: [SubtitleLine]) -> Int? {
         guard !subtitles.isEmpty else { return nil }
         return subtitles.lastIndex(where: { position >= $0.start }) ?? 0
     }

@@ -15,10 +15,8 @@ struct AIProviderCredentialsView: View {
 
     @State private var baseURLDraft = ""
     @State private var tokenDraft = ""
-    @State private var probeModelDraft = AISubtitlePreferences.defaultCustomOpenAITranslationModelID
     @State private var pasteNotice: String?
     @State private var isReplacingKeyExpanded = false
-    @State private var isChatProbeExpanded = false
     @State private var isDeleteConfirmationPresented = false
     @FocusState private var isTokenFocused: Bool
 
@@ -29,7 +27,6 @@ struct AIProviderCredentialsView: View {
                 tokenDraft = ""
                 pasteNotice = nil
                 isReplacingKeyExpanded = false
-                isChatProbeExpanded = false
                 accountStore.selectProvider(newValue)
                 if newValue == .customOpenAI && baseURLDraft.isEmpty {
                     baseURLDraft = accountStore.customBaseURLString
@@ -52,8 +49,8 @@ struct AIProviderCredentialsView: View {
                 Text("当前服务商")
             } footer: {
                 Text(accountStore.activeProviderID == .openRouter
-                     ? "OpenRouter 支持听译字幕、文本翻译、免费额度查询与付费 AI 语音旁白。"
-                     : "支持 OpenAI 官方、DeepSeek 及各类中转站（/v1，Chat Completions 协议）；付费语音旁白将自动回退免费 Edge TTS。")
+                     ? "OpenRouter 支持听译字幕、文本翻译与免费额度查询。"
+                     : "支持 OpenAI 官方、DeepSeek 及各类中转站（/v1，Chat Completions 协议）。")
             }
 
             switch accountStore.activeProviderID {
@@ -194,7 +191,7 @@ struct AIProviderCredentialsView: View {
                 isDeleteConfirmationPresented = true
             }
         } footer: {
-            Text("删除后 OpenRouter AI 听译、翻译与付费语音旁白将不可用。")
+            Text("删除后 OpenRouter AI 听译与翻译将不可用。")
         }
     }
 
@@ -226,8 +223,6 @@ struct AIProviderCredentialsView: View {
         } footer: {
             Text("优先调用 GET /models 验证连接与密钥（不产生模型推理费用）。")
         }
-
-        customProbeSection
     }
 
     @ViewBuilder
@@ -272,46 +267,12 @@ struct AIProviderCredentialsView: View {
             }
         }
 
-        customProbeSection
-
         Section {
             Button("删除 API Key", role: .destructive) {
                 isDeleteConfirmationPresented = true
             }
         } footer: {
             Text("仅移除自定义端点的密钥，不影响已保存的 OpenRouter 凭据。")
-        }
-    }
-
-    @ViewBuilder
-    private var customProbeSection: some View {
-        let needsProbe: Bool = {
-            if case .needsChatProbe = accountStore.validationState { return true }
-            return false
-        }()
-        if needsProbe || isChatProbeExpanded {
-            Section {
-                TextField("测试模型 ID（如 deepseek-chat）", text: $probeModelDraft)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.subheadline.monospaced())
-
-                Button("发送最小请求测试（可能产生极低费用）") {
-                    runChatProbe()
-                }
-                .disabled(isCustomProbeDisabled)
-            } header: {
-                Text("备用连通性测试")
-            } footer: {
-                Text("若中转站未开放 /models 接口，将发送 1 个 token 的最小对话请求验证 Key 是否可用。")
-            }
-        } else {
-            Section {
-                Button("中转站不支持 /models？使用最小请求测试") {
-                    isChatProbeExpanded = true
-                }
-                .font(.subheadline)
-            }
         }
     }
 
@@ -328,15 +289,6 @@ struct AIProviderCredentialsView: View {
         isVerifying
             || baseURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    private var isCustomProbeDisabled: Bool {
-        let hasCandidateOrStored = !tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || accountStore.isConfigured(for: .customOpenAI)
-        return isVerifying
-            || baseURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || probeModelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !hasCandidateOrStored
     }
 
     private func verifyOpenRouterKey() {
@@ -373,7 +325,6 @@ struct AIProviderCredentialsView: View {
             if case .valid = accountStore.validationState {
                 tokenDraft = ""
                 isReplacingKeyExpanded = false
-                isChatProbeExpanded = false
             }
         }
     }
@@ -386,27 +337,6 @@ struct AIProviderCredentialsView: View {
                 baseURLString: accountStore.customBaseURLString,
                 candidateToken: nil
             )
-        }
-    }
-
-    private func runChatProbe() {
-        isTokenFocused = false
-        pasteNotice = nil
-        let candidate = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetURL = baseURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? accountStore.customBaseURLString
-            : baseURLDraft
-        Task {
-            await accountStore.probeChatCompletion(
-                baseURLString: targetURL,
-                candidateToken: candidate.isEmpty ? nil : candidate,
-                modelID: probeModelDraft
-            )
-            if case .valid = accountStore.validationState {
-                tokenDraft = ""
-                isReplacingKeyExpanded = false
-                isChatProbeExpanded = false
-            }
         }
     }
 }
@@ -493,9 +423,6 @@ private struct AIProviderValidationRow: View {
         case .valid(let summary, _):
             Label("验证成功：\(summary)", systemImage: "checkmark.circle.fill")
                 .foregroundStyle(.green)
-        case .needsChatProbe(let message):
-            Label(message, systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
         case .invalid(let message):
             Label(message, systemImage: "xmark.circle.fill")
                 .foregroundStyle(.red)

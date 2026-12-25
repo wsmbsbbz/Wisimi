@@ -2,6 +2,15 @@ import Foundation
 import Testing
 @testable import WisimiCore
 
+private struct TestQueueItem: DownloadQueueItem, Equatable {
+    let id: UUID
+    let workID: Int
+    let localWorkID: UUID
+    var state: DownloadEntryState
+    var received: Int64 = 0
+    var expected: Int64 = 0
+}
+
 @Suite("DownloadQueueCore")
 struct DownloadQueueCoreTests {
     @Test
@@ -36,9 +45,9 @@ struct DownloadQueueCoreTests {
         let id3 = UUID()
 
         var items = [
-            DownloadQueueItemSnapshot(id: id1, workID: 1, localWorkID: workA, state: .downloading, received: 50, expected: 100),
-            DownloadQueueItemSnapshot(id: id2, workID: 1, localWorkID: workA, state: .paused, received: 25, expected: 100),
-            DownloadQueueItemSnapshot(id: id3, workID: 2, localWorkID: workB, state: .downloading, received: 10, expected: 100)
+            TestQueueItem(id: id1, workID: 1, localWorkID: workA, state: .downloading, received: 50, expected: 100),
+            TestQueueItem(id: id2, workID: 1, localWorkID: workA, state: .paused, received: 25, expected: 100),
+            TestQueueItem(id: id3, workID: 2, localWorkID: workB, state: .downloading, received: 10, expected: 100)
         ]
 
         #expect(DownloadQueueCore.aggregateProgress(for: []) == nil)
@@ -87,10 +96,10 @@ struct DownloadQueueCoreTests {
 
         for _ in 0..<25 {
             let workIDs = [UUID(), UUID()]
-            var items: [DownloadQueueItemSnapshot] = (0..<prng.nextInt(in: 2...12)).map { idx in
+            var items: [TestQueueItem] = (0..<prng.nextInt(in: 2...12)).map { idx in
                 let expected = Int64(prng.nextInt(in: 0...10_000))
                 let received = Int64(prng.nextInt(in: -50...12_000))
-                return DownloadQueueItemSnapshot(
+                return TestQueueItem(
                     id: UUID(),
                     workID: idx + 1,
                     localWorkID: workIDs[prng.nextInt(in: 0...1)],

@@ -1,5 +1,4 @@
 import Foundation
-import OSLog
 import WisimiCore
 
 nonisolated final class DiagnosticLogService: Sendable {
@@ -90,12 +89,10 @@ nonisolated final class DiagnosticLogService: Sendable {
         version: String,
         build: String,
         activeProvider: String,
-        generatedAt: Date = Date(),
-        includeLiveOSLog: Bool = true
+        generatedAt: Date = Date()
     ) async -> String {
         await flush()
         let persisted = await store.readCombinedText()
-        let liveLines = includeLiveOSLog ? Self.readLiveOSLogLines(since: generatedAt.addingTimeInterval(-86_400)) : []
         let header = DiagnosticLogFormatter.formatEnvironmentHeader(
             appName: appName,
             version: version,
@@ -108,7 +105,7 @@ nonisolated final class DiagnosticLogService: Sendable {
         return DiagnosticLogFormatter.buildExportReport(
             header: header,
             persistedLog: persisted,
-            liveLogLines: liveLines
+            liveLogLines: []
         )
     }
 
@@ -180,58 +177,5 @@ nonisolated final class DiagnosticLogService: Sendable {
             }
         }
         return machine.isEmpty ? "unknown" : machine
-    }
-
-    private static func readLiveOSLogLines(since startDate: Date, limit: Int = 500) -> [String] {
-        do {
-            let logStore = try OSLogStore(scope: .currentProcessIdentifier)
-            let position = logStore.position(date: startDate)
-            let predicate = NSPredicate(format: "subsystem == %@", subsystem)
-            let entries = try logStore.getEntries(at: position, matching: predicate)
-            let safeLimit = max(1, limit)
-            var recent: [OSLogEntryLog] = []
-            recent.reserveCapacity(safeLimit)
-            var writeIndex = 0
-            for entry in entries {
-                guard let log = entry as? OSLogEntryLog else { continue }
-                if recent.count < safeLimit {
-                    recent.append(log)
-                } else {
-                    recent[writeIndex] = log
-                }
-                writeIndex = (writeIndex + 1) % safeLimit
-            }
-            let ordered: [OSLogEntryLog]
-            if recent.count < safeLimit || writeIndex == 0 {
-                ordered = recent
-            } else {
-                ordered = Array(recent[writeIndex...]) + Array(recent[..<writeIndex])
-            }
-            return ordered.map { log in
-                DiagnosticLogFormatter.formatEntry(
-                    timestamp: log.date,
-                    level: mapOSLogLevel(log.level),
-                    category: log.category,
-                    message: log.composedMessage
-                )
-            }
-        } catch {
-            return ["(OSLogStore unavailable: \(DiagnosticRedactor.redact(error.localizedDescription)))"]
-        }
-    }
-
-    private static func mapOSLogLevel(_ level: OSLogEntryLog.Level) -> DiagnosticLogLevel {
-        switch level {
-        case .debug:
-            return .debug
-        case .info:
-            return .info
-        case .notice:
-            return .notice
-        case .error, .fault:
-            return .error
-        default:
-            return .info
-        }
     }
 }

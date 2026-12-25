@@ -6,7 +6,6 @@ enum NarrationState: Equatable {
     case off
     case enabled
     case preparing
-    case fallback
     case failed(String)
 }
 
@@ -74,20 +73,19 @@ extension WorkAudioPlayer {
         lastNarrationID = narrationID
         lastNarrationWindow = subtitle.start ..< max(subtitle.start, cutoff)
         stopNarration(clearLast: false)
-        let cached = synthesis.cachedAudio(for: synthesisRequest, hasCredential: narrationSettings.isPaidTTSAvailable)
+        let cached = synthesis.cachedAudio(for: synthesisRequest)
         setNarrationState(cached != nil ? .enabled : .preparing)
         narrationTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let audio = try await self.synthesizeWithFallback(synthesisRequest)
+                let audio = try await self.synthesis.audio(for: synthesisRequest)
                 guard !Task.isCancelled else { return }
                 let effectiveCutoff = self.lastNarrationWindow?.upperBound ?? cutoff
                 guard self.narrationSettings.isEnabled,
                       self.playbackState == .playing,
                       self.lastNarrationID == narrationID,
                       self.position < effectiveCutoff else { return }
-                self.setNarrationState(audio.isFallback ? .fallback : .enabled)
-                if let notice = audio.notice { self.narrationSettings.runtimeNotice = notice }
+                self.setNarrationState(.enabled)
                 let item = AVPlayerItem(url: audio.url)
                 self.narrationPlayer.replaceCurrentItem(with: item)
                 self.narrationPlayer.volume = Float(self.narrationSettings.volume)
@@ -132,7 +130,7 @@ extension WorkAudioPlayer {
 
         let synthesisRequest = narrationSettings.synthesisRequest(text: text)
         let fingerprint = TTSCache.fingerprint(for: synthesisRequest)
-        if synthesis.cachedAudio(for: synthesisRequest, hasCredential: narrationSettings.isPaidTTSAvailable) != nil {
+        if synthesis.cachedAudio(for: synthesisRequest) != nil {
             return
         }
         let key = PrefetchKey(subtitleID: subtitle.id, fingerprint: fingerprint)
@@ -147,7 +145,7 @@ extension WorkAudioPlayer {
                 }
             }
             do {
-                _ = try await self.synthesizeWithFallback(synthesisRequest)
+                _ = try await self.synthesis.audio(for: synthesisRequest)
             } catch {
                 if !Task.isCancelled, self.prefetchGeneration == expectedGeneration {
                     self.failedPrefetchKeys.insert(key)
@@ -236,10 +234,5 @@ extension WorkAudioPlayer {
     func retryNarration() {
         narrationSettings.runtimeNotice = nil
         reloadNarrationConfiguration()
-    }
-
-    func synthesizeWithFallback(_ request: TTSSynthesisRequest) async throws -> TTSCoordinator.Audio {
-        let credential = request.model == .edge ? nil : try narrationSettings.paidTTSToken()
-        return try await synthesis.audio(for: request, credential: credential)
     }
 }

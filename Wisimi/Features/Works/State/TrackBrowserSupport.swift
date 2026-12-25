@@ -66,7 +66,6 @@ struct TrackBrowserSupport {
     let onlineWork: WorkDetail?
     let localWorkID: UUID?
     let downloadManagedWorkID: UUID?
-    let hasBatchAISubtitleSelection: Bool
     let downloads: DownloadStore
     let aiSubtitles: AISubtitleStore
 
@@ -117,23 +116,12 @@ struct TrackBrowserSupport {
         return downloads.localURL(for: node, workID: onlineWork.id) != nil
     }
 
-    func collectPlayableTracks(in nodes: [TrackNode]) -> [TrackNode] {
-        nodes.flatMap { node in
-            node.isFolder
-                ? collectPlayableTracks(in: node.children ?? [])
-                : (node.isPlayable && node.playbackURL != nil ? [node] : [])
-        }
-    }
-
     func selectableFiles(in nodes: [TrackNode]) -> [TrackNode] {
         if onlineWork != nil {
             return nodes.downloadableFiles.filter { !isAlreadyDownloaded($0) }
         }
         if downloadManagedWorkID != nil {
             return nodes.downloadableFiles.filter { downloadEntry(for: $0) != nil }
-        }
-        if localWorkID != nil && hasBatchAISubtitleSelection {
-            return collectPlayableTracks(in: nodes)
         }
         return []
     }
@@ -148,25 +136,12 @@ struct TrackBrowserSupport {
         return selectableFiles(in: tracks).compactMap { downloadEntry(for: $0) }.filter { selection.contains($0.id.uuidString) }
     }
 
-    func selectedPlayableTracks(selection: Set<String>) -> [TrackNode] {
-        if downloadManagedWorkID != nil {
-            return selectedEntries(selection: selection).map(\.track).filter { $0.isPlayable && $0.playbackURL != nil }
-        }
-        if localWorkID != nil {
-            return collectPlayableTracks(in: tracks).filter { selection.contains($0.id) }
-        }
-        return []
-    }
-
     func keys(for nodes: [TrackNode]) -> Set<String> {
         if let onlineWork {
             return Set(selectableFiles(in: nodes).map { DownloadStore.key(for: $0, workID: onlineWork.id) })
         }
         if downloadManagedWorkID != nil {
             return Set(selectableFiles(in: nodes).compactMap { downloadEntry(for: $0)?.id.uuidString })
-        }
-        if localWorkID != nil && hasBatchAISubtitleSelection {
-            return Set(collectPlayableTracks(in: nodes).map(\.id))
         }
         return []
     }

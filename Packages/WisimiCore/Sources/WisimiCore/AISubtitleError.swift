@@ -79,24 +79,6 @@ public protocol AudioTranscriptionProviding: Sendable {
     ) async throws -> [SubtitleLine]
 }
 
-public extension AudioTranscriptionProviding {
-    func transcribe(
-        audioURL: URL,
-        language: AISubtitleLanguage,
-        modelID: String? = nil,
-        onProgress: @escaping @Sendable (Double) -> Void
-    ) async throws -> [SubtitleLine] {
-        try await transcribe(
-            audioURL: audioURL,
-            language: language,
-            modelID: modelID,
-            checkpoint: nil,
-            onCheckpoint: { _ in },
-            onProgress: onProgress
-        )
-    }
-}
-
 public struct WordLevelSpeechToken: Codable, Equatable, Sendable {
     public let start: TimeInterval
     public let end: TimeInterval
@@ -120,10 +102,6 @@ public struct WordLevelSpeechToken: Codable, Equatable, Sendable {
         self.hiragana = hiragana
         self.confidence = confidence
     }
-}
-
-public protocol WordLevelSpeechProviding: Sendable {
-    func extractWordTokens(audioURL: URL, language: AISubtitleLanguage) async throws -> [WordLevelSpeechToken]
 }
 
 public final class PCMReaderBox: @unchecked Sendable {

@@ -89,8 +89,7 @@ struct AboutWisimiTests {
             appName: "Wisimi",
             version: "1.12.0",
             build: "33",
-            activeProvider: "OpenRouter",
-            includeLiveOSLog: false
+            activeProvider: "OpenRouter"
         )
 
         #expect(report.contains("App: Wisimi 1.12.0 (33)"))

@@ -39,7 +39,7 @@ final class SpeechStub: TTSProviderSynthesizing {
     var shouldSuspend = false
     var pending: CheckedContinuation<Void, Never>?
 
-    func synthesize(_ request: TTSSynthesisRequest, credential: String?, to outputURL: URL) async throws {
+    func synthesize(_ request: TTSSynthesisRequest, to outputURL: URL) async throws {
         requests.append(request)
         if shouldSuspend { await withCheckedContinuation { pending = $0 } }
         if !failures.isEmpty { throw failures.removeFirst() }

@@ -116,11 +116,6 @@ extension WorkAudioPlayer {
         replaceQueue(updated, currentIndex: nextIndex)
     }
 
-    func clearUpcomingQueue() {
-        guard queueItems.indices.contains(currentIndex) else { return }
-        replaceQueue([queueItems[currentIndex]], currentIndex: 0)
-    }
-
     func previous() {
         guard !queueItems.isEmpty else { return }
         resetEndOfTrackSleepTimerIfNeeded()

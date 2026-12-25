@@ -77,18 +77,18 @@ public struct ScannedAudioPlan: Sendable {
 }
 
 public enum AcousticChunker {
-    public static let targetChunkSeconds: TimeInterval = 28.0
-    public static let minChunkSeconds: TimeInterval = 15.0
-    public static let maxChunkSeconds: TimeInterval = 38.0
+    static let targetChunkSeconds: TimeInterval = 28.0
+    static let minChunkSeconds: TimeInterval = 15.0
+    static let maxChunkSeconds: TimeInterval = 38.0
     public static let overlapSeconds: TimeInterval = 2.5
-    public static let minSilenceValleySeconds: TimeInterval = 0.20
+    static let minSilenceValleySeconds: TimeInterval = 0.20
 
     public static func planWindows(
         vadSegments: [SpeechInterval],
         totalDuration: TimeInterval,
-        targetSeconds: TimeInterval = targetChunkSeconds,
-        minWindowSeconds: TimeInterval = minChunkSeconds,
-        maxWindowSeconds: TimeInterval = maxChunkSeconds,
+        targetSeconds: TimeInterval = 28.0,
+        minWindowSeconds: TimeInterval = 15.0,
+        maxWindowSeconds: TimeInterval = 38.0,
         overlapSeconds: TimeInterval = overlapSeconds
     ) -> [PlannedAudioWindow] {
         let clampedTotal = max(0, totalDuration)

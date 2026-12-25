@@ -30,7 +30,7 @@ struct AISettingsSheet: View {
             Form {
                 AIProviderSummarySection(accountStore: accountStore)
                 AISubtitleSettingsSection(preferences: preferences, catalog: modelCatalog, accountStore: accountStore)
-                AINarrationSettingsSection(settings: narrationSettings, accountStore: accountStore)
+                AINarrationSettingsSection(settings: narrationSettings)
 
                 if let runtimeNotice = narrationSettings.runtimeNotice, narrationSettings.isEnabled {
                     Section("旁白运行状态") {
@@ -66,11 +66,6 @@ struct AISettingsSheet: View {
 
 private struct AINarrationSettingsSection: View {
     @Bindable var settings: AINarrationSettings
-    var accountStore: AIProviderAccountStore
-
-    private var supportsPaidTTS: Bool {
-        accountStore.activeProfile.capabilities.supportsOpenRouterTTS
-    }
 
     var body: some View {
         Section {
@@ -79,45 +74,19 @@ private struct AINarrationSettingsSection: View {
             Text("AI 语音旁白")
         } footer: {
             Text(settings.isEnabled
-                 ? "播放带字幕音频时预生成接下来 5 条旁白；付费服务不可用时回退免费 Edge TTS。"
+                 ? "播放带字幕音频时预生成接下来 5 条旁白，使用免费 Edge 晓晓。"
                  : "开启后可在播放带中文字幕的作品时叠加 AI 语音旁白。")
         }
 
         if settings.isEnabled {
             Section {
-                if supportsPaidTTS {
-                    Picker("旁白模型", selection: $settings.model) {
-                        ForEach(TTSModelID.allCases) { model in
-                            Text(model.displayName).tag(model)
-                        }
-                    }
+                LabeledContent("旁白模型", value: TTSModelID.edge.displayName)
                     .accessibilityLabel("AI 语音旁白模型")
-                    .accessibilityValue(settings.model.displayName)
-                } else {
-                    LabeledContent("旁白模型", value: TTSModelID.edge.displayName)
-                        .accessibilityLabel("AI 语音旁白模型")
-                        .accessibilityValue(TTSModelID.edge.displayName)
-                }
-
-                if settings.model.capabilities.supportsVoiceSelection {
-                    Picker("音色", selection: $settings.voiceID) {
-                        ForEach(settings.model.capabilities.voices) { voice in
-                            Text(voice.displayName).tag(voice.id)
-                        }
-                    }
-                    .accessibilityLabel("旁白音色")
-                    .accessibilityValue(settings.selectedVoice.displayName)
-                }
+                    .accessibilityValue(TTSModelID.edge.displayName)
             } header: {
                 Text("音色与语速")
             } footer: {
-                if !supportsPaidTTS {
-                    Text("当前服务商（\(accountStore.activeProfile.displayName)）暂不支持付费语音旁白，将使用免费 Edge TTS。")
-                } else if settings.model.provider == .openRouter && !accountStore.isActiveConfigured {
-                    Text("尚未配置 OpenRouter API Key，播放时将使用 Edge TTS。")
-                } else {
-                    Text(capabilityText)
-                }
+                Text("免费使用固定晓晓音色，支持基础语速调整。")
             }
 
             Section {
@@ -143,19 +112,6 @@ private struct AINarrationSettingsSection: View {
             } footer: {
                 Text("调节旁白叠加在原声上的音量比例与朗读语速。")
             }
-        }
-    }
-
-    private var capabilityText: String {
-        switch settings.model {
-        case .edge:
-            "免费兜底，使用固定晓晓音色并支持基础语速调整。"
-        case .fishS3ProFree:
-            "OpenRouter 免费层（无 SLA 保障），已预设轻柔耳语指令，支持语速调整。"
-        case .qwenAudioFlash:
-            "高性价比中文旁白（龙安风月），已预设轻声细语指令，支持语速调整。"
-        case .seedTTS3:
-            "支持 3 种实测 ASMR 女声与语速调整；「柔美女友」预设轻柔耳语指令。"
         }
     }
 

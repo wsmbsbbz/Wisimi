@@ -2,9 +2,9 @@ import Foundation
 
 /// Per-work playback checkpoint persisted for work-level resume entry points.
 public struct WorkPlaybackProgress: Codable, Equatable, Sendable {
-    public static let minimumResumePosition: TimeInterval = 5
-    public static let completionRemainingThreshold: TimeInterval = 5
-    public static let maxStoredWorks = 50
+    static let minimumResumePosition: TimeInterval = 5
+    static let completionRemainingThreshold: TimeInterval = 5
+    static let maxStoredWorks = 50
 
     public let workKey: String
     public let onlineWorkID: Int?
@@ -35,11 +35,11 @@ public struct WorkPlaybackProgress: Codable, Equatable, Sendable {
         self.updatedAt = updatedAt
     }
 
-    public var isResumable: Bool {
+    var isResumable: Bool {
         Self.isResumable(position: position, duration: duration)
     }
 
-    public var remainingSeconds: TimeInterval? {
+    var remainingSeconds: TimeInterval? {
         guard let duration, duration.isFinite, duration > 0, position.isFinite else { return nil }
         return max(0, duration - max(0, position))
     }
@@ -61,7 +61,7 @@ public struct WorkPlaybackProgress: Codable, Equatable, Sendable {
         return "\(formattedPosition) · 剩 \(remainingMinutes) 分钟"
     }
 
-    public static func isResumable(position: TimeInterval, duration: TimeInterval?) -> Bool {
+    static func isResumable(position: TimeInterval, duration: TimeInterval?) -> Bool {
         guard position.isFinite, position >= minimumResumePosition else { return false }
         if let duration, duration.isFinite, duration > 0 {
             return (duration - position) >= completionRemainingThreshold
@@ -69,7 +69,7 @@ public struct WorkPlaybackProgress: Codable, Equatable, Sendable {
         return true
     }
 
-    public static func primaryKey(onlineWorkID: Int?, localWorkID: UUID?) -> String? {
+    static func primaryKey(onlineWorkID: Int?, localWorkID: UUID?) -> String? {
         if let onlineWorkID {
             return "online:\(onlineWorkID)"
         }
@@ -79,7 +79,7 @@ public struct WorkPlaybackProgress: Codable, Equatable, Sendable {
         return nil
     }
 
-    public static func lookupKeys(onlineWorkID: Int?, localWorkID: UUID?) -> [String] {
+    static func lookupKeys(onlineWorkID: Int?, localWorkID: UUID?) -> [String] {
         var keys: [String] = []
         if let onlineWorkID {
             keys.append("online:\(onlineWorkID)")
@@ -90,7 +90,7 @@ public struct WorkPlaybackProgress: Codable, Equatable, Sendable {
         return keys
     }
 
-    public static func formattedTimestamp(_ seconds: TimeInterval) -> String {
+    static func formattedTimestamp(_ seconds: TimeInterval) -> String {
         guard seconds.isFinite, seconds >= 0 else { return "00:00" }
         let total = Int(seconds.rounded(.towardZero))
         let hours = total / 3600
@@ -131,7 +131,7 @@ public struct WorkPlaybackProgressIndex: Codable, Equatable, Sendable {
         position: TimeInterval,
         duration: TimeInterval?,
         updatedAt: Date = Date(),
-        maxCount: Int = WorkPlaybackProgress.maxStoredWorks
+        maxCount: Int = 50
     ) -> WorkPlaybackProgress? {
         guard let key = WorkPlaybackProgress.primaryKey(onlineWorkID: onlineWorkID, localWorkID: localWorkID),
               WorkPlaybackProgress.isResumable(position: position, duration: duration) else {

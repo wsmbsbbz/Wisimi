@@ -14,13 +14,13 @@ enum PlaybackState: Equatable {
     var wantsPlayback: Bool { self != .paused }
 
     enum Event {
-        case play, pause, outputStarted, waiting, activationFailed, ended, failed
+        case play, pause, outputStarted, waiting
     }
 
     func receiving(_ event: Event) -> Self {
         switch event {
         case .play: .preparing
-        case .pause, .activationFailed, .ended, .failed: .paused
+        case .pause: .paused
         case .outputStarted: wantsPlayback ? .playing : .paused
         case .waiting: wantsPlayback ? .preparing : .paused
         }
@@ -529,9 +529,6 @@ extension WorkAudioPlayer {
                     self.narrationState = .off
                 }
             case .configuration:
-                self.reloadNarrationConfiguration()
-            case .credential:
-                self.resetNarrationSession()
                 self.reloadNarrationConfiguration()
             }
         }

@@ -38,9 +38,9 @@ What `launch` does:
 
 Supported `WISIMI_DEBUG_SCREEN` entries (`Wisimi/Features/Works/Debug/DebugLaunchConfig.swift`):
 
-- Player & subtitles: `player`, `mini-player`, `video`, `narration`, `ai-subtitle` (plus `WISIMI_SLEEP_TIMER=1`)
-- AI settings & subtitle UI: `ai-subtitle-sheet`, `tts-settings`, `openrouter-credentials`
-- Local library & downloads: `local-library`, `local-detail` (with `WISIMI_DEBUG_LOCAL_ID=<uuid>`), `downloads`, `downloads-empty`, `downloads-many`, `download-local-detail` (plus `WISIMI_DEBUG_DOWNLOAD_MINIPLAYER=1`)
+- Player & subtitles: `player`, `mini-player`, `video`, `narration`, `ai-subtitle`, `ai-subtitle-live` (plus `WISIMI_SLEEP_TIMER=1`)
+- AI settings & subtitle UI: `ai-subtitle-sheet`, `tts-settings`, `ai-credentials`
+- Local library & downloads: `local-library`, `local-detail` (with `WISIMI_DEBUG_LOCAL_ID=<uuid>`), `downloads`, `downloads-empty`, `downloads-many`, `download-local-detail`, `work-resume` (plus `WISIMI_DEBUG_DOWNLOAD_MINIPLAYER=1`)
 - Online works & actions: `similar`, `similar-empty`, `similar-error`, `similar-pagination`, `similar-page-error` (plus `WISIMI_DEBUG_SIMILAR_MINIPLAYER=1`), `work-actions`, `list-error`
 - Accessibility stress flag: `--env WISIMI_DEBUG_LARGE_TEXT=1`
 

@@ -2,7 +2,7 @@ import Foundation
 
 public enum SubtitleCueSegmenter {
     public static let maxCJKCharacters = 28
-    public static let maxCueDuration: TimeInterval = 6.5
+    static let maxCueDuration: TimeInterval = 6.5
     public static let minCueDuration: TimeInterval = SubtitlePostProcessor.minCueDuration
 
     /// Merges adjacent chunks when an overlap bridge was used, keeping interior (more complete) cues on duplicate matches.
@@ -43,8 +43,8 @@ public enum SubtitleCueSegmenter {
                         droppedIncomingIndices.insert(inIdx)
                         break
                     }
-                    let prevLen = normalizedKey(prevLine.originalText).count
-                    let inLen = normalizedKey(inLine.originalText).count
+                    let prevLen = SubtitlePostProcessor.comparisonKey(prevLine.originalText).count
+                    let inLen = SubtitlePostProcessor.comparisonKey(inLine.originalText).count
                     if abs(prevLen - inLen) >= 3 {
                         if prevLen >= inLen {
                             droppedIncomingIndices.insert(inIdx)
@@ -77,7 +77,7 @@ public enum SubtitleCueSegmenter {
     public static func splitLongCues(
         _ lines: [SubtitleLine],
         maxCJKCharacters: Int = maxCJKCharacters,
-        maxDuration: TimeInterval = maxCueDuration,
+        maxDuration: TimeInterval = 6.5,
         wordTokens: [WordLevelSpeechToken] = [],
         vadSegments: [SpeechInterval] = []
     ) -> [SubtitleLine] {
@@ -211,9 +211,9 @@ public enum SubtitleCueSegmenter {
         return result
     }
 
-    public static func textSimilarity(_ lhs: String, _ rhs: String) -> Double {
-        let a = normalizedKey(lhs)
-        let b = normalizedKey(rhs)
+    static func textSimilarity(_ lhs: String, _ rhs: String) -> Double {
+        let a = SubtitlePostProcessor.comparisonKey(lhs)
+        let b = SubtitlePostProcessor.comparisonKey(rhs)
         guard !a.isEmpty, !b.isEmpty else { return 0 }
         if a == b || a.contains(b) || b.contains(a) {
             return 1.0
@@ -237,10 +237,6 @@ public enum SubtitleCueSegmenter {
             }
         }
         return (2.0 * Double(overlap)) / Double((aChars.count - 1) + (bChars.count - 1))
-    }
-
-    private static func normalizedKey(_ text: String) -> String {
-        SubtitlePostProcessor.comparisonKey(text)
     }
 
     private static func splitTextIntoBalancedClauses(
@@ -267,7 +263,7 @@ public enum SubtitleCueSegmenter {
             if let last = compact.last,
                last.count + piece.count <= maxChars,
                last.count < 6 || piece.count < 6 {
-                compact[compact.count - 1] = joinClauses(last, piece)
+                compact[compact.count - 1] = SubtitlePostProcessor.joinFragments(last, piece)
             } else {
                 compact.append(piece)
             }
@@ -318,13 +314,9 @@ public enum SubtitleCueSegmenter {
                     bestIdx = i
                 }
             }
-            working[bestIdx] = joinClauses(working[bestIdx], working[bestIdx + 1])
+            working[bestIdx] = SubtitlePostProcessor.joinFragments(working[bestIdx], working[bestIdx + 1])
             working.remove(at: bestIdx + 1)
         }
         return working
-    }
-
-    private static func joinClauses(_ a: String, _ b: String) -> String {
-        SubtitlePostProcessor.joinFragments(a, b)
     }
 }
