@@ -1092,6 +1092,7 @@ struct AISubtitleTests {
         #expect(recovered.profile(for: .customOpenAI).baseURL.host == "unconfigured.invalid")
 
         // Missing OpenRouter token reports invalid state before hitting network
+        try credentialStore.delete(for: .openRouter)
         await recovered.verifyAndSave(providerID: .openRouter, candidateToken: nil)
         if case .invalid(let msg) = recovered.validationState {
             #expect(msg.contains("API Key"))
