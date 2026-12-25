@@ -79,6 +79,90 @@ class CheckCoverageTests(unittest.TestCase):
             ["[WisimiCore] AIModelCatalog.swift: line coverage 85.50% < 90%"],
         )
 
+    def test_evaluate_app_codecov_excludes_packages_and_tests(self) -> None:
+        codecov = {
+            "data": [
+                {
+                    "files": [
+                        {
+                            "filename": "/repo/Wisimi/Wisimi/Features/AI/AIProviderAccountStore.swift",
+                            "summary": {"lines": {"percent": 88.75}},
+                        },
+                        {
+                            "filename": "/repo/Wisimi/Packages/WisimiCore/Sources/WisimiCore/AIProviderModels.swift",
+                            "summary": {"lines": {"percent": 10.0}},
+                        },
+                        {
+                            "filename": "/repo/Wisimi/WisimiTests/AISubtitleTests.swift",
+                            "summary": {"lines": {"percent": 5.0}},
+                        },
+                        {
+                            "filename": "/repo/Wisimi/.build/DerivedDataTest/Generated.swift",
+                            "summary": {"lines": {"percent": 0.0}},
+                        },
+                        {
+                            "filename": "/repo/Wisimi/.worktrees/wsm-46/Packages/WisimiCore/Sources/WisimiCore/AIProviderModels.swift",
+                            "summary": {"lines": {"percent": 12.0}},
+                        },
+                        {
+                            "filename": "/repo/Wisimi/.worktrees/wsm-46/WisimiTests/AIProviderAccountStore.swift",
+                            "summary": {"lines": {"percent": 1.0}},
+                        },
+                        {
+                            "filename": "/repo/Wisimi/.worktrees/wsm-46/.build/DerivedDataTest/KeychainItem.swift",
+                            "summary": {"lines": {"percent": 0.0}},
+                        },
+                    ]
+                }
+            ]
+        }
+        self.assertEqual(
+            coverage.evaluate_app_codecov(
+                codecov,
+                min_coverage=80.0,
+                required_modules=("AIProviderAccountStore.swift",),
+            ),
+            [],
+        )
+        self.assertEqual(
+            coverage.evaluate_app_codecov(
+                codecov,
+                min_coverage=80.0,
+                required_modules=("AIProviderAccountStore.swift", "AIProviderModels.swift"),
+            ),
+            ["[Wisimi.app] AIProviderModels.swift: missing from coverage report"],
+        )
+
+    def test_main_app_codecov_cli_exit_codes_and_flag_validation(self) -> None:
+        app_codecov = {
+            "data": [
+                {
+                    "files": [
+                        {
+                            "filename": f"/repo/Wisimi/Wisimi/Features/{name}",
+                            "summary": {"lines": {"percent": 85.0}},
+                        }
+                        for name in coverage.REQUIRED_APP_MODULES
+                    ]
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app_json = Path(tmpdir) / "WisimiApp.json"
+            app_json.write_text(json.dumps(app_codecov), encoding="utf-8")
+            self.assertEqual(coverage.main(["--app-codecov", str(app_json)]), 0)
+
+            for entry in app_codecov["data"][0]["files"]:
+                if entry["filename"].endswith("/AIProviderAccountStore.swift"):
+                    entry["summary"]["lines"]["percent"] = 78.44
+            app_json.write_text(json.dumps(app_codecov), encoding="utf-8")
+            self.assertEqual(coverage.main(["--app-codecov", str(app_json)]), 1)
+
+            with self.assertRaises(SystemExit):
+                coverage.main(["dummy.xcresult", "--app-codecov", str(app_json)])
+            with self.assertRaises(SystemExit):
+                coverage.main(["--spm-only", "--app-codecov", str(app_json)])
+
     def test_main_spm_only_cli_exit_codes(self) -> None:
         codecov = {
             "data": [

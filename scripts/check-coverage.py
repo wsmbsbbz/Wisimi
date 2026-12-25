@@ -128,35 +128,64 @@ def check_workflow_inline_coverage(workflow_name: str, content: str) -> list[str
     return violations
 
 
+def _extract_llvm_cov_lines(codecov: dict, path_predicate) -> dict[str, float]:
+    datasets = codecov.get("data", [])
+    raw_files = datasets[0].get("files", []) if datasets else []
+    return {
+        os.path.basename(entry["filename"]): float(entry["summary"]["lines"]["percent"])
+        for entry in raw_files
+        if path_predicate(entry.get("filename", ""))
+    }
+
+
+def _is_app_source_path(filename: str) -> bool:
+    normalized = filename.replace("\\", "/")
+    marker = "/Wisimi/"
+    if marker not in normalized:
+        return False
+    relative = normalized.rsplit(marker, 1)[1]
+    return not any(segment in ("Packages", "WisimiTests", ".build") for segment in relative.split("/"))
+
+
+def evaluate_app_codecov(
+    codecov: dict,
+    min_coverage: float = 80.0,
+    required_modules: tuple[str, ...] = REQUIRED_APP_MODULES,
+) -> list[str]:
+    files = _extract_llvm_cov_lines(codecov, _is_app_source_path)
+    return _check_module_map(files, required_modules, min_coverage, "Wisimi.app")
+
+
 def evaluate_spm_codecov(
     codecov: dict,
     min_coverage: float = 80.0,
     required_modules: tuple[str, ...] = REQUIRED_CORE_PACKAGE_MODULES,
 ) -> list[str]:
-    datasets = codecov.get("data", [])
-    raw_files = datasets[0].get("files", []) if datasets else []
-    files = {
-        os.path.basename(entry["filename"]): float(entry["summary"]["lines"]["percent"])
-        for entry in raw_files
-        if "/Sources/WisimiCore/" in entry.get("filename", "")
-    }
+    files = _extract_llvm_cov_lines(
+        codecov,
+        lambda filename: "/Sources/WisimiCore/" in filename.replace("\\", "/"),
+    )
     return _check_module_map(files, required_modules, min_coverage, "WisimiCore")
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Verify core module line coverage in an xcresult bundle and/or SwiftPM codecov JSON."
+        description="Verify core module line coverage in an xcresult bundle and/or llvm-cov JSON reports."
     )
     parser.add_argument(
         "xcresult",
         nargs="?",
         help="Path to TestResult.xcresult bundle (or '-' to read xccov JSON from stdin)",
     )
+    parser.add_argument(
+        "--app-codecov",
+        help="Path to Wisimi.app llvm-cov JSON exported via scripts/run-app-tests.py",
+    )
     parser.add_argument("--spm-codecov", help="Path to SwiftPM llvm-cov JSON exported via --show-codecov-path")
     parser.add_argument(
         "--spm-only",
         action="store_true",
-        help="Skip xcresult check and evaluate only --spm-codecov",
+        help="Skip Wisimi.app check and evaluate only --spm-codecov",
     )
     parser.add_argument(
         "--min-coverage",
@@ -166,8 +195,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    if not args.spm_only and not args.xcresult:
-        parser.error("xcresult path is required unless --spm-only is set")
+    if args.xcresult and args.app_codecov:
+        parser.error("pass either xcresult or --app-codecov, not both")
+    if args.spm_only and args.app_codecov:
+        parser.error("--app-codecov cannot be combined with --spm-only")
+    if not args.spm_only and not args.xcresult and not args.app_codecov:
+        parser.error("xcresult path or --app-codecov is required unless --spm-only is set")
     if args.spm_only and not args.spm_codecov:
         parser.error("--spm-codecov is required when --spm-only is set")
 
@@ -175,12 +208,17 @@ def main(argv: list[str] | None = None) -> int:
     checked_count = 0
 
     if not args.spm_only:
-        if args.xcresult == "-":
-            report = json.load(sys.stdin)
+        if args.app_codecov:
+            with open(args.app_codecov, encoding="utf-8") as fh:
+                app_report = json.load(fh)
+            failures.extend(evaluate_app_codecov(app_report, min_coverage=args.min_coverage))
         else:
-            raw = subprocess.check_output(["xcrun", "xccov", "view", "--report", "--json", args.xcresult], text=True)
-            report = json.loads(raw)
-        failures.extend(evaluate_report(report, min_coverage=args.min_coverage))
+            if args.xcresult == "-":
+                report = json.load(sys.stdin)
+            else:
+                raw = subprocess.check_output(["xcrun", "xccov", "view", "--report", "--json", args.xcresult], text=True)
+                report = json.loads(raw)
+            failures.extend(evaluate_report(report, min_coverage=args.min_coverage))
         checked_count += len(REQUIRED_APP_MODULES)
 
     if args.spm_codecov:
