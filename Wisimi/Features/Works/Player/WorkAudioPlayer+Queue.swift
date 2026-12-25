@@ -129,17 +129,17 @@ extension WorkAudioPlayer {
         loadCurrent(siblings: siblings, autoPlay: true)
     }
 
-    func next(flushingCurrentWorkProgress: Bool = true) {
+    func next(flushingCurrentWorkProgress: Bool = true, isAutoAdvance: Bool = false) {
         resetEndOfTrackSleepTimerIfNeeded()
         guard currentIndex + 1 < queueItems.count else {
-            pauseCurrent(flushingWorkProgress: flushingCurrentWorkProgress)
+            pauseCurrent(flushingWorkProgress: flushingCurrentWorkProgress, reason: "queueEnded")
             return
         }
         if flushingCurrentWorkProgress {
             flushCurrentWorkProgress()
         }
         replaceQueue(queueItems, currentIndex: currentIndex + 1, syncContext: true)
-        loadCurrent(siblings: siblings, autoPlay: true)
+        loadCurrent(siblings: siblings, autoPlay: true, reuseActiveAudioSession: isAutoAdvance)
     }
 
     func skipBackward(seconds: TimeInterval = 15) {

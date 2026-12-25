@@ -87,10 +87,15 @@ final class WorkAudioPlayer {
     @ObservationIgnored var timeObserver: Any?
     @ObservationIgnored var endObserver: NSObjectProtocol?
     @ObservationIgnored var failureObserver: NSObjectProtocol?
+    @ObservationIgnored var stalledObserver: NSObjectProtocol?
+    @ObservationIgnored var errorLogObserver: NSObjectProtocol?
     @ObservationIgnored var itemStatusCancellable: AnyCancellable?
+    @ObservationIgnored var activeSessionObserver: NSObjectProtocol?
     @ObservationIgnored var interruptionObserver: NSObjectProtocol?
     @ObservationIgnored var resumptionObserver: NSObjectProtocol?
     @ObservationIgnored var routeChangeObserver: NSObjectProtocol?
+    @ObservationIgnored var mediaResetObserver: NSObjectProtocol?
+    @ObservationIgnored var mediaLostObserver: NSObjectProtocol?
     @ObservationIgnored var rateDidChangeObserver: NSObjectProtocol?
     @ObservationIgnored var playerStatusCancellable: AnyCancellable?
     @ObservationIgnored var narrationSettingsObserverID: UUID?
@@ -98,6 +103,7 @@ final class WorkAudioPlayer {
     @ObservationIgnored var durationLoadTask: Task<Void, Never>?
     @ObservationIgnored var narrationTask: Task<Void, Never>?
     @ObservationIgnored var narrationCutoffTask: Task<Void, Never>?
+    @ObservationIgnored var stallRecoveryTask: Task<Void, Never>?
     @ObservationIgnored var prefetchTasks: [PrefetchKey: Task<Void, Never>] = [:]
     @ObservationIgnored var failedPrefetchKeys: Set<PrefetchKey> = []
     @ObservationIgnored var prefetchGeneration: UInt64 = 0
@@ -105,13 +111,22 @@ final class WorkAudioPlayer {
     @ObservationIgnored var artworkTask: Task<Void, Never>?
     @ObservationIgnored var nowPlayingArtworkURL: URL?
     @ObservationIgnored var wasPlayingBeforeInterruption = false
+    @ObservationIgnored var isAudioSessionActive = false
     @ObservationIgnored var isActivatingAudioSession = false
+    @ObservationIgnored var audioSessionActivationGeneration: UInt64 = 0
+    @ObservationIgnored var shouldPreserveNowPlayingRate = false
+    @ObservationIgnored var appBackgroundedRecoveryAttempt = 0
+    @ObservationIgnored var stallRecoveryAttempt = 0
+    @ObservationIgnored var stallRecoveryDelays: [Duration] = [.seconds(5), .seconds(10), .seconds(15)]
     @ObservationIgnored var lastSavedPosition: TimeInterval = -1
     @ObservationIgnored var lastNarrationID: String?
     @ObservationIgnored var lastSkippedNarrationKey: String?
     @ObservationIgnored var lastNarrationWindow: Range<TimeInterval>?
     @ObservationIgnored var activeSeekID: UInt64 = 0
     @ObservationIgnored var isSeekingPlayer = false
+    @ObservationIgnored var keepAliveHandle: PlaybackKeepAliveHandle?
+    @ObservationIgnored var keepAliveController = PlaybackKeepAliveController.live
+    @ObservationIgnored var makePlayerItem: @MainActor (URL) -> AVPlayerItem = { AVPlayerItem(url: $0) }
     #if os(iOS)
     static weak var activeRemoteCommandOwner: WorkAudioPlayer?
     @ObservationIgnored var remoteCommandTargets: [(command: MPRemoteCommand, target: Any)] = []
@@ -175,9 +190,14 @@ final class WorkAudioPlayer {
         for observer in [
             endObserver,
             failureObserver,
+            stalledObserver,
+            errorLogObserver,
+            activeSessionObserver,
             interruptionObserver,
             resumptionObserver,
             routeChangeObserver,
+            mediaResetObserver,
+            mediaLostObserver,
             rateDidChangeObserver
         ].compactMap({ $0 }) {
             NotificationCenter.default.removeObserver(observer)
@@ -187,8 +207,10 @@ final class WorkAudioPlayer {
         durationLoadTask?.cancel()
         narrationTask?.cancel()
         narrationCutoffTask?.cancel()
+        stallRecoveryTask?.cancel()
         artworkTask?.cancel()
         cancelPrefetchTasks()
+        endPlaybackKeepAlive()
     }
 
     var queue: [TrackNode] {
@@ -304,7 +326,7 @@ final class WorkAudioPlayer {
 
     func togglePlayback() {
         if playbackState.wantsPlayback {
-            pauseCurrent()
+            pauseCurrent(reason: "userToggle")
         } else {
             playCurrent()
         }
@@ -347,7 +369,7 @@ final class WorkAudioPlayer {
             }
             guard let self, self.sleepTimer == timer else { return }
             self.setSleepTimer(.off)
-            self.pauseCurrent()
+            self.pauseCurrent(reason: "sleepTimerDeadline")
         }
     }
 
@@ -355,7 +377,7 @@ final class WorkAudioPlayer {
     func stopIfSleepTimerExpired() -> Bool {
         guard sleepTimer.hasExpired() else { return false }
         setSleepTimer(.off)
-        pauseCurrent()
+        pauseCurrent(reason: "sleepTimerExpired")
         return true
     }
 
@@ -455,7 +477,7 @@ final class WorkAudioPlayer {
     }
 
     func clearCurrentPlaybackState() {
-        pauseCurrent()
+        pauseCurrent(reason: "clearPlayback")
         setSleepTimer(.off)
         loadTask?.cancel()
         durationLoadTask?.cancel()
