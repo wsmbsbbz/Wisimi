@@ -1,5 +1,15 @@
 # 更新记录
 
+## 1.14.1
+
+- 修复播放一段时间后自动暂停（`WSM-40`）：
+  - 为后台切轨、音频会话激活与缓冲等待期间引入受控 `UIBackgroundTask` 保活（单锁序同步结束任务），并在曲末自动连播且会话仍活跃时复用会话同步起播、保持锁屏播放速率且跳过冗余零点 `seek`。
+  - 修复重复 `AVAudioSession.didBecomeInactiveNotification` 覆写中断恢复标记的问题；为异步会话激活加入代次令牌防过期回调覆盖；加固 `.playback` 类别重申与 `mediaServicesWereResetNotification` 自动恢复。
+  - 新增在线流媒体卡顿检测与 3 阶段有界退避恢复（播放 nudge → 重建条目 → 超时报错），完善 `.appBackgrounded` / `.setRateFailed` 分流；`VideoSurfaceView` 改为直接监听 `UIApplication.didEnterBackgroundNotification` / `willEnterForegroundNotification` 同步解绑与重绑视频图层。
+  - 在 `WorkAudioPlayer` 核心播控路径接入统一脱敏的 `DiagnosticLogService` / OSLog 排障日志。
+
+GitHub Release 提供未签名 IPA，需自行签名后侧载。
+
 ## 1.14.0
 
 - 支持边听边生成 AI 字幕（`WSM-29`）：云端听译、离线语音识别与翻译现有字幕均可在生成过程中按分片/批次实时加载并更新播放器字幕列表，无需等待整轨完成；基于现有断点文件实现冷启与切轨懒水合，取消或异常中断不残留半成品 `.vtt`。
