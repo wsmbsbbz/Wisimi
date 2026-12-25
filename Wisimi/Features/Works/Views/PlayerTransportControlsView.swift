@@ -291,7 +291,7 @@ struct PlayerControls: View {
     private var narrationIconName: String {
         switch player.narrationState {
         case .failed: "waveform.badge.exclamationmark"
-        case .off, .enabled, .preparing, .fallback: "waveform"
+        case .off, .enabled, .preparing: "waveform"
         }
     }
 
@@ -302,7 +302,6 @@ struct PlayerControls: View {
         switch player.narrationState {
         case .off: return .primary
         case .enabled, .preparing: return .accentColor
-        case .fallback: return .orange
         case .failed: return .red
         }
     }
@@ -315,7 +314,6 @@ struct PlayerControls: View {
         case .off: return "已关闭"
         case .enabled: return "已开启"
         case .preparing: return "正在准备"
-        case .fallback: return "已回退免费旁白"
         case .failed: return "暂不可用"
         }
     }
@@ -341,13 +339,6 @@ struct NarrationStatusStrip: View {
                     .foregroundStyle(.secondary)
                     .transition(.opacity)
                 }
-            case .fallback:
-                Button(action: openSettings) {
-                    Label("已回退免费旁白 · 查看设置", systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                }
-                .buttonStyle(.plain)
-                .transition(.opacity)
             case .failed(let message):
                 HStack(spacing: 10) {
                     Label("旁白暂不可用", systemImage: "exclamationmark.circle")

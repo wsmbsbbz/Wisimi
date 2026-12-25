@@ -37,7 +37,6 @@ nonisolated enum AIProviderValidationState: Equatable, Sendable {
     case idle
     case verifying
     case valid(summary: String, keyInfo: AIProviderKeyInfo?)
-    case needsChatProbe(String)
     case invalid(String)
 }
 
@@ -223,56 +222,6 @@ final class AIProviderAccountStore {
         } catch let error as AIProviderConfigError {
             validationState = .invalid(error.localizedDescription)
         } catch let error as AIProviderAccountError {
-            if case .modelsEndpointUnavailable(let statusCode) = error {
-                validationState = .needsChatProbe(
-                    "该端点未开放 /models 验证接口（HTTP \(statusCode)），请确认模型名称后使用最小请求测试。"
-                )
-            } else {
-                validationState = .invalid(error.localizedDescription)
-            }
-        } catch {
-            validationState = .invalid(error.userFacingMessage)
-        }
-    }
-
-    func probeChatCompletion(
-        baseURLString: String,
-        candidateToken: String?,
-        modelID: String
-    ) async {
-        let trimmedModel = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedModel.isEmpty else {
-            validationState = .invalid("请先填写用于测试的模型 ID")
-            return
-        }
-
-        guard let (resolvedToken, hasNewToken) = resolveToken(
-            for: .customOpenAI,
-            candidate: candidateToken,
-            missingMessage: "请先输入 API Key"
-        ) else {
-            return
-        }
-
-        validationState = .verifying
-        do {
-            let validatedProfile = try AIProviderProfile.customOpenAI(baseURLString: baseURLString)
-            try await sendMinimalChatProbe(
-                profile: validatedProfile,
-                credential: resolvedToken,
-                modelID: trimmedModel
-            )
-            if hasNewToken {
-                try credentialStore.save(resolvedToken, for: .customOpenAI)
-            }
-            customBaseURLString = validatedProfile.baseURL.absoluteString
-            activeProviderID = .customOpenAI
-            validationState = .valid(summary: "最小请求测试通过，已保存配置", keyInfo: nil)
-            persistConfig()
-            notifyCredentialChange()
-        } catch let error as AIProviderConfigError {
-            validationState = .invalid(error.localizedDescription)
-        } catch let error as AIProviderAccountError {
             validationState = .invalid(error.localizedDescription)
         } catch {
             validationState = .invalid(error.userFacingMessage)
@@ -429,34 +378,6 @@ final class AIProviderAccountStore {
             throw AIProviderAccountError.invalidToken
         case 404, 405:
             throw AIProviderAccountError.modelsEndpointUnavailable(http.statusCode)
-        default:
-            throw AIProviderAccountError.server(profile.displayName, http.statusCode)
-        }
-    }
-
-    private func sendMinimalChatProbe(
-        profile: AIProviderProfile,
-        credential: String,
-        modelID: String
-    ) async throws {
-        let payload: [String: Any] = [
-            "model": modelID,
-            "max_tokens": 1,
-            "messages": [["role": "user", "content": "hi"]]
-        ]
-        let request = try AICloudRequestHelper.makeBearerJSONPost(
-            url: profile.chatCompletionsURL,
-            bearerToken: credential,
-            timeoutInterval: 25,
-            body: JSONSerialization.data(withJSONObject: payload)
-        )
-
-        let (_, http) = try await executeRequest(request, providerName: profile.displayName)
-        switch http.statusCode {
-        case 200..<300:
-            return
-        case 401, 403:
-            throw AIProviderAccountError.invalidToken
         default:
             throw AIProviderAccountError.server(profile.displayName, http.statusCode)
         }

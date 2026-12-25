@@ -15,7 +15,6 @@ struct TrackBrowserView: View {
     var onOpenLocalLibrary: (() -> Void)?
     var onDeleteEntries: (([DownloadEntry]) -> Void)?
     var onRequestAISubtitle: ((TrackNode, AISubtitleTaskMode?) -> Void)?
-    var onBatchAISubtitleSelection: (([TrackNode]) -> Void)?
     var batchSubtitleActionTitle: String?
     var onOpenBatchAISubtitle: (() -> Void)?
 
@@ -34,7 +33,6 @@ struct TrackBrowserView: View {
             onlineWork: onlineWork,
             localWorkID: localWorkID,
             downloadManagedWorkID: downloadManagedWorkID,
-            hasBatchAISubtitleSelection: onBatchAISubtitleSelection != nil,
             downloads: downloads,
             aiSubtitles: aiSubtitles
         )
@@ -231,7 +229,7 @@ struct TrackBrowserView: View {
                     .frame(minHeight: 44)
             }
 
-            if onlineWork != nil || (downloadManagedWorkID != nil && onDeleteEntries != nil) || (localWorkID != nil && onBatchAISubtitleSelection != nil) {
+            if onlineWork != nil || (downloadManagedWorkID != nil && onDeleteEntries != nil) {
                 Button(isSelecting ? "完成" : "选择") {
                     isSelecting.toggle()
                     if !isSelecting { selection.removeAll() }
@@ -291,7 +289,6 @@ struct TrackBrowserView: View {
         let folderKeys = support.keys(for: support.currentItems)
         let selectedFiles = support.selectedFiles(selection: selection)
         let selectedEntries = support.selectedEntries(selection: selection)
-        let selectedPlayableTracks = support.selectedPlayableTracks(selection: selection)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -326,17 +323,6 @@ struct TrackBrowserView: View {
             } else if downloadManagedWorkID != nil {
                 Text("已选 \(selectedEntries.count) 个文件 · \(ByteCountFormatter.string(fromByteCount: selectedEntries.reduce(0) { $0 + max($1.received, 0) }, countStyle: .file))")
                     .font(.caption).foregroundStyle(.secondary)
-                if let onBatchAISubtitleSelection, !selectedPlayableTracks.isEmpty {
-                    Button {
-                        selection.removeAll()
-                        isSelecting = false
-                        onBatchAISubtitleSelection(selectedPlayableTracks)
-                    } label: {
-                        Label("AI 字幕（\(selectedPlayableTracks.count) 轨）", systemImage: "captions.bubble")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
                 Button(role: .destructive) {
                     onDeleteEntries?(selectedEntries)
                     selection.removeAll()
@@ -348,19 +334,6 @@ struct TrackBrowserView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
                 .disabled(selectedEntries.isEmpty || !downloads.isReady)
-            } else {
-                Text("已选 \(selectedPlayableTracks.count) 条音轨")
-                    .font(.caption).foregroundStyle(.secondary)
-                Button {
-                    selection.removeAll()
-                    isSelecting = false
-                    onBatchAISubtitleSelection?(selectedPlayableTracks)
-                } label: {
-                    Label("AI 字幕（\(selectedPlayableTracks.count) 轨）", systemImage: "captions.bubble")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(selectedPlayableTracks.isEmpty)
             }
         }
     }

@@ -5,10 +5,6 @@ struct PlayerQueueSheet: View {
     let player: WorkAudioPlayer
     @Environment(\.dismiss) private var dismiss
 
-    private var hasUpcoming: Bool {
-        player.currentIndex + 1 < player.queueItems.count || player.currentIndex > 0
-    }
-
     var body: some View {
         NavigationStack {
             Group {
@@ -84,13 +80,6 @@ struct PlayerQueueSheet: View {
                                 .foregroundStyle(player.repeatMode == .singleTrack ? Color.accentColor : .primary)
                         }
                         .accessibilityLabel("循环模式：\(player.repeatMode.displayName)")
-
-                        if hasUpcoming {
-                            Button("清空待播") {
-                                player.clearUpcomingQueue()
-                            }
-                            .font(.subheadline)
-                        }
 
                         Button("完成") { dismiss() }
                     }

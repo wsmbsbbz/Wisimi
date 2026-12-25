@@ -530,9 +530,6 @@ extension WorkAudioPlayer {
                 }
             case .configuration:
                 self.reloadNarrationConfiguration()
-            case .credential:
-                self.resetNarrationSession()
-                self.reloadNarrationConfiguration()
             }
         }
     }

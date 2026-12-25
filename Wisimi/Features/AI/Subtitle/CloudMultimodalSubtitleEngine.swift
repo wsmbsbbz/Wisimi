@@ -29,32 +29,6 @@ nonisolated extension AISubtitleWorkContext {
     static let maxTagLength = 24
     static let maxReferenceExcerptLength = 400
 
-    private static let sensitiveASCIIPattern = #"(?:^|[^a-z0-9])(?:r[-\s]?18g?|nsfw|ntr|bdsm|sm|explicit|hentai|incest|loli(?:con)?|shota(?:con)?|rap(?:e|ed|ing|ist)|molest(?:ed|ing|ation)?|fetish(?:es)?|slave(?:s|ry)?|erotic(?:a)?|porn(?:o|ography)?|orgy|master[-\s]?slave|adult\s+only)(?:$|[^a-z0-9])"#
-    private static let sensitiveASCIIRegex = makeSensitiveASCIIRegex()
-    private static let invisibleFormatScalarValues: Set<UInt32> = [0x200B, 0x200C, 0x00AD, 0xFEFF, 0x2060]
-    private static let sensitiveCJKTerms: [String] = [
-        "18+", "18禁", "成人", "成人向", "官能", "エロ", "レイプ", "痴漢", "近親", "ロリ", "ショタ",
-        "調教", "奴隷", "凌辱", "催眠", "強制", "搾精", "射精", "潮吹き", "フェラ", "パイズリ", "オナニー",
-        "中出し", "処女", "淫語", "卑語", "淫乱", "拘束", "強姦", "乱交", "輪姦", "痴女", "露出", "盗撮",
-        "触手", "寝取り", "色情", "调教", "奴隶", "强奸", "乱伦", "自慰", "口交", "痴汉", "萝莉", "正太",
-        "淫语", "色欲"
-    ]
-
-    private static func makeSensitiveASCIIRegex() -> NSRegularExpression? {
-        do { return try NSRegularExpression(pattern: sensitiveASCIIPattern, options: [.caseInsensitive]) } catch {
-            DiagnosticLogService.shared.record(level: .warning, category: "AISubtitle", message: "Sensitive ASCII regex failed: \(error.localizedDescription)")
-            return nil
-        }
-    }
-
-    static func containsSensitiveSafetyTerm(_ text: String) -> Bool {
-        let folded = foldForSafetyMatch(text)
-        if sensitiveCJKTerms.contains(where: { folded.contains($0) }) { return true }
-        guard let regex = sensitiveASCIIRegex else { return true }
-        let range = NSRange(folded.startIndex..<folded.endIndex, in: folded)
-        return regex.firstMatch(in: folded, options: [], range: range) != nil
-    }
-
     func formattedPromptLines() -> [String] {
         var details: [String] = []
         if let safeCircle = Self.sanitizeSingleLine(circle, maxLength: Self.maxCircleLength) { details.append("- Circle: \(safeCircle)") }
@@ -70,7 +44,7 @@ nonisolated extension AISubtitleWorkContext {
     private static func sanitizeSingleLine(_ raw: String?, maxLength: Int) -> String? {
         guard let raw else { return nil }
         let normalized = normalizeSingleLine(raw)
-        return !normalized.isEmpty && !containsSensitiveSafetyTerm(normalized) ? truncate(normalized, maxLength: maxLength) : nil
+        return normalized.isEmpty ? nil : truncate(normalized, maxLength: maxLength)
     }
 
     private static func sanitizeList(_ values: [String], maxCount: Int, maxLength: Int) -> [String] {
@@ -78,7 +52,7 @@ nonisolated extension AISubtitleWorkContext {
         var result: [String] = []
         for value in values where result.count < maxCount {
             let normalized = normalizeSingleLine(value)
-            guard !normalized.isEmpty, !containsSensitiveSafetyTerm(normalized) else { continue }
+            guard !normalized.isEmpty else { continue }
             let truncated = truncate(normalized, maxLength: maxLength)
             if !truncated.isEmpty, seen.insert(truncated.lowercased()).inserted { result.append(truncated) }
         }
@@ -87,37 +61,22 @@ nonisolated extension AISubtitleWorkContext {
 
     private static func sanitizeExcerpt(_ raw: String?, maxLength: Int) -> String? {
         guard let raw, !raw.isEmpty else { return nil }
-        var kept: [String] = []
-        for line in raw.components(separatedBy: .newlines) {
-            guard let clean = sanitizeSingleLine(line, maxLength: .max) else { continue }
-            if let prev = kept.last, containsSensitiveSafetyTerm("\(prev) \(clean)") {
-                kept.removeLast()
-                continue
-            }
-            kept.append(clean)
-        }
-        let joined = kept.joined(separator: " ")
-        guard !joined.isEmpty, !containsSensitiveSafetyTerm(joined) else { return nil }
-        return truncate(joined, maxLength: maxLength)
+        let lines = raw.components(separatedBy: .newlines).compactMap { sanitizeSingleLine($0, maxLength: .max) }
+        let joined = lines.joined(separator: " ")
+        return joined.isEmpty ? nil : truncate(joined, maxLength: maxLength)
     }
 
     private static func normalizeSingleLine(_ raw: String) -> String {
         let space: Unicode.Scalar = " "
         var scalars: [Unicode.Scalar] = []
         scalars.reserveCapacity(raw.unicodeScalars.count)
-        for scalar in raw.unicodeScalars where !invisibleFormatScalarValues.contains(scalar.value) {
+        for scalar in raw.unicodeScalars {
             let category = scalar.properties.generalCategory
             let isBreak = category == .control || category == .lineSeparator || category == .paragraphSeparator
                 || CharacterSet.whitespacesAndNewlines.contains(scalar)
             scalars.append(isBreak ? space : scalar)
         }
         return String(String.UnicodeScalarView(scalars)).split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
-    }
-
-    private static func foldForSafetyMatch(_ raw: String) -> String {
-        let nfkc = raw.precomposedStringWithCompatibilityMapping
-        let scalars = nfkc.unicodeScalars.filter { !invisibleFormatScalarValues.contains($0.value) && $0.value != 0x200D }
-        return String(String.UnicodeScalarView(scalars)).lowercased()
     }
 
     private static func truncate(_ value: String, maxLength: Int) -> String {

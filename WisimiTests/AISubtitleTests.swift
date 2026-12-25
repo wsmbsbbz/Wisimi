@@ -60,56 +60,6 @@ struct AISubtitleTests {
         #expect(!prompt.contains("SECRET_RAW_TRACK_TITLE"))
     }
 
-    @Test func contextFiltersSensitiveSafetyTermsWhileKeepingBenignASMR() {
-        let chunk = EncodedAudioChunk(
-            index: 0,
-            totalCount: 1,
-            startOffset: 0,
-            duration: 10,
-            overlapLeadSeconds: 0,
-            m4aData: Data([1]),
-            speechIntervals: []
-        )
-        let context = AISubtitleWorkContext(
-            workTitle: "UnsafeWork R-18",
-            trackTitle: "01_Track_NSFW.mp3",
-            circle: "NSFW Studio",
-            voiceActors: ["18禁ボイス", "蒼井さん"],
-            tags: [
-                "R-18", "NSFW", "explicit", "hentai", "NTR", "BDSM", "SM",
-                "18禁", "調教", "痴漢", "ロリ", "调教", "强奸", "色情", "淫语",
-                "耳かき", "癒し", "安眠", "Whisper", "ASMR", "small", "control", "grape"
-            ],
-            referenceExcerpt: [
-                "登場人物：ミサキ（優しい店員）",
-                "This line mentions NSFW_tag explicitly.",
-                "痴漢や調教を含む行は除外",
-                "包含色情和强奸的行也要过滤",
-                "今日もリラックスしてください。"
-            ].joined(separator: "\n")
-        )
-        let prompt = OpenAICompatibleAudioWireAdapter.buildUserPrompt(
-            chunk: chunk,
-            language: .japanese,
-            translateToChinese: false,
-            style: .naturalSpoken,
-            context: context,
-            previousCues: []
-        )
-        #expect(!prompt.contains("- Circle:"))
-        #expect(prompt.contains("- Voice actors: 蒼井さん"))
-        #expect(!prompt.contains("18禁ボイス"))
-        #expect(prompt.contains("- Tags: 耳かき, 癒し, 安眠, Whisper, ASMR, small, control, grape"))
-        #expect(prompt.contains("- Reference excerpt: 登場人物：ミサキ（優しい店員） 今日もリラックスしてください。"))
-        #expect(!prompt.contains("NSFW"))
-        #expect(!prompt.contains("explicit"))
-        #expect(!prompt.contains("痴漢"))
-        #expect(!prompt.contains("调教"))
-        #expect(!prompt.contains("色情"))
-        #expect(!prompt.contains("UnsafeWork"))
-        #expect(!prompt.contains("01_Track_NSFW.mp3"))
-    }
-
     @Test func contextEnforcesStrictLengthAndCountBudgets() throws {
         let context = AISubtitleWorkContext(
             workTitle: "W",
@@ -140,7 +90,7 @@ struct AISubtitleTests {
         #expect(excerptValue.hasSuffix("..."))
     }
 
-    @Test func emptyOrAllFilteredContextProducesZeroExtraPromptBytes() {
+    @Test func emptyContextProducesZeroExtraPromptBytes() {
         let chunk = EncodedAudioChunk(
             index: 0,
             totalCount: 1,
@@ -151,14 +101,6 @@ struct AISubtitleTests {
             speechIntervals: [SpeechInterval(start: 1, end: 4)]
         )
         let minimalContext = AISubtitleWorkContext(workTitle: "Raw Work", trackTitle: "Raw Track.mp3")
-        let filteredContext = AISubtitleWorkContext(
-            workTitle: "Raw Work",
-            trackTitle: "Raw Track.mp3",
-            circle: "R-18 Circle",
-            voiceActors: ["18禁CV"],
-            tags: ["NSFW", "エロ", "淫语"],
-            referenceExcerpt: "explicit line\n调教\n痴漢"
-        )
         let baseline = OpenAICompatibleAudioWireAdapter.buildUserPrompt(
             chunk: chunk,
             language: .japanese,
@@ -167,15 +109,6 @@ struct AISubtitleTests {
             context: minimalContext,
             previousCues: []
         )
-        let filtered = OpenAICompatibleAudioWireAdapter.buildUserPrompt(
-            chunk: chunk,
-            language: .japanese,
-            translateToChinese: true,
-            style: .naturalSpoken,
-            context: filteredContext,
-            previousCues: []
-        )
-        #expect(baseline == filtered)
         #expect(!baseline.contains("Optional work metadata"))
         #expect(!baseline.contains("Raw Work"))
         #expect(!baseline.contains("Raw Track.mp3"))
@@ -193,7 +126,7 @@ struct AISubtitleTests {
         let metadata = LocalWorkMetadata(
             title: "Test Work",
             circle: "Calm Studio",
-            tags: ["耳かき", "R-18", "安眠"],
+            tags: ["耳かき", "安眠"],
             voiceActors: ["テスト声優"]
         )
         let entry = LocalWorkEntry(
@@ -216,7 +149,7 @@ struct AISubtitleTests {
         let ctx = await library.subtitleWorkContext(for: workID, workTitle: "Raw Title", trackTitle: "01.mp3")
         #expect(ctx.circle == "Calm Studio")
         #expect(ctx.voiceActors == ["テスト声優"])
-        #expect(ctx.tags == ["耳かき", "R-18", "安眠"])
+        #expect(ctx.tags == ["耳かき", "安眠"])
         let excerpt = try #require(ctx.referenceExcerpt)
         #expect(excerpt.hasPrefix("README_HEADER"))
         #expect(!excerpt.contains("ignore-me"))
@@ -225,46 +158,12 @@ struct AISubtitleTests {
         let promptLines = ctx.formattedPromptLines()
         #expect(promptLines.contains("- Circle: Calm Studio"))
         #expect(promptLines.contains("- Tags: 耳かき, 安眠"))
-        #expect(!promptLines.joined(separator: "\n").contains("R-18"))
         let excerptLine = try #require(promptLines.first { $0.hasPrefix("- Reference excerpt: ") })
         let excerptValue = String(excerptLine.dropFirst("- Reference excerpt: ".count))
         #expect(excerptValue.count <= AISubtitleWorkContext.maxReferenceExcerptLength)
 
         let missing = await library.subtitleWorkContext(for: UUID(), workTitle: "Missing", trackTitle: "02.mp3")
         #expect(missing == AISubtitleWorkContext(workTitle: "Missing", trackTitle: "02.mp3"))
-    }
-
-    @Test func contextBlocksZeroWidthFullwidthR18GAndCrossLineAndPreservesZWJEmoji() {
-        let context = AISubtitleWorkContext(
-            workTitle: "W",
-            trackTitle: "T",
-            circle: "👨\u{200D}👩\u{200D}👧 Family Studio",
-            tags: [
-                "痴\u{200B}漢",
-                "n\u{200B}s\u{200B}f\u{200B}w",
-                "ex\u{00AD}plicit",
-                "R\u{200C}18",
-                "Ｒ－１８",
-                "ＮＳＦＷ",
-                "１８禁",
-                "１８＋",
-                "R18G",
-                "R-18G",
-                "R 18",
-                "R\u{0000}18",
-                "癒し"
-            ],
-            referenceExcerpt: "登場人物：アカリ\nadult\nonly\n今日も安心してください。"
-        )
-        let lines = context.formattedPromptLines()
-        #expect(lines.contains("- Circle: 👨\u{200D}👩\u{200D}👧 Family Studio"))
-        #expect(lines.contains("- Tags: 癒し"))
-        #expect(lines.contains("- Reference excerpt: 登場人物：アカリ 今日も安心してください。"))
-        let joined = lines.joined(separator: "\n")
-        #expect(!joined.contains("adult only"))
-        #expect(!joined.contains("R18"))
-        #expect(!joined.contains("NSFW"))
-        #expect(!joined.contains("１８禁"))
     }
 
     @Test func localWorkLibrarySubtitleWorkContextSkipsSymlinks() async throws {
@@ -1043,7 +942,7 @@ struct AISubtitleTests {
             Issue.record("401 should fail validation")
         }
 
-        // Custom OpenAI-compatible validation via /models and fallback chat probe on 404
+        // Custom OpenAI-compatible validation via /models returns .invalid on 404
         account.selectProvider(.customOpenAI)
         #expect(account.activeProviderID == .customOpenAI)
         #expect(!account.isActiveConfigured)
@@ -1057,20 +956,20 @@ struct AISubtitleTests {
             baseURLString: "https://relay.example.com/v1/",
             candidateToken: "sk-relay-1"
         )
-        if case .needsChatProbe = account.validationState {} else {
-            Issue.record("404 on /models should enter .needsChatProbe")
+        if case .invalid(let msg) = account.validationState {
+            #expect(msg.contains("404"))
+        } else {
+            Issue.record("404 on /models should enter .invalid")
         }
 
         AISubtitleHTTPStub.respond = { request in
-            #expect(request.url?.absoluteString == "https://relay.example.com/v1/chat/completions")
-            #expect(request.httpMethod == "POST")
-            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer sk-relay-1")
-            return (200, #"{"choices":[{"message":{"content":"ok"}}]}"#)
+            #expect(request.url?.absoluteString == "https://relay.example.com/v1/models")
+            return (200, #"{"data":[{"id":"deepseek-chat"}]}"#)
         }
-        await account.probeChatCompletion(
+        await account.verifyAndSave(
+            providerID: .customOpenAI,
             baseURLString: "https://relay.example.com/v1/",
-            candidateToken: "sk-relay-1",
-            modelID: "deepseek-chat"
+            candidateToken: "sk-relay-1"
         )
         #expect(account.isActiveConfigured)
         #expect(account.customBaseURLString == "https://relay.example.com/v1")
@@ -1174,18 +1073,6 @@ struct AISubtitleTests {
         AISubtitleHTTPStub.respond = { _ in throw URLError(.timedOut) }
         await account.verifyAndSave(providerID: .customOpenAI, baseURLString: "https://api.example.com/v1", candidateToken: "bad")
         if case .invalid(let msg) = account.validationState { #expect(msg.contains("超时")) } else { Issue.record("Expected timeout message") }
-
-        // probeChatCompletion validation & error branches
-        await account.probeChatCompletion(baseURLString: "https://api.example.com/v1", candidateToken: "sk-custom-1", modelID: "  ")
-        if case .invalid(let msg) = account.validationState { #expect(msg.contains("模型")) } else { Issue.record("Expected model ID error") }
-
-        AISubtitleHTTPStub.respond = { _ in (401, "{}") }
-        await account.probeChatCompletion(baseURLString: "https://api.example.com/v1", candidateToken: nil, modelID: "gpt-4o")
-        if case .invalid(let msg) = account.validationState { #expect(msg.contains("无效")) } else { Issue.record("Expected 401 on chat probe") }
-
-        AISubtitleHTTPStub.respond = { _ in (502, "{}") }
-        await account.probeChatCompletion(baseURLString: "https://api.example.com/v1", candidateToken: "sk-custom-1", modelID: "gpt-4o")
-        if case .invalid(let msg) = account.validationState { #expect(msg.contains("502")) } else { Issue.record("Expected 502 on chat probe") }
 
         account.removeToken(for: .openRouter)
         #expect(!account.isConfigured(for: .openRouter))

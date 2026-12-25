@@ -305,9 +305,6 @@ struct LocalWorkDetailView: View {
                                 onRequestAISubtitle: { track, forcedMode in
                                     openSubtitleSheet(for: loaded, selectedTracks: [track], forcedMode: forcedMode)
                                 },
-                                onBatchAISubtitleSelection: { selectedTracks in
-                                    openSubtitleSheet(for: loaded, selectedTracks: selectedTracks, forcedMode: nil)
-                                },
                                 batchSubtitleActionTitle: subtitleActionTitle,
                                 onOpenBatchAISubtitle: subtitleActionTitle == nil ? nil : {
                                     openSubtitleSheet(for: loaded, selectedTracks: nil, forcedMode: nil)

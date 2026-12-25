@@ -179,7 +179,7 @@ final class EdgeTTSProvider: TTSProviderSynthesizing {
         self.client = client
     }
 
-    func synthesize(_ request: TTSSynthesisRequest, credential: String?, to outputURL: URL) async throws {
+    func synthesize(_ request: TTSSynthesisRequest, to outputURL: URL) async throws {
         guard request.model == .edge else { throw TTSSynthesisError.unsupportedConfiguration }
         do {
             try await client.synthesizeToFile(text: request.text, speechRate: request.speechRate, outputURL: outputURL)

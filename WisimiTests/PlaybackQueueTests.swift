@@ -95,10 +95,6 @@ struct PlaybackQueueTests {
         #expect(player.queueItems.map(\.track.id) == [a2.id, b1.id])
         #expect(player.currentIndex == 1)
 
-        player.clearUpcomingQueue()
-        #expect(player.queueItems.map(\.track.id) == [b1.id])
-        #expect(player.currentIndex == 0)
-
         player.pauseCurrent()
     }
 

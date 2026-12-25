@@ -526,7 +526,6 @@ struct StateAndTimerTests {
             onlineWork: nil,
             localWorkID: workID,
             downloadManagedWorkID: nil,
-            hasBatchAISubtitleSelection: true,
             downloads: downloads,
             aiSubtitles: aiStore
         )
@@ -534,13 +533,7 @@ struct StateAndTimerTests {
         #expect(support.currentTitle == "Disc 1")
         #expect(support.visiblePath.map(\.title) == ["Disc 1"])
         #expect(support.playableItems.map(\.id) == [track.id])
-
-        var selection: Set<String> = []
-        support.toggleSelection([folder], selection: &selection)
-        #expect(selection == [track.id])
-        #expect(support.selectedPlayableTracks(selection: selection).map(\.id) == [track.id])
-        support.toggleSelection([folder], selection: &selection)
-        #expect(selection.isEmpty)
+        #expect(support.selectableFiles(in: [folder]).isEmpty)
 
         let failedEntry = DownloadEntry(
             id: UUID(),
@@ -613,7 +606,6 @@ struct StateAndTimerTests {
             onlineWork: nil,
             localWorkID: workID,
             downloadManagedWorkID: workID,
-            hasBatchAISubtitleSelection: true,
             downloads: downloads,
             aiSubtitles: aiStore
         )
@@ -647,7 +639,6 @@ struct StateAndTimerTests {
             onlineWork: workDetail,
             localWorkID: nil,
             downloadManagedWorkID: nil,
-            hasBatchAISubtitleSelection: false,
             downloads: downloads,
             aiSubtitles: aiStore
         )
@@ -664,7 +655,6 @@ struct StateAndTimerTests {
             onlineWork: workDetail,
             localWorkID: nil,
             downloadManagedWorkID: nil,
-            hasBatchAISubtitleSelection: false,
             downloads: downloads,
             aiSubtitles: aiStore
         )
@@ -674,11 +664,9 @@ struct StateAndTimerTests {
         var onlineSelection: Set<String> = []
         onlineSupport.toggleSelection([imageNode, textNode, secondAudio], selection: &onlineSelection)
         #expect(onlineSupport.selectedFiles(selection: onlineSelection).count == 3)
-        #expect(onlineSupport.selectedPlayableTracks(selection: onlineSelection).isEmpty)
 
         var managedSelection: Set<String> = [completedEntry.id.uuidString]
         #expect(managedSupport.selectedEntries(selection: managedSelection).count == 1)
-        #expect(managedSupport.selectedPlayableTracks(selection: managedSelection).count == 1)
         managedSupport.toggleSelection([folder], selection: &managedSelection)
         #expect(managedSelection.isEmpty)
 
@@ -751,7 +739,6 @@ struct StateAndTimerTests {
             onlineWork: nil,
             localWorkID: workID,
             downloadManagedWorkID: nil,
-            hasBatchAISubtitleSelection: false,
             downloads: downloads,
             aiSubtitles: aiStore
         )
@@ -1058,7 +1045,6 @@ struct StateAndTimerTests {
             onlineWork: workDetail,
             localWorkID: nil,
             downloadManagedWorkID: nil,
-            hasBatchAISubtitleSelection: false,
             downloads: downloads,
             aiSubtitles: aiStore
         )
@@ -1074,7 +1060,6 @@ struct StateAndTimerTests {
             onlineWork: workDetail,
             localWorkID: nil,
             downloadManagedWorkID: nil,
-            hasBatchAISubtitleSelection: false,
             downloads: downloads,
             aiSubtitles: aiStore
         )
