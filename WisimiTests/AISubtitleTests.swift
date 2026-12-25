@@ -334,6 +334,21 @@ struct AISubtitleTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
     }
 
+    @Test func cancellationAsErrorArrivesDiscardsPendingResponse() async throws {
+        let transport = CancellingTransport()
+        let engine = CloudTranslationEngine(transport: transport) {
+            try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "stub")
+        }
+        let attempt = Task {
+            try await engine.translate(
+                [SubtitleLine(start: 0, end: 1, text: "hello")],
+                sourceLanguage: .english, onProgress: { _ in }
+            )
+        }
+        await #expect(throws: CancellationError.self) { try await attempt.value }
+        #expect(await transport.discardedError)
+    }
+
     @Test func middleRefusalResumesAfterOnlyTheRefusedLine() async throws {
         let lines = (0..<4).map { SubtitleLine(start: Double($0), end: Double($0)+0.8, text: "line-\($0)") }
         let recorder = TranslationCheckpointRecorder()
@@ -2315,9 +2330,7 @@ struct AISubtitleTests {
                 expectTranslation: false
             )
             Issue.record("Expected blocked error on orig refusal when expectTranslation is false")
-        } catch MultimodalParseFailure.blocked {
-            // Expected
-        }
+        } catch MultimodalParseFailure.blocked {}
     }
 
     @Test func clearCachedResponseRemovesPendingErrorAndDuplicateCancelMarksCancelled() async throws {
@@ -2341,8 +2354,6 @@ struct AISubtitleTests {
         await transport.clearCachedResponse(for: key)
         #expect(!FileManager.default.fileExists(atPath: pendingFile.path))
 
-        // Duplicate-upload cancellation must be recorded in cancelledTaskIDs so handleCompletedTask
-        // does not stash a bogus undelivered URLError.cancelled for the next retry.
         let dupKey = "tr-openRouter-1-dup"
         let dupSession = transport.getOrCreateSession()
         let dupTask = dupSession.dataTask(with: URLRequest(url: url))
@@ -2363,7 +2374,6 @@ struct AISubtitleTests {
         let afterDupCancel = try FileManager.default.contentsOfDirectory(atPath: root.path)
         #expect(!afterDupCancel.contains("\(dupKey).pending.json"))
 
-        // Verify next send() does not throw the cancelled error from undelivered.
         let retried = try await transport.send(URLRequest(url: url), taskKey: dupKey)
         #expect((retried.1 as? HTTPURLResponse)?.statusCode == 200)
     }
@@ -2829,5 +2839,20 @@ private actor EndpointBox {
         let item = endpoints[min(index, endpoints.count - 1)]
         index += 1
         return item
+    }
+}
+
+private actor CancellingTransport: AIRequestTransport {
+    private var pending: String?
+    private(set) var discardedError = false
+
+    func send(_ request: URLRequest, taskKey: String) async throws -> (Data, URLResponse) {
+        pending = taskKey
+        withUnsafeCurrentTask { $0?.cancel() }
+        return (Data(), HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!)
+    }
+
+    func clearCachedResponse(for taskKey: String) async {
+        discardedError = taskKey == pending
     }
 }

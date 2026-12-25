@@ -283,7 +283,6 @@ struct WisimiCoreTests {
             #expect(appendStatus == kCMBlockBufferNoErr)
         }
 
-        // Verify the fixture really is non-contiguous (lengthAtOffset < totalLength).
         var lengthAtOffset = 0
         var totalLength = 0
         var ptr: UnsafeMutablePointer<Int8>?
@@ -303,7 +302,6 @@ struct WisimiCoreTests {
         }
         #expect(extracted == firstSamples + secondSamples)
 
-        // Reader completion validation covers .completed, .cancelled, and non-completed failures.
         try PCMReaderBox.validateReaderCompletion(isCancelled: false, status: .completed)
         #expect(throws: CancellationError.self) {
             try PCMReaderBox.validateReaderCompletion(isCancelled: true, status: .reading)

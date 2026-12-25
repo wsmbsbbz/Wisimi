@@ -111,7 +111,25 @@ protocol AISubtitleBackgroundExecuting: AnyObject {
 }
 
 @MainActor
+protocol BackgroundTaskApplication: AnyObject {
+    var applicationState: UIApplication.State { get }
+    func beginBackgroundTask(
+        withName taskName: String?,
+        expirationHandler handler: (@MainActor @Sendable () -> Void)?
+    ) -> UIBackgroundTaskIdentifier
+    func endBackgroundTask(_ identifier: UIBackgroundTaskIdentifier)
+}
+
+extension UIApplication: BackgroundTaskApplication {}
+
+@MainActor
 final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
+    private let application: any BackgroundTaskApplication
+
+    init(application: any BackgroundTaskApplication = UIApplication.shared) {
+        self.application = application
+    }
+
     private final class BackgroundTaskIDHolder: Sendable {
         private let id = OSAllocatedUnfairLock<UIBackgroundTaskIdentifier>(initialState: .invalid)
 
@@ -175,7 +193,7 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
         self.onExpire = onExpire
 
         startUIBackgroundGraceTask(for: runToken)
-        guard UIApplication.shared.applicationState == .active else { return }
+        guard application.applicationState == .active else { return }
         updateProgress(fraction: 0, title: title, subtitle: subtitle)
         scheduleContinuedProcessingTask(for: runToken, title: title, subtitle: subtitle)
     }
@@ -185,7 +203,7 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
               let runToken = activeRunToken,
               activeContinuedTask == nil,
               activeBackgroundTaskHolder == nil,
-              UIApplication.shared.applicationState != .active else {
+              application.applicationState != .active else {
             return
         }
         startUIBackgroundGraceTask(for: runToken)
@@ -228,7 +246,7 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
     }
 
     func notifyCompletionIfBackgrounded(workTitle: String, trackTitle: String, completedCount: Int) async {
-        guard UIApplication.shared.applicationState != .active else { return }
+        guard application.applicationState != .active else { return }
         let center = UNUserNotificationCenter.current()
         let settings = await center.notificationSettings()
         switch settings.authorizationStatus {
@@ -261,12 +279,12 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
         endUIBackgroundTask()
         let holder = BackgroundTaskIDHolder()
         activeBackgroundTaskHolder = holder
-        let taskID = UIApplication.shared.beginBackgroundTask(withName: "WisimiAISubtitle") { [weak self] in
+        let taskID = application.beginBackgroundTask(withName: "WisimiAISubtitle") { [weak self, application] in
             Task { @MainActor [weak self] in
                 guard let self else {
                     let expiredID = holder.take()
                     if expiredID != .invalid {
-                        UIApplication.shared.endBackgroundTask(expiredID)
+                        application.endBackgroundTask(expiredID)
                     }
                     return
                 }
@@ -276,7 +294,7 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
                         self.activeBackgroundTaskHolder = nil
                     }
                     if expiredID != .invalid {
-                        UIApplication.shared.endBackgroundTask(expiredID)
+                        application.endBackgroundTask(expiredID)
                     }
                     return
                 }
@@ -302,7 +320,7 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
         activeBackgroundTaskHolder = nil
         let id = holder.take()
         guard id != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(id)
+        application.endBackgroundTask(id)
     }
 
     private func scheduleContinuedProcessingTask(for token: UUID, title: String, subtitle: String) {

@@ -127,6 +127,7 @@ struct AISubtitleIncrementalIntegrationTests {
         // Step 1 arrives: live preview populates player and starts narration with frontier cutoff == duration (180s).
         await engine.releaseNext()
         try await waitUntil { player.subtitles.count == 1 && player.narrationPlayer.currentItem != nil }
+        let firstPreview = try #require(store.cachedPreview(localWorkID: workID, track: track))
         let firstChunkID = player.subtitles[0].id
         let activeNarrationItem = player.narrationPlayer.currentItem
         #expect(player.activeSubtitleSource == .aiGenerated)
@@ -139,6 +140,21 @@ struct AISubtitleIncrementalIntegrationTests {
         #expect(player.subtitles[0].id == firstChunkID)
         #expect(player.narrationPlayer.currentItem === activeNarrationItem)
         #expect(player.lastNarrationWindow?.upperBound == 10.0)
+
+        let job = try #require(store.jobs.first)
+        #expect(job.stageDetail?.contains("2/2") == true)
+        store.publishLivePreview(firstPreview, jobID: job.id, runID: store.activeRunID, stageDetail: "1/2")
+        #expect(store.jobs.first?.stageDetail == job.stageDetail)
+        #expect(store.cachedPreview(localWorkID: workID, track: track)?.completedUnits == 2)
+
+        let detail = try #require(await engine.stageHandler)
+        store.activeJobID = UUID()
+        detail("过期进度")
+        await Task.yield()
+        #expect(store.jobs.first?.stageDetail == job.stageDetail)
+        store.activeJobID = job.id
+        detail("正在对齐")
+        try await waitUntil { store.jobs.first?.stageDetail == "正在对齐" }
 
         // Finalize with alignment shift and VTT round-trip (fresh UUIDs): narration STILL stays uninterrupted.
         await engine.releaseFinalize(finalLines: [
@@ -450,6 +466,7 @@ struct AISubtitleIncrementalIntegrationTests {
 }
 
 private actor SteppedMultimodalEngine: MultimodalSubtitleProviding {
+    private(set) var stageHandler: (@Sendable (String?) -> Void)?
     private let steps: [([SubtitleLine], TimeInterval)]
     private var stepWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var stepWaiterOrder: [UUID] = []
@@ -544,10 +561,11 @@ private actor SteppedMultimodalEngine: MultimodalSubtitleProviding {
         context _: AISubtitleWorkContext,
         checkpoint _: AISubtitleChunkCheckpoint?,
         skipNextChunk _: Bool,
-        onStageDetail _: @escaping @Sendable (String?) -> Void,
+        onStageDetail: @escaping @Sendable (String?) -> Void,
         onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
+        stageHandler = onStageDetail
         for (idx, step) in steps.enumerated() {
             try await waitStep()
             try Task.checkCancellation()

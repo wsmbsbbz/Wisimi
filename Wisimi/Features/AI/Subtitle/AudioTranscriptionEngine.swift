@@ -231,7 +231,7 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding {
         return processed
     }
 
-    private func transcribeWindow(
+    func transcribeWindow(
         audioURL: URL,
         window: PlannedAudioWindow,
         windowIndex: Int,
@@ -445,7 +445,6 @@ nonisolated struct PCMAnalyzerInputSequence: AsyncSequence, Sendable {
     struct AsyncIterator: AsyncIteratorProtocol {
         private let box: PCMReaderBox
         private let format: AVAudioFormat
-        private var decodedFrames = 0
         private var isFinished = false
 
         init(box: PCMReaderBox, format: AVAudioFormat) {
@@ -482,7 +481,6 @@ nonisolated struct PCMAnalyzerInputSequence: AsyncSequence, Sendable {
                     into: pcmBuffer.mutableAudioBufferList
                 )
                 guard status == noErr else { continue }
-                decodedFrames += numSamples
                 let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
                 let relative = box.relativeTimestamp(from: timestamp)
                 return AnalyzerInput(buffer: pcmBuffer, bufferStartTime: relative)
