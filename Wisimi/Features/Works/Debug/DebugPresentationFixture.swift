@@ -28,6 +28,8 @@ struct DebugWorkActionsPreview: View {
             TextReaderSheet(title: "台本预览.txt", url: DebugSheetFixture.sampleTextURL())
         case "preview-image":
             ImagePreviewSheet(title: "封面预览.png", url: DebugSheetFixture.sampleImageURL())
+        case "playlist-retry":
+            PlaylistMembershipSheet(workID: 0, client: client, token: DebugSheetFixture.token)
         default:
             workActionsBody
         }

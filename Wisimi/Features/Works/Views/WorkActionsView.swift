@@ -115,7 +115,7 @@ private struct WorkActionSheetButton<SheetContent: View>: View {
 }
 
 /// 状态随弹层创建，每次打开都从第一页重新加载。
-private struct PlaylistMembershipSheet: View {
+struct PlaylistMembershipSheet: View {
     let token: String
     @State private var state: PlaylistMembershipState
 
