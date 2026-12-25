@@ -13,7 +13,7 @@ struct WisimiCoreTests {
         return dir
     }
 
-    @Test func subtitleParserVTTAndLRC() {
+    @Test func subtitleParserVTTAndLRC() throws {
         let header = AISubtitleVTTHeader(bilingual: true, source: .asr, languageCode: "ja", degradedCount: 1)
         let lines = [
             SubtitleLine(
@@ -38,6 +38,13 @@ struct WisimiCoreTests {
         let parsedLRC = SubtitleParser.parse(lrc)
         #expect(parsedLRC.count == 2)
         #expect(parsedLRC[0].end == 3.0)
+
+        let lrcMillis = "[00:01.250]first\n[01:02.345]second"
+        let parsedLRCMillis = SubtitleParser.parse(lrcMillis)
+        try #require(parsedLRCMillis.count == 2)
+        #expect(abs(parsedLRCMillis[0].start - 1.25) < 0.0001)
+        #expect(abs(parsedLRCMillis[0].end - 62.345) < 0.0001)
+        #expect(abs(parsedLRCMillis[1].start - 62.345) < 0.0001)
 
         #expect(SubtitleDisplayMode.bilingual.next == .chineseOnly)
         #expect(SubtitleDisplayMode.chineseOnly.next == .originalOnly)

@@ -1095,10 +1095,18 @@ struct AISubtitleTests {
 
         AISubtitleHTTPStub.respond = { _ in (200, "ok") }
         await account.verifyAndSave(providerID: .customOpenAI, baseURLString: "https://api.example.com/v1", candidateToken: nil)
-        if case .valid(let summary, _) = account.validationState {
-            #expect(summary == "连接成功")
+        if case .invalid(let msg) = account.validationState {
+            #expect(msg.contains("异常"))
         } else {
-            Issue.record("200 /models without JSON envelope should still succeed")
+            Issue.record("200 /models with non-JSON body must fail validation")
+        }
+
+        AISubtitleHTTPStub.respond = { _ in (200, "<html><body>Wi-Fi Login</body></html>") }
+        await account.verifyAndSave(providerID: .customOpenAI, baseURLString: "https://api.example.com/v1", candidateToken: nil)
+        if case .invalid(let msg) = account.validationState {
+            #expect(msg.contains("异常"))
+        } else {
+            Issue.record("200 /models with HTML body must fail validation")
         }
 
         // Custom OpenAI 401, 500, and timeout errors

@@ -141,6 +141,11 @@ struct LocalLibraryAndDownloadTests {
         #expect(throws: (any Error).self) {
             _ = try TrackTextDecoder.decode(Data(repeating: 65, count: 16), maxBytes: 8)
         }
+        // Invalid byte sequences must throw rather than silently returning ""
+        let invalidBytes = Data([0xFF, 0xFE, 0xFF, 0xFE, 0x00, 0xD8, 0x80, 0x81, 0xC0, 0xAF, 0xFF])
+        #expect(throws: (any Error).self) {
+            _ = try TrackTextDecoder.decode(invalidBytes)
+        }
 
         let metadataURL = original.appendingPathComponent("wisimi.json")
         try Data(#"{"title":"注册标题","circle":"本地社团","duration":120,"rating":4.5,"sales":12,"catalogCode":"TEST-7","tags":["雨声","雨声"],"voiceActors":["测试声优"],"cover":"Track 2/封面.png"}"#.utf8).write(to: metadataURL)

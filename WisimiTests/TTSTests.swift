@@ -135,6 +135,18 @@ struct TTSTests {
             _ = try await cancelled.value
             Issue.record("Cancelled request must fail")
         } catch is CancellationError {}
+
+        // Transient transport error must NOT be negative-cached for the whole session
+        edge.invalidAudio = false
+        edge.failures = [TTSSynthesisError.transport]
+        do {
+            _ = try await synthesis.audio(for: request("transient-retry"))
+            Issue.record("Expected transient transport error")
+        } catch let error as TTSSynthesisError {
+            #expect(error == .transport)
+        }
+        let recovered = try await synthesis.audio(for: request("transient-retry"))
+        #expect(TTSCache.containsValidAudio(at: recovered.url))
     }
 
     @Test func ttsMixSettings() throws {

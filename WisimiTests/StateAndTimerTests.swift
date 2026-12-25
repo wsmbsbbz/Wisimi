@@ -255,6 +255,22 @@ struct StateAndTimerTests {
         #expect(state.errorMessage == URLError(.notConnectedToInternet).userFacingMessage)
         let decodingFailure = DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "bad"))
         #expect(decodingFailure.userFacingMessage == "服务器返回的数据无法识别，请稍后重试")
+
+        // ASMRClient preserves HTTP status: 401 vs 500 produce distinct messages
+        HTTPStub.respond = { _ in (401, "{}") }
+        do {
+            _ = try await makeStubClient().fetchFavorites(page: 1, token: "expired")
+            Issue.record("Expected 401 error")
+        } catch {
+            #expect(error.localizedDescription.contains("登录"))
+        }
+        HTTPStub.respond = { _ in (503, "{}") }
+        do {
+            _ = try await makeStubClient().fetchWorks(page: 1)
+            Issue.record("Expected 503 error")
+        } catch {
+            #expect(error.localizedDescription.contains("503"))
+        }
         HTTPStub.respond = { _ in (200, Self.mutationJSON) }
         await state.toggle(state.playlists[0], token: "test")
         #expect(!state.playlists[0].exist && state.errorMessage == nil)
