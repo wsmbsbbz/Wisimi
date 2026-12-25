@@ -231,7 +231,7 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding {
         return processed
     }
 
-    private func transcribeWindow(
+    func transcribeWindow(
         audioURL: URL,
         window: PlannedAudioWindow,
         windowIndex: Int,
@@ -271,19 +271,26 @@ nonisolated struct AppleSpeechTranscriber: AudioTranscriptionProviding {
         }
 
         do {
-            try await analyzer.prepareToAnalyze(in: targetFormat)
-            _ = try await analyzer.analyzeSequence(inputSequence)
-            try await analyzer.finalizeAndFinishThroughEndOfInput()
-            let rawLines = try await collectorTask.value
-            let baseOffset = inputSequence.resolvedStartOffset(fallback: window.startOffset)
-            return rawLines.map { line in
-                SubtitleLine(
-                    id: line.id,
-                    start: baseOffset + line.start,
-                    end: baseOffset + line.end,
-                    originalText: line.originalText,
-                    translatedText: line.translatedText
-                )
+            return try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                try await analyzer.prepareToAnalyze(in: targetFormat)
+                _ = try await analyzer.analyzeSequence(inputSequence)
+                try Task.checkCancellation()
+                try await analyzer.finalizeAndFinishThroughEndOfInput()
+                let rawLines = try await collectorTask.value
+                let baseOffset = inputSequence.resolvedStartOffset(fallback: window.startOffset)
+                return rawLines.map { line in
+                    SubtitleLine(
+                        id: line.id,
+                        start: baseOffset + line.start,
+                        end: baseOffset + line.end,
+                        originalText: line.originalText,
+                        translatedText: line.translatedText
+                    )
+                }
+            } onCancel: {
+                collectorTask.cancel()
+                Task { await analyzer.cancelAndFinishNow() }
             }
         } catch is CancellationError {
             collectorTask.cancel()
@@ -438,7 +445,6 @@ nonisolated struct PCMAnalyzerInputSequence: AsyncSequence, Sendable {
     struct AsyncIterator: AsyncIteratorProtocol {
         private let box: PCMReaderBox
         private let format: AVAudioFormat
-        private var decodedFrames = 0
         private var isFinished = false
 
         init(box: PCMReaderBox, format: AVAudioFormat) {
@@ -456,9 +462,10 @@ nonisolated struct PCMAnalyzerInputSequence: AsyncSequence, Sendable {
                 }
                 guard let sampleBuffer = box.output.copyNextSampleBuffer() else {
                     isFinished = true
-                    if decodedFrames == 0 && box.reader.status == .failed {
-                        throw AISubtitleError.audioExtractionFailed
-                    }
+                    try PCMReaderBox.validateReaderCompletion(
+                        isCancelled: Task.isCancelled,
+                        status: box.reader.status
+                    )
                     return nil
                 }
                 let numSamples = CMSampleBufferGetNumSamples(sampleBuffer)
@@ -474,7 +481,6 @@ nonisolated struct PCMAnalyzerInputSequence: AsyncSequence, Sendable {
                     into: pcmBuffer.mutableAudioBufferList
                 )
                 guard status == noErr else { continue }
-                decodedFrames += numSamples
                 let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
                 let relative = box.relativeTimestamp(from: timestamp)
                 return AnalyzerInput(buffer: pcmBuffer, bufferStartTime: relative)

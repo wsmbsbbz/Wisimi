@@ -87,7 +87,11 @@ public enum SubtitleCueSegmenter {
         for line in lines {
             let trimmedOrig = line.originalText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedOrig.isEmpty else { continue }
-            let dur = max(minCueDuration, line.end - line.start)
+            let dur = line.end - line.start
+            guard dur > 0 else {
+                output.append(line)
+                continue
+            }
 
             let needsSplit = trimmedOrig.count > maxCJKCharacters || dur > maxDuration
             guard needsSplit else {
@@ -152,7 +156,16 @@ public enum SubtitleCueSegmenter {
         wordTokens: [WordLevelSpeechToken],
         vadSegments: [SpeechInterval]
     ) -> [(TimeInterval, TimeInterval)] {
-        let totalDuration = max(minCueDuration, end - start)
+        let totalDuration = end - start
+        guard totalDuration > 0, !parts.isEmpty else { return [] }
+        if totalDuration < Double(parts.count) * minCueDuration {
+            let step = totalDuration / Double(parts.count)
+            return parts.indices.map { idx in
+                let partStart = start + Double(idx) * step
+                let partEnd = (idx == parts.count - 1) ? end : start + Double(idx + 1) * step
+                return (partStart, partEnd)
+            }
+        }
         let totalChars = max(1, parts.reduce(0) { $0 + max(1, $1.count) })
 
         var acousticAnchors: [TimeInterval] = []
@@ -183,8 +196,7 @@ public enum SubtitleCueSegmenter {
         for (idx, part) in parts.enumerated() {
             let isLast = idx == parts.count - 1
             if isLast {
-                let finalEnd = max(cursor + minCueDuration, end)
-                result.append((cursor, finalEnd))
+                result.append((cursor, end))
                 break
             }
 
@@ -194,7 +206,7 @@ public enum SubtitleCueSegmenter {
             let minBound = cursor + minCueDuration
             let maxBound = end - Double(remainingParts) * minCueDuration
 
-            var chosenCut = min(max(linearCut, minBound), max(minBound, maxBound))
+            var chosenCut = min(max(linearCut, minBound), maxBound)
             if maxBound > minBound, !acousticAnchors.isEmpty {
                 let searchRadius = max(1.2, totalDuration * 0.25)
                 if let bestAnchor = acousticAnchors
@@ -204,9 +216,8 @@ public enum SubtitleCueSegmenter {
                 }
             }
 
-            let effectiveEnd = max(cursor + minCueDuration, chosenCut)
-            result.append((cursor, effectiveEnd))
-            cursor = effectiveEnd
+            result.append((cursor, chosenCut))
+            cursor = chosenCut
         }
         return result
     }

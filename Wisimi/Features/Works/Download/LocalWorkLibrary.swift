@@ -264,11 +264,11 @@ actor LocalWorkLibrary {
             return
         }
         let root = contentDirectory(for: id)
-        var updatedTracks = manifest.tracks
+        var scannedAI: [String: [TrackNode]] = [:]
         var didSyncTracks = false
         if files.fileExists(atPath: root.path) {
             do {
-                updatedTracks = try syncAISubtitleNodes(in: manifest.tracks, folder: root, prefix: "")
+                try scanAISubtitleNodes(in: manifest.tracks, folder: root, prefix: "", into: &scannedAI)
                 didSyncTracks = true
             } catch {
                 let msg = "刷新字幕可用状态时同步目录失败（\(id.uuidString)）：\(error.localizedDescription)"
@@ -276,14 +276,16 @@ actor LocalWorkLibrary {
                 DiagnosticLogService.shared.record(level: .error, category: "LocalWorkLibrary", message: msg)
             }
         }
-        let hasOriginal = updatedTracks.containsSubtitle
-        let updatedHasSubtitle = hasOriginal || hasAI
-        guard didSyncTracks || updatedHasSubtitle != manifest.entry.hasSubtitle else { return }
         do {
             let rootDir = directory
-            let updatedEntry = try Self.manifestLock.withLock {
-                // Re-read inside lock so concurrent DownloadStore updates are never clobbered.
+            let updatedEntry = try Self.manifestLock.withLock { () -> LocalWorkEntry? in
                 let fresh = try Self.readManifest(id, in: rootDir)
+                var tracksChanged = false
+                let mergedTracks = didSyncTracks
+                    ? Self.mergeScannedAINodes(scannedAI, into: fresh.tracks, prefix: "", changed: &tracksChanged)
+                    : fresh.tracks
+                let updatedHasSubtitle = mergedTracks.containsSubtitle || hasAI
+                guard tracksChanged || updatedHasSubtitle != fresh.entry.hasSubtitle else { return nil }
                 let entry = fresh.entry.updating(
                     metadata: fresh.entry.metadata,
                     hasSubtitle: updatedHasSubtitle,
@@ -292,13 +294,13 @@ actor LocalWorkLibrary {
                 )
                 let updatedManifest = LocalWorkManifest(
                     entry: entry,
-                    tracks: didSyncTracks ? updatedTracks : fresh.tracks,
+                    tracks: mergedTracks,
                     downloadRecord: fresh.downloadRecord
                 )
                 try Self.writeManifest(updatedManifest, in: rootDir)
                 return entry
             }
-            if let index = catalog?.firstIndex(where: { $0.id == updatedEntry.id }) {
+            if let updatedEntry, let index = catalog?.firstIndex(where: { $0.id == updatedEntry.id }) {
                 catalog?[index] = updatedEntry
             }
         } catch {
@@ -308,44 +310,34 @@ actor LocalWorkLibrary {
         }
     }
 
-    private func syncAISubtitleNodes(in tracks: [TrackNode], folder: URL, prefix: String) throws -> [TrackNode] {
-        guard files.fileExists(atPath: folder.path) else { return tracks }
-        var result: [TrackNode] = []
-        for track in tracks {
-            if let children = track.children {
-                let childFolder = folder.appendingPathComponent(track.title, isDirectory: true)
-                let syncedChildren = try syncAISubtitleNodes(
-                    in: children,
-                    folder: childFolder,
-                    prefix: prefix + track.title + "/"
-                )
-                result.append(TrackNode(
-                    type: track.type,
-                    title: track.title,
-                    hash: track.hash,
-                    duration: track.duration,
-                    children: syncedChildren,
-                    mediaStreamUrl: track.mediaStreamUrl,
-                    mediaDownloadUrl: track.mediaDownloadUrl,
-                    size: track.size
-                ))
-            } else if let parsed = SubtitleFileNaming.parse(fileName: track.title), parsed.origin == .ai {
-                continue
-            } else {
-                result.append(track)
-            }
+    private func scanAISubtitleNodes(
+        in tracks: [TrackNode],
+        folder: URL,
+        prefix: String,
+        into map: inout [String: [TrackNode]]
+    ) throws {
+        guard files.fileExists(atPath: folder.path) else { return }
+        for track in tracks where track.children != nil {
+            let childFolder = folder.appendingPathComponent(track.title, isDirectory: true)
+            try scanAISubtitleNodes(
+                in: track.children ?? [],
+                folder: childFolder,
+                prefix: prefix + track.title + "/",
+                into: &map
+            )
         }
 
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
         let diskItems = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys, options: .skipsHiddenFiles)
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        var aiNodes: [TrackNode] = []
         for url in diskItems {
             let values = try url.resourceValues(forKeys: Set(keys))
             guard values.isRegularFile == true, values.isSymbolicLink == false else { continue }
             let name = url.lastPathComponent
             guard let parsed = SubtitleFileNaming.parse(fileName: name), parsed.origin == .ai else { continue }
-            if result.contains(where: { $0.title == name }) { continue }
-            result.append(TrackNode(
+            if aiNodes.contains(where: { $0.title == name }) { continue }
+            aiNodes.append(TrackNode(
                 type: "text",
                 title: name,
                 hash: prefix + name,
@@ -356,19 +348,68 @@ actor LocalWorkLibrary {
                 size: values.fileSize
             ))
         }
+        map[prefix] = aiNodes
+    }
+
+    nonisolated static func mergeScannedAINodes(
+        _ scanned: [String: [TrackNode]],
+        into tracks: [TrackNode],
+        prefix: String,
+        changed: inout Bool
+    ) -> [TrackNode] {
+        let diskAINodes = scanned[prefix]
+        var result: [TrackNode] = []
+        var existingAITitles: [String] = []
+        for track in tracks {
+            if let children = track.children {
+                let mergedChildren = mergeScannedAINodes(
+                    scanned,
+                    into: children,
+                    prefix: prefix + track.title + "/",
+                    changed: &changed
+                )
+                result.append(TrackNode(
+                    type: track.type,
+                    title: track.title,
+                    hash: track.hash,
+                    duration: track.duration,
+                    children: mergedChildren,
+                    mediaStreamUrl: track.mediaStreamUrl,
+                    mediaDownloadUrl: track.mediaDownloadUrl,
+                    size: track.size
+                ))
+            } else if diskAINodes != nil,
+                      let parsed = SubtitleFileNaming.parse(fileName: track.title),
+                      parsed.origin == .ai {
+                existingAITitles.append(track.title)
+            } else {
+                result.append(track)
+            }
+        }
+        if let diskAINodes {
+            let newAITitles = diskAINodes.map(\.title)
+            if existingAITitles != newAITitles {
+                changed = true
+            }
+            for node in diskAINodes where !result.contains(where: { $0.title == node.title }) {
+                result.append(node)
+            }
+        }
         return result
     }
 
-    func persistUpdatedEntry(_ updated: LocalWorkEntry) throws {
+    func mutateEntry(id: UUID, _ transform: (LocalWorkEntry) -> LocalWorkEntry) throws {
         let rootDir = directory
-        try Self.manifestLock.withLock {
-            let currentManifest = try Self.readManifest(updated.id, in: rootDir)
+        let updated = try Self.manifestLock.withLock {
+            let currentManifest = try Self.readManifest(id, in: rootDir)
+            let nextEntry = transform(currentManifest.entry)
             let updatedManifest = LocalWorkManifest(
-                entry: updated,
+                entry: nextEntry,
                 tracks: currentManifest.tracks,
                 downloadRecord: currentManifest.downloadRecord
             )
             try Self.writeManifest(updatedManifest, in: rootDir)
+            return nextEntry
         }
         if let index = catalog?.firstIndex(where: { $0.id == updated.id }) {
             catalog?[index] = updated

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreMedia
 import Foundation
 import Testing
 @testable import WisimiCore
@@ -197,5 +198,122 @@ struct WisimiCoreTests {
         ])
         #expect(cleaned.count == 1)
         #expect(cleaned[0].originalText == "ねぇ聞いて")
+    }
+
+    @Test func subtitleParserRejectsNonFiniteAndReversedTimestampsAndWriterIsSafe() {
+        let malformed = """
+        WEBVTT
+
+        00:00:inf --> 00:00:02.000
+        inf start
+
+        00:00:01.000 --> 00:00:nan
+        nan end
+
+        00:00:-1.000 --> 00:00:02.000
+        negative start
+
+        00:00:1e9 --> 00:00:1e10
+        scientific
+
+        00:00:05.000 --> 00:00:02.000
+        reversed
+
+        00:ab:01.000 --> 00:00:02.000
+        alpha minutes
+
+        00:00:01.000 --> 00:00:03.500
+        valid cue
+        """
+        let lines = SubtitleParser.parse(malformed)
+        #expect(lines.count == 1)
+        #expect(lines[0].originalText == "valid cue")
+        #expect(lines[0].start == 1.0)
+        #expect(lines[0].end == 3.5)
+
+        let badSRT = "00:00:inf --> 00:00:02.000\nfoo\n\n[00:01.00]fallback lrc"
+        let fallback = SubtitleParser.parse(badSRT)
+        #expect(fallback.count == 1)
+        #expect(fallback[0].originalText == "fallback lrc")
+
+        #expect(VTTWriter.formatTimestamp(.infinity) == "00:00:00.000")
+        #expect(VTTWriter.formatTimestamp(.nan) == "00:00:00.000")
+        #expect(VTTWriter.formatTimestamp(-5) == "00:00:00.000")
+        #expect(VTTWriter.formatTimestamp(.greatestFiniteMagnitude) != "")
+
+        let dangerous = [
+            SubtitleLine(start: .infinity, end: .nan, text: "bad"),
+            SubtitleLine(start: 2.0, end: 1.0, text: "reversed"),
+            SubtitleLine(start: 3.0, end: 4.0, text: "good")
+        ]
+        let rendered = VTTWriter.render(dangerous)
+        #expect(rendered.contains("good"))
+        #expect(!rendered.contains("bad"))
+    }
+
+    @Test func sileroVADReadsNonContiguousBlockBufferAndValidatesReaderCompletion() throws {
+        var blockBufferOut: CMBlockBuffer?
+        let status = CMBlockBufferCreateEmpty(
+            allocator: kCFAllocatorDefault,
+            capacity: 0,
+            flags: 0,
+            blockBufferOut: &blockBufferOut
+        )
+        #expect(status == kCMBlockBufferNoErr)
+        let blockBuffer = try #require(blockBufferOut)
+
+        let firstSamples: [Float] = [0.25, -0.5]
+        let secondSamples: [Float] = [0.75, -1.0, 0.5]
+        for chunk in [firstSamples, secondSamples] {
+            let byteCount = chunk.count * MemoryLayout<Float>.size
+            let mem = try #require(malloc(byteCount))
+            chunk.withUnsafeBytes { raw in
+                if let src = raw.baseAddress { mem.copyMemory(from: src, byteCount: byteCount) }
+            }
+            let appendStatus = CMBlockBufferAppendMemoryBlock(
+                blockBuffer,
+                memoryBlock: mem,
+                length: byteCount,
+                blockAllocator: kCFAllocatorMalloc,
+                customBlockSource: nil,
+                offsetToData: 0,
+                dataLength: byteCount,
+                flags: 0
+            )
+            #expect(appendStatus == kCMBlockBufferNoErr)
+        }
+
+        var lengthAtOffset = 0
+        var totalLength = 0
+        var ptr: UnsafeMutablePointer<Int8>?
+        let probe = CMBlockBufferGetDataPointer(
+            blockBuffer,
+            atOffset: 0,
+            lengthAtOffsetOut: &lengthAtOffset,
+            totalLengthOut: &totalLength,
+            dataPointerOut: &ptr
+        )
+        #expect(probe == kCMBlockBufferNoErr)
+        #expect(lengthAtOffset < totalLength)
+
+        var scratch: [Float] = []
+        let extracted: [Float]? = SileroVADEngine.withFloatSamples(from: blockBuffer, scratch: &scratch) { base, count in
+            Array(UnsafeBufferPointer(start: base, count: count))
+        }
+        #expect(extracted == firstSamples + secondSamples)
+
+        try PCMReaderBox.validateReaderCompletion(isCancelled: false, status: .completed)
+        #expect(throws: CancellationError.self) {
+            try PCMReaderBox.validateReaderCompletion(isCancelled: true, status: .reading)
+        }
+        #expect(throws: CancellationError.self) {
+            try PCMReaderBox.validateReaderCompletion(isCancelled: false, status: .cancelled)
+        }
+        #expect(throws: AISubtitleError.audioExtractionFailed) {
+            try PCMReaderBox.validateReaderCompletion(isCancelled: false, status: .failed)
+        }
+        #expect(throws: AISubtitleError.audioExtractionFailed) {
+            try PCMReaderBox.validateReaderCompletion(isCancelled: false, status: .reading)
+        }
     }
 }

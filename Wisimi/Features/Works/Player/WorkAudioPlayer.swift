@@ -103,6 +103,7 @@ final class WorkAudioPlayer {
     @ObservationIgnored var durationLoadTask: Task<Void, Never>?
     @ObservationIgnored var narrationTask: Task<Void, Never>?
     @ObservationIgnored var narrationCutoffTask: Task<Void, Never>?
+    @ObservationIgnored var narrationCutoffGeneration: UInt64 = 0
     @ObservationIgnored var stallRecoveryTask: Task<Void, Never>?
     @ObservationIgnored var prefetchTasks: [PrefetchKey: Task<Void, Never>] = [:]
     @ObservationIgnored var failedPrefetchKeys: Set<PrefetchKey> = []

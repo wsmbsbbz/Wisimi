@@ -63,7 +63,7 @@ public enum DownloadQueueCore {
         var suffix = 2
         let ext = (base as NSString).pathExtension
         let stem = ext.isEmpty ? base : (base as NSString).deletingPathExtension
-        while !used.insert(candidate).inserted {
+        while !used.insert(candidate.lowercased()).inserted {
             candidate = ext.isEmpty ? "\(stem) (\(suffix))" : "\(stem) (\(suffix)).\(ext)"
             suffix += 1
         }

@@ -66,6 +66,8 @@ final class AIProviderAccountStore {
     @ObservationIgnored private let credentialStore: AICredentialStore
     @ObservationIgnored private let session: URLSession
     @ObservationIgnored private let configURL: URL
+    @ObservationIgnored private var accountStateGeneration: UInt64 = 0
+    @ObservationIgnored private var refreshGeneration: UInt64 = 0
 
     init(
         credentialStore: AICredentialStore? = nil,
@@ -162,76 +164,93 @@ final class AIProviderAccountStore {
 
     func selectProvider(_ providerID: AIProviderID) {
         guard activeProviderID != providerID else { return }
+        accountStateGeneration &+= 1
         activeProviderID = providerID
         validationState = .idle
         persistConfig()
         notifyCredentialChange()
     }
 
+    @discardableResult
     func verifyAndSave(
         providerID: AIProviderID? = nil,
         baseURLString: String? = nil,
         candidateToken: String? = nil
-    ) async {
+    ) async -> Bool {
+        accountStateGeneration &+= 1
         let targetProvider = providerID ?? activeProviderID
         guard let (resolvedToken, hasNewToken) = resolveToken(
             for: targetProvider,
             candidate: candidateToken,
             missingMessage: "请先输入 \(targetProvider.displayName) API Key"
         ) else {
-            return
+            return false
         }
 
+        let expectedGeneration = accountStateGeneration
         validationState = .verifying
         do {
+            let summary: String
+            let info: AIProviderKeyInfo?
+            var customURL: String?
             switch targetProvider {
             case .openRouter:
-                let info = try await fetchOpenRouterKeyInfo(credential: resolvedToken)
-                if hasNewToken {
-                    try credentialStore.save(resolvedToken, for: .openRouter)
-                }
-                activeProviderID = .openRouter
-                keyInfo = info
-                validationState = .valid(summary: info.summaryText, keyInfo: info)
-                persistConfig()
-                notifyCredentialChange()
-
+                let fetched = try await fetchOpenRouterKeyInfo(credential: resolvedToken)
+                info = fetched
+                summary = fetched.summaryText
             case .customOpenAI:
-                let rawURL = baseURLString ?? customBaseURLString
-                let validatedProfile = try AIProviderProfile.customOpenAI(baseURLString: rawURL)
-                let modelCount = try await validateCustomModelsEndpoint(
-                    profile: validatedProfile,
-                    credential: resolvedToken
-                )
-                if hasNewToken {
-                    try credentialStore.save(resolvedToken, for: .customOpenAI)
-                }
-                customBaseURLString = validatedProfile.baseURL.absoluteString
-                activeProviderID = .customOpenAI
-                let summary = modelCount > 0 ? "连接成功（发现 \(modelCount) 个模型）" : "连接成功"
-                validationState = .valid(summary: summary, keyInfo: nil)
-                persistConfig()
-                notifyCredentialChange()
+                let profile = try AIProviderProfile.customOpenAI(baseURLString: baseURLString ?? customBaseURLString)
+                let count = try await validateCustomModelsEndpoint(profile: profile, credential: resolvedToken)
+                customURL = profile.baseURL.absoluteString
+                info = nil
+                summary = count > 0 ? "连接成功（发现 \(count) 个模型）" : "连接成功"
             }
-        } catch let error as AIProviderConfigError {
-            validationState = .invalid(error.localizedDescription)
-        } catch let error as AIProviderAccountError {
-            validationState = .invalid(error.localizedDescription)
+            guard accountStateGeneration == expectedGeneration else { return false }
+            try Task.checkCancellation()
+            if hasNewToken {
+                try credentialStore.save(resolvedToken, for: targetProvider)
+            }
+            accountStateGeneration &+= 1
+            activeProviderID = targetProvider
+            if let customURL { customBaseURLString = customURL }
+            if let info { keyInfo = info }
+            validationState = .valid(summary: summary, keyInfo: info)
+            persistConfig()
+            notifyCredentialChange()
+            return true
         } catch {
-            validationState = .invalid(error.userFacingMessage)
+            guard accountStateGeneration == expectedGeneration else { return false }
+            if Task.isCancelled || error is CancellationError {
+                validationState = .idle
+            } else if error is AIProviderConfigError || error is AIProviderAccountError {
+                validationState = .invalid(error.localizedDescription)
+            } else {
+                validationState = .invalid(error.userFacingMessage)
+            }
+            return false
         }
     }
 
     func refreshKeyInfoIfConfigured() async {
         guard activeProviderID == .openRouter,
               isConfigured(for: .openRouter) else { return }
+        let expectedAccountGeneration = accountStateGeneration
+        refreshGeneration &+= 1
+        let expectedRefreshGeneration = refreshGeneration
         do {
             guard let stored = try credentialStore.load(for: .openRouter), !stored.isEmpty else { return }
             let info = try await fetchOpenRouterKeyInfo(credential: stored)
+            guard !Task.isCancelled,
+                  accountStateGeneration == expectedAccountGeneration,
+                  refreshGeneration == expectedRefreshGeneration,
+                  activeProviderID == .openRouter,
+                  isConfigured(for: .openRouter) else { return }
             keyInfo = info
             if case .valid = validationState {
                 validationState = .valid(summary: info.summaryText, keyInfo: info)
             }
+        } catch is CancellationError {
+            return
         } catch {
             Self.logger.debug("Refresh OpenRouter key info skipped: \(error.localizedDescription, privacy: .public)")
         }
@@ -247,6 +266,7 @@ final class AIProviderAccountStore {
 
     func deleteToken(for providerID: AIProviderID? = nil) throws {
         let targetProvider = providerID ?? activeProviderID
+        accountStateGeneration &+= 1
         try credentialStore.delete(for: targetProvider)
         if targetProvider == .openRouter {
             keyInfo = nil
@@ -377,6 +397,10 @@ final class AIProviderAccountStore {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch let error as URLError where error.code == .timedOut {
             throw AIProviderAccountError.timeout
         } catch {

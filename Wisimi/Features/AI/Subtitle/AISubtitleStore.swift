@@ -299,9 +299,6 @@ final class AISubtitleStore {
     func suspendActiveForSystem() {
         resumeReadinessTask?.cancel()
         resumeReadinessTask = nil
-        if processingTask != nil {
-            didSuspendCurrentRun = true
-        }
         let stoppedActive = AISubtitleQueueReducer.pauseMatching(
             in: &jobs,
             activeJobID: activeJobID,
@@ -309,6 +306,7 @@ final class AISubtitleStore {
             clearStageDetail: true
         ) { _ in true }
         if stoppedActive {
+            didSuspendCurrentRun = true
             processingTask?.cancel()
         }
         persistQueue()

@@ -40,6 +40,36 @@ struct DiagnosticLogTests {
         #expect(!redacted.contains("escaped-tok"))
     }
 
+    @Test func redactsPrefixedAuthorizationAndTruncatedCredentials() {
+        let header = DiagnosticRedactor.redact(#"HTTP_AUTHORIZATION="Basic QWxhZGRpbjpUb2tlbg==""#)
+        #expect(!header.contains("QWxhZGRpbjpUb2tlbg=="))
+        let truncated = DiagnosticRedactor.redact(#"x-api-key="raw-secret\"#)
+        #expect(!truncated.contains("raw-secret"))
+    }
+
+    @Test("Redacts quoted API key headers containing whitespace")
+    func redactsQuotedAPIKeyWithSpaces() {
+        let raw = """
+        x-api-key="alpha'privateSuffix"
+        api-key='alpha"otherSuffix'
+        x-api-key="my secret token"
+        api-key: 'another secret value'
+        x-api-key="part1 \\"part2\\" part3"
+        """
+        let redacted = DiagnosticRedactor.redact(raw)
+
+        #expect(!redacted.contains("privateSuffix"))
+        #expect(!redacted.contains("otherSuffix"))
+        #expect(!redacted.contains("my"))
+        #expect(!redacted.contains("secret"))
+        #expect(!redacted.contains("token"))
+        #expect(!redacted.contains("another"))
+        #expect(!redacted.contains("value"))
+        #expect(!redacted.contains("part1"))
+        #expect(!redacted.contains("part2"))
+        #expect(!redacted.contains("part3"))
+    }
+
     @Test("Preserves valid log lines when a segment contains a corrupt UTF-8 byte")
     func preservesValidLinesAroundCorruptUTF8() async throws {
         let dir = FileManager.default.temporaryDirectory

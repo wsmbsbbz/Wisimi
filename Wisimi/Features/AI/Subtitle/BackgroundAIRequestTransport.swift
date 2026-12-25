@@ -17,10 +17,12 @@ nonisolated struct SubtitleRequestFailure: Error {
 nonisolated protocol AIRequestTransport: Sendable {
     func send(_ request: URLRequest, taskKey: String) async throws -> (Data, URLResponse)
     func clearCachedResponse(for taskKey: String) async
+    func acknowledgeDelivery(for key: String)
 }
 
 extension AIRequestTransport {
     func clearCachedResponse(for taskKey: String) async {}
+    func acknowledgeDelivery(for key: String) {}
 }
 
 nonisolated struct SubtitleTokenUsage: Equatable {
@@ -182,6 +184,7 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
     func clearCachedResponse(for taskKey: String) async {
         state.withLock { _ = $0.undelivered.removeValue(forKey: taskKey) }
         Self.removeFileIfExists(cachedResponseURL(for: taskKey))
+        Self.removeFileIfExists(pendingResponseURL(for: taskKey))
     }
 
     func send(_ request: URLRequest, taskKey: String) async throws -> (Data, URLResponse) {
@@ -281,6 +284,7 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
             let msg = "检测到重复上传，停止任务 \(task.taskIdentifier)"
             Self.logger.error("\(msg, privacy: .public)")
             DiagnosticLogService.shared.record(level: .error, category: "BackgroundAIRequestTransport", message: msg)
+            state.withLock { _ = $0.cancelledTaskIDs.insert(task.taskIdentifier) }
             task.cancel()
         }
     }
@@ -311,10 +315,13 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
         error: Error?
     ) {
         let identity = Self.identity(taskDescription)
-        let (data, reqFile, waiters, wasCancelled): (
-            Data, URL?, [TaskWaiter], Bool
+        let (data, reqFile, waiters, wasCancelled, didProcess): (
+            Data, URL?, [TaskWaiter], Bool, Bool
         ) = state.withLock { locked in
-            locked.completedTaskIDs.insert(taskID)
+            guard locked.completedTaskIDs.insert(taskID).inserted else {
+                locked.cancelledTaskIDs.remove(taskID)
+                return (Data(), nil, [], false, false)
+            }
             let cancelled = locked.cancelledTaskIDs.remove(taskID) != nil
             locked.tasksByTaskID.removeValue(forKey: taskID)
             let key = locked.taskKeyByTaskID.removeValue(forKey: taskID) ?? identity?.key
@@ -334,8 +341,9 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
                     saveResponse(data: collected, response: http, to: pendingResponseURL(for: key))
                 }
             }
-            return (collected, fileURL, pendingWaiters, cancelled)
+            return (collected, fileURL, pendingWaiters, cancelled, true)
         }
+        guard didProcess else { return }
 
         if error == nil, let identity {
             SubtitleTokenUsage.log(data, key: identity.key)

@@ -31,10 +31,9 @@ public enum DiagnosticRedactor {
     }
 
     private static let rules: [Rule] = [
-        // Quoted Authorization headers (e.g. authorization="Digest username=a, response=b")
         Rule(
-            pattern: #"(?i)(authorization\s*[:=]\s*["'])(?:[^"'\\]|\\.)+(["'])"#,
-            template: "$1\(redactedToken)$2"
+            pattern: #"(?is)(authorization|\b(?:x-api-key|api-key))(\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*+(?:"|\\?$)|'(?:[^'\\]|\\.)*+(?:'|\\?$))"#,
+            template: "$1$2\(redactedToken)"
         ),
         // Unquoted Authorization headers (Bearer / Basic / ApiKey / arbitrary schemes)
         Rule(
@@ -46,9 +45,8 @@ public enum DiagnosticRedactor {
             pattern: #"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+"#,
             template: "$1\(redactedToken)"
         ),
-        // Explicit API key headers (supports optional quotes)
         Rule(
-            pattern: #"(?i)\b(x-api-key|api-key)\s*[:=]\s*["']?[^\s"',;\r\n]+"#,
+            pattern: #"(?i)\b(x-api-key|api-key)\s*[:=]\s*[^\s"',;\r\n]+"#,
             template: "$1: \(redactedToken)"
         ),
         // Escaped JSON string fields holding secrets (inside stringified payloads)

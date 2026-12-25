@@ -103,6 +103,7 @@ extension WorkAudioPlayer {
     func stopNarration(clearLast: Bool) {
         narrationTask?.cancel()
         narrationTask = nil
+        narrationCutoffGeneration &+= 1
         narrationCutoffTask?.cancel()
         narrationCutoffTask = nil
         narrationPlayer.pause()
@@ -187,16 +188,22 @@ extension WorkAudioPlayer {
     }
 
     func scheduleNarrationCutoff(at cutoff: TimeInterval, narrationID: String) {
+        narrationCutoffGeneration &+= 1
+        let expectedGeneration = narrationCutoffGeneration
         narrationCutoffTask?.cancel()
         let delay = max(0, cutoff - position)
-        narrationCutoffTask = Task {
+        narrationCutoffTask = Task { [weak self] in
             do {
                 try await Task.sleep(for: .seconds(delay))
             } catch {
                 return
             }
-            await MainActor.run {
-                guard self.lastNarrationID == narrationID || self.currentNarrationID() == narrationID else { return }
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard !Task.isCancelled,
+                      let self,
+                      self.narrationCutoffGeneration == expectedGeneration,
+                      self.lastNarrationID == narrationID || self.currentNarrationID() == narrationID else { return }
                 self.stopNarration(clearLast: false)
             }
         }

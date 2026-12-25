@@ -887,4 +887,201 @@ struct LocalLibraryAndDownloadTests {
         #expect(store.works.isEmpty && store.entries.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: validDir.path))
     }
+
+    enum Relocation: CaseIterable {
+        case blockedParent, occupiedFile, occupiedDirectory, swap, swapWithManifestFailure, swapWithMissingFile
+    }
+
+    @Test(arguments: Relocation.allCases)
+    func enqueuePreservesRelocatedFiles(_ scenario: Relocation) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("wisimi-rollback-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let localID = UUID()
+        let workDir = root.appendingPathComponent(localID.uuidString, isDirectory: true)
+        let filesDir = workDir.appendingPathComponent("files", isDirectory: true)
+        let dirA = filesDir.appendingPathComponent("a", isDirectory: true)
+        let dirB = filesDir.appendingPathComponent("b", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        let fileA = dirA.appendingPathComponent("01.mp3")
+        let fileB = dirB.appendingPathComponent("01.mp3")
+        try Data("audio-a".utf8).write(to: fileA)
+        if scenario != .swapWithMissingFile { try Data("audio-b".utf8).write(to: fileB) }
+
+        let work = try JSONDecoder().decode(
+            WorkDetail.self,
+            from: Data(#"{"id":88,"title":"Rollback","name":"Circle","dl_count":1,"has_subtitle":false,"tags":[],"vas":[]}"#.utf8)
+        )
+        let trackA = TrackNode(type: "audio", title: "01.mp3", hash: "ha", duration: 1, children: nil,
+                               mediaStreamUrl: nil, mediaDownloadUrl: "https://example.test/01.mp3", size: 7)
+        let trackB = TrackNode(type: "audio", title: "01.mp3", hash: "hb", duration: 1, children: nil,
+                               mediaStreamUrl: nil, mediaDownloadUrl: "https://example.test/01.mp3", size: 7)
+        let entryA = DownloadEntry(
+            id: UUID(), key: DownloadStore.key(for: trackA, workID: 88),
+            workID: 88, localWorkID: localID, trackID: "ha",
+            track: trackA, relativePath: "a/01.mp3", state: .completed, received: 7, expected: 7
+        )
+        let entryB = DownloadEntry(
+            id: UUID(), key: DownloadStore.key(for: trackB, workID: 88),
+            workID: 88, localWorkID: localID, trackID: "hb",
+            track: trackB, relativePath: "b/01.mp3", state: scenario == .swapWithMissingFile ? .failed : .completed, received: 7, expected: 7
+        )
+        func tree(_ folderA: String, _ folderB: String) -> [TrackNode] {
+            [
+                TrackNode(type: "folder", title: folderA, hash: "fa", duration: nil, children: [trackA],
+                          mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil),
+                TrackNode(type: "folder", title: folderB, hash: "fb", duration: nil, children: [trackB],
+                          mediaStreamUrl: nil, mediaDownloadUrl: nil, size: nil)
+            ]
+        }
+        let originalTree = tree("a", "b")
+        let meta = LocalWorkMetadata(title: work.title, circle: work.name, duration: nil)
+        let localEntry = LocalWorkEntry(
+            id: localID, importedAt: Date(), folderName: work.title, metadata: meta,
+            hasSubtitle: false, metadataWarning: nil, needsDLsiteSync: false, onlineWorkID: 88, byteCount: 14
+        )
+        let manifest = LocalWorkManifest(
+            entry: localEntry,
+            tracks: originalTree,
+            downloadRecord: DownloadWorkRecord(work: work, tracks: originalTree, coverFilename: nil, entries: [entryA, entryB])
+        )
+        let indexURL = workDir.appendingPathComponent("index.json")
+        let originalIndex = try JSONEncoder().encode(manifest)
+        try originalIndex.write(to: indexURL)
+
+        let store = DownloadStore(directory: root, configuration: Self.downloadSessionConfiguration())
+        defer { store.closeForCheck() }
+        try await waitUntil({ store.isReady }, maxAttempts: 1000)
+
+        let movedB = filesDir.appendingPathComponent("movedB")
+        let destination = movedB.appendingPathComponent("01.mp3")
+        let blocker = Data("keep me".utf8)
+        switch scenario {
+        case .blockedParent:
+            try blocker.write(to: movedB)
+            #expect(!store.enqueue([], work: work, tracks: tree("movedA", "movedB")))
+            #expect(try Data(contentsOf: movedB) == blocker)
+        case .occupiedFile, .occupiedDirectory:
+            let existing = scenario == .occupiedFile ? destination : destination.appendingPathComponent("keep.txt")
+            try FileManager.default.createDirectory(at: existing.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try blocker.write(to: existing)
+            #expect(!store.enqueue([], work: work, tracks: tree("movedA", "movedB")))
+            #expect(try Data(contentsOf: existing) == blocker)
+        case .swapWithManifestFailure:
+            try FileManager.default.removeItem(at: indexURL)
+            try FileManager.default.createDirectory(at: indexURL, withIntermediateDirectories: false)
+            #expect(!store.enqueue([], work: work, tracks: tree("b", "a")))
+        case .swap, .swapWithMissingFile:
+            #expect(store.enqueue([], work: work, tracks: tree("b", "a")))
+            if scenario == .swap {
+                #expect(try Data(contentsOf: fileA) == Data("audio-b".utf8))
+            } else {
+                #expect(!FileManager.default.fileExists(atPath: fileA.path))
+            }
+            #expect(try Data(contentsOf: fileB) == Data("audio-a".utf8))
+            let saved = try JSONDecoder().decode(LocalWorkManifest.self, from: Data(contentsOf: indexURL))
+            if scenario == .swapWithMissingFile {
+                #expect(saved.downloadRecord?.entries.first { $0.trackID == "hb" }?.state == .failed)
+            }
+            #expect(saved.downloadRecord?.entries.first { $0.trackID == "ha" }?.relativePath == "b/01.mp3")
+            #expect(saved.downloadRecord?.entries.first { $0.trackID == "hb" }?.relativePath == "a/01.mp3")
+            return
+        }
+
+        #expect(try Data(contentsOf: fileA) == Data("audio-a".utf8))
+        #expect(try Data(contentsOf: fileB) == Data("audio-b".utf8))
+        #expect(!FileManager.default.fileExists(atPath: filesDir.appendingPathComponent("movedA/01.mp3").path))
+        #expect(store.entries.first(where: { $0.trackID == "ha" })?.relativePath == "a/01.mp3")
+        #expect(store.entries.first(where: { $0.trackID == "hb" })?.relativePath == "b/01.mp3")
+        if scenario != .swapWithManifestFailure {
+            #expect(try Data(contentsOf: indexURL) == originalIndex)
+        }
+    }
+
+    @Test func dlsiteSyncPreservesConcurrentHasSubtitleUpdate() async throws {
+        final class GatedDLsiteStub: DLsiteMetadataFetching, @unchecked Sendable {
+            let started = AsyncStream<Void>.makeStream()
+            let gate = AsyncStream<Void>.makeStream()
+            func fetchMetadata(for rjCode: String) async throws -> DLsiteMetadataResult {
+                started.continuation.yield()
+                for await _ in gate.stream { break }
+                return DLsiteMetadataResult(
+                    metadata: LocalWorkMetadata(title: "Synced Title", circle: "Circle", duration: nil),
+                    coverURL: nil
+                )
+            }
+            func downloadCover(from url: URL) async throws -> Data { Data() }
+        }
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("wisimi-dlsite-race-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let localID = UUID()
+        let workDir = root.appendingPathComponent(localID.uuidString, isDirectory: true)
+        let filesDir = workDir.appendingPathComponent("files", isDirectory: true)
+        try FileManager.default.createDirectory(at: filesDir, withIntermediateDirectories: true)
+        let initialEntry = LocalWorkEntry(
+            id: localID,
+            importedAt: Date(),
+            folderName: "RJ99887766",
+            metadata: LocalWorkMetadata(title: nil, circle: nil, duration: 120),
+            hasSubtitle: false,
+            metadataWarning: nil,
+            needsDLsiteSync: true,
+            onlineWorkID: nil,
+            byteCount: 4096
+        )
+        let initialManifest = LocalWorkManifest(entry: initialEntry, tracks: [], downloadRecord: nil)
+        let indexURL = workDir.appendingPathComponent("index.json")
+        try JSONEncoder().encode(initialManifest).write(to: indexURL)
+
+        let stub = GatedDLsiteStub()
+        let library = LocalWorkLibrary(directory: root, requiresSecurityScope: false, dlsiteClient: stub)
+        let syncTask = Task { await library.syncPendingDLsiteMetadataIfNeeded() }
+
+        for await _ in stub.started.stream { break }
+        let concurrentEntry = initialEntry.updating(
+            metadata: initialEntry.metadata,
+            hasSubtitle: true,
+            needsDLsiteSync: true,
+            warning: nil,
+            byteCount: 8192
+        )
+        try JSONEncoder().encode(LocalWorkManifest(entry: concurrentEntry, tracks: [], downloadRecord: nil))
+            .write(to: indexURL, options: .atomic)
+        stub.gate.continuation.yield()
+        stub.gate.continuation.finish()
+
+        #expect(await syncTask.value)
+        let reloaded = try await library.loadWork(localID)
+        #expect(reloaded.work.title == "Synced Title")
+        #expect(reloaded.work.hasSubtitle == true)
+        #expect(reloaded.work.duration == 120)
+        let reloadedManifest = try JSONDecoder().decode(LocalWorkManifest.self, from: Data(contentsOf: indexURL))
+        #expect(reloadedManifest.entry.byteCount == 8192)
+    }
+
+    @Test func mergeScannedAINodesPreservesConcurrentDownloadTracks() {
+        let track1 = TrackNode(type: "audio", title: "01.mp3", hash: "t1", duration: 1, children: nil,
+                               mediaStreamUrl: nil, mediaDownloadUrl: nil, size: 10)
+        let concurrentTrack2 = TrackNode(type: "audio", title: "02.mp3", hash: "t2", duration: 1, children: nil,
+                                         mediaStreamUrl: nil, mediaDownloadUrl: nil, size: 20)
+        let staleAI = TrackNode(type: "text", title: "01.ai.ja.vtt", hash: "01.ai.ja.vtt", duration: nil, children: nil,
+                                mediaStreamUrl: nil, mediaDownloadUrl: nil, size: 5)
+        let freshAI = TrackNode(type: "text", title: "01.ai.zh.vtt", hash: "01.ai.zh.vtt", duration: nil, children: nil,
+                                mediaStreamUrl: nil, mediaDownloadUrl: nil, size: 8)
+        let freshTracks = [track1, concurrentTrack2, staleAI]
+        var changed = false
+        let merged = LocalWorkLibrary.mergeScannedAINodes(
+            ["": [freshAI]],
+            into: freshTracks,
+            prefix: "",
+            changed: &changed
+        )
+        #expect(changed)
+        #expect(merged.contains(where: { $0.title == "01.mp3" }))
+        #expect(merged.contains(where: { $0.title == "02.mp3" }))
+        #expect(merged.contains(where: { $0.title == "01.ai.zh.vtt" }))
+        #expect(!merged.contains(where: { $0.title == "01.ai.ja.vtt" }))
+    }
 }

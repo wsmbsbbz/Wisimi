@@ -297,8 +297,7 @@ struct AIProviderCredentialsView: View {
         let candidate = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !candidate.isEmpty else { return }
         Task {
-            await accountStore.verifyAndSave(providerID: .openRouter, candidateToken: candidate)
-            if case .valid = accountStore.validationState {
+            if await accountStore.verifyAndSave(providerID: .openRouter, candidateToken: candidate) {
                 tokenDraft = ""
                 isReplacingKeyExpanded = false
             }
@@ -317,12 +316,12 @@ struct AIProviderCredentialsView: View {
         pasteNotice = nil
         let candidate = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         Task {
-            await accountStore.verifyAndSave(
+            let committed = await accountStore.verifyAndSave(
                 providerID: .customOpenAI,
                 baseURLString: baseURLDraft,
                 candidateToken: candidate.isEmpty ? nil : candidate
             )
-            if case .valid = accountStore.validationState {
+            if committed {
                 tokenDraft = ""
                 isReplacingKeyExpanded = false
             }

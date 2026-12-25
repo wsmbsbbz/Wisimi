@@ -276,7 +276,10 @@ public enum SubtitleParser {
             let line = String(rawLine)
             guard line.contains("-->") else { return false }
             let parts = line.components(separatedBy: "-->")
-            return parts.count == 2 && parseTimestamp(parts[0]) != nil && parseTimestamp(parts[1]) != nil
+            guard parts.count == 2,
+                  let start = parseTimestamp(parts[0]),
+                  let end = parseTimestamp(parts[1]) else { return false }
+            return end >= start
         }
     }
 
@@ -306,7 +309,8 @@ public enum SubtitleParser {
             let parts = timing.components(separatedBy: "-->")
             guard parts.count == 2,
                   let start = parseTimestamp(parts[0]),
-                  let end = parseTimestamp(parts[1]) else { return nil }
+                  let end = parseTimestamp(parts[1]),
+                  end >= start else { return nil }
             let textLines = Array(rowLines.drop(while: { !$0.contains("-->") }).dropFirst())
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
@@ -349,26 +353,56 @@ public enum SubtitleParser {
 
     private static func parseTimestamp(_ raw: String) -> TimeInterval? {
         let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: " ").first ?? raw
-        let parts = cleaned.replacingOccurrences(of: ",", with: ".").split(separator: ":")
-        guard parts.count >= 2 else { return nil }
-        let secondsPart = parts.last?.split(separator: ".") ?? []
-        guard let secondsText = secondsPart.first, let seconds = Double(secondsText) else { return nil }
-        let fraction = secondsPart.dropFirst().first.map { Double("0.\($0)") ?? 0 } ?? 0
-        let minutes = Double(parts[parts.count - 2]) ?? 0
-        let hours = parts.count == 3 ? (Double(parts[0]) ?? 0) : 0
-        return hours * 3600 + minutes * 60 + seconds + fraction
+        let parts = cleaned.replacingOccurrences(of: ",", with: ".").split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2 || parts.count == 3 else { return nil }
+        let secondsPart = parts[parts.count - 1].split(separator: ".", omittingEmptySubsequences: false)
+        guard secondsPart.count == 1 || secondsPart.count == 2,
+              let seconds = parseNonNegativeDigits(secondsPart[0]),
+              let minutes = parseNonNegativeDigits(parts[parts.count - 2]) else { return nil }
+        let hours: Double
+        if parts.count == 3 {
+            guard let parsedHours = parseNonNegativeDigits(parts[0]) else { return nil }
+            hours = parsedHours
+        } else {
+            hours = 0
+        }
+        let fraction: Double
+        if secondsPart.count == 2 {
+            let digits = secondsPart[1]
+            guard isASCIIDigits(digits), let parsedFraction = Double("0.\(digits)") else { return nil }
+            fraction = parsedFraction
+        } else {
+            fraction = 0
+        }
+        let total = hours * 3600 + minutes * 60 + seconds + fraction
+        guard total.isFinite, total >= 0, total <= VTTWriter.maxTimestampSeconds else { return nil }
+        return total
+    }
+
+    private static func isASCIIDigits(_ slice: Substring) -> Bool {
+        !slice.isEmpty && slice.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    private static func parseNonNegativeDigits(_ slice: Substring) -> Double? {
+        guard isASCIIDigits(slice), let value = Double(slice), value.isFinite, value >= 0 else { return nil }
+        return value
     }
 }
 
 public enum VTTWriter {
+    static let maxTimestampSeconds = Double(Int.max / 1000 - 1)
+
     public static func render(_ lines: [SubtitleLine], header: AISubtitleVTTHeader? = nil) -> String {
         var output: [String] = ["WEBVTT"]
         if let header {
             output.append(header.noteLine)
         }
         for line in lines {
-            let start = formatTimestamp(max(0, line.start))
-            let end = formatTimestamp(max(line.start + 0.1, line.end))
+            guard line.start.isFinite, line.end.isFinite, line.end >= line.start else { continue }
+            let safeStart = min(max(0, line.start), maxTimestampSeconds)
+            let safeEnd = min(max(safeStart + 0.1, line.end), maxTimestampSeconds)
+            let start = formatTimestamp(safeStart)
+            let end = formatTimestamp(safeEnd)
             if header?.bilingual == true {
                 let original = flattenedSingleLine(line.originalText)
                 guard !original.isEmpty else { continue }
@@ -387,7 +421,9 @@ public enum VTTWriter {
     }
 
     public static func formatTimestamp(_ seconds: TimeInterval) -> String {
-        let totalMillis = max(0, Int((seconds * 1000).rounded()))
+        guard seconds.isFinite else { return "00:00:00.000" }
+        let clamped = min(max(0, seconds), maxTimestampSeconds)
+        let totalMillis = Int((clamped * 1000).rounded())
         let millis = totalMillis % 1000
         let totalSeconds = totalMillis / 1000
         let secs = totalSeconds % 60

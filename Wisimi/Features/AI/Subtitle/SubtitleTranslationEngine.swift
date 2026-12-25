@@ -400,8 +400,9 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
         let response: URLResponse
         do {
             (data, response) = try await transport.send(request, taskKey: taskKey)
+            try Task.checkCancellation()
         } catch is CancellationError {
-            await transport.clearCachedResponse(for: taskKey)
+            transport.acknowledgeDelivery(for: taskKey)
             throw CancellationError()
         } catch {
             await transport.clearCachedResponse(for: taskKey)
@@ -410,7 +411,6 @@ nonisolated final class CloudTranslationEngine: SubtitleTranslating, Sendable {
             }
             throw error
         }
-        try Task.checkCancellation()
         do {
             guard let http = response as? HTTPURLResponse else {
                 throw AISubtitleError.translationFailed("无效响应")

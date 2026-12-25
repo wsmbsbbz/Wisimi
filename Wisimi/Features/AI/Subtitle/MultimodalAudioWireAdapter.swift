@@ -229,12 +229,19 @@ nonisolated enum OpenAICompatibleAudioWireAdapter {
         let envelope = try JSONDecoder().decode(MultimodalCueEnvelope.self, from: Data(jsonString.utf8))
         let validCues = envelope.cues.filter { !$0.orig.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+        let refused = validCues.contains { cue in
+            RefusalDetector.isRefusalText(cue.orig) || cue.zh.map(RefusalDetector.isRefusalText) == true
+        }
+        if refused {
+            throw MultimodalParseFailure.blocked(reason: "字幕内容触发安全拒答")
+        }
+
         if expectTranslation {
-            let refused = validCues.contains { cue in
-                RefusalDetector.isRefusalText(cue.orig) || cue.zh.map(RefusalDetector.isRefusalText) == true
+            let hasMissingTranslation = validCues.contains { cue in
+                cue.zh?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true
             }
-            if refused {
-                throw MultimodalParseFailure.blocked(reason: "字幕译文触发安全拒答")
+            if hasMissingTranslation {
+                throw MultimodalParseFailure.malformedResponse
             }
         }
         return validCues

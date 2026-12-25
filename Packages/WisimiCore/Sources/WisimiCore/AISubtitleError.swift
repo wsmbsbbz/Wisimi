@@ -128,4 +128,13 @@ public final class PCMReaderBox: @unchecked Sendable {
         let sec = anchorTimestamp.seconds
         return (sec.isFinite && sec >= 0) ? sec : fallback
     }
+
+    public static func validateReaderCompletion(isCancelled: Bool, status: AVAssetReader.Status) throws {
+        if isCancelled || status == .cancelled {
+            throw CancellationError()
+        }
+        guard status == .completed else {
+            throw AISubtitleError.audioExtractionFailed
+        }
+    }
 }

@@ -334,6 +334,40 @@ struct AISubtitleTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
     }
 
+    @Test(arguments: [200, 500])
+    func cancellationOnDeliveryKeepsOnlyReusableResponses(status: Int) async throws {
+        let root = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = CancellingTransport(
+            cache: BackgroundAIRequestTransport(cacheDirectory: root),
+            status: status,
+            body: Data(try Self.chatCompletionJSON(content: #"[{"i":0,"t":"你好"}]"#, finishReason: "stop").utf8)
+        )
+        let engine = CloudTranslationEngine(transport: transport) {
+            try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "stub")
+        }
+        let attempt = Task {
+            try await engine.translate(
+                [SubtitleLine(start: 0, end: 1, text: "hello")],
+                sourceLanguage: .english, onProgress: { _ in }
+            )
+        }
+        await #expect(throws: CancellationError.self) { try await attempt.value }
+        let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        #expect(!files.contains { $0.hasSuffix(".pending.json") })
+        if status == 200 {
+            let filename = try #require(files.first { $0.hasSuffix(".resp.json") })
+            let key = String(filename.dropLast(".resp.json".count))
+            let resumed = BackgroundAIRequestTransport(cacheDirectory: root, configuration: .ephemeral)
+            defer { resumed.getOrCreateSession().invalidateAndCancel() }
+            let request = URLRequest(url: URL(string: "https://example.invalid/translation")!)
+            let (data, _) = try await resumed.send(request, taskKey: key)
+            #expect(data == transport.body)
+        } else {
+            #expect(files.isEmpty)
+        }
+    }
+
     @Test func middleRefusalResumesAfterOnlyTheRefusedLine() async throws {
         let lines = (0..<4).map { SubtitleLine(start: Double($0), end: Double($0)+0.8, text: "line-\($0)") }
         let recorder = TranslationCheckpointRecorder()
@@ -1580,6 +1614,11 @@ struct AISubtitleTests {
             #expect(refusal.index == 1)
         }
 
+        let report = await DiagnosticLogService.shared.exportReport(
+            appName: "Wisimi", version: "test", build: "test", activeProvider: "OpenRouter"
+        )
+        #expect(report.contains("blocked=finish_reason=content_filter"))
+
         let saved = await checkpoints.items
         #expect(saved.count == 1)
         #expect(saved[0].completedChunkCount == 1)
@@ -2235,7 +2274,7 @@ struct AISubtitleTests {
               "message": {
                 "content": [
                   {"text": "```json\\n"},
-                  {"text": "{\\"cues\\":[{\\"start\\":-1,\\"end\\":6,\\"orig\\":\\"  hello  \\",\\"zh\\":\\"  你好  \\"},{\\"start\\":5.0,\\"end\\":8.0,\\"orig\\":\\"second\\"},{\\"start\\":8.1,\\"end\\":9.0,\\"orig\\":\\"   \\"}]}\\n"},
+                  {"text": "{\\"cues\\":[{\\"start\\":-1,\\"end\\":6,\\"orig\\":\\"  hello  \\",\\"zh\\":\\"  你好  \\"},{\\"start\\":5.0,\\"end\\":8.0,\\"orig\\":\\"second\\",\\"zh\\":\\"第二\\"},{\\"start\\":8.1,\\"end\\":9.0,\\"orig\\":\\"   \\",\\"zh\\":\\"\\"}]}\\n"},
                   {"text": "```"}
                 ]
               }
@@ -2275,6 +2314,164 @@ struct AISubtitleTests {
         #expect(OpenAICompatibleAudioWireAdapter.extractAPIErrorMessage(from: Data(#"{"error":{"message":""}}"#.utf8)) == nil)
         #expect(OpenAICompatibleAudioWireAdapter.extractAPIErrorMessage(from: Data("{".utf8)) == nil)
         #expect(OpenAICompatibleAudioWireAdapter.describeParseError(URLError(.cannotDecodeContentData), chunkIndex: 0, totalChunks: 1).contains("JSON"))
+    }
+
+    @Test func multimodalWireAdapterValidatesTranslationAndOriginalRefusal() throws {
+        let missingZhJSON = try Self.chatCompletionJSON(
+            content: #"{"cues":[{"start":0,"end":2,"orig":"hello"}]}"#,
+            finishReason: "stop"
+        )
+        #expect(throws: Error.self) {
+            _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
+                data: Data(missingZhJSON.utf8),
+                expectTranslation: true
+            )
+        }
+
+        let blankZhJSON = try Self.chatCompletionJSON(
+            content: #"{"cues":[{"start":0,"end":2,"orig":"hello","zh":"   "}]}"#,
+            finishReason: "stop"
+        )
+        #expect(throws: Error.self) {
+            _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
+                data: Data(blankZhJSON.utf8),
+                expectTranslation: true
+            )
+        }
+
+        let origRefusalJSON = try Self.chatCompletionJSON(
+            content: #"{"cues":[{"start":0,"end":2,"orig":"抱歉，我无法完成此请求"}]}"#,
+            finishReason: "stop"
+        )
+        do {
+            _ = try OpenAICompatibleAudioWireAdapter.parseResponse(
+                data: Data(origRefusalJSON.utf8),
+                expectTranslation: false
+            )
+            Issue.record("Expected blocked error on orig refusal when expectTranslation is false")
+        } catch MultimodalParseFailure.blocked {}
+    }
+
+    @Test func clearCachedResponseRemovesPendingErrorAndDuplicateCancelMarksCancelled() async throws {
+        let root = try Self.makeTempDir("pending-clear")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let stubConfig = URLSessionConfiguration.ephemeral
+        stubConfig.protocolClasses = [AISubtitleHTTPStub.self]
+        AISubtitleHTTPStub.respond = { _ in (200, #"{"ok":true}"#) }
+        defer { AISubtitleHTTPStub.reset() }
+        let transport = BackgroundAIRequestTransport(cacheDirectory: root, configuration: stubConfig)
+        defer { transport.getOrCreateSession().invalidateAndCancel() }
+
+        let key = "mm-openRouter-zh-err"
+        let url = URL(string: "https://openrouter.ai/api/v1/chat/completions")!
+        let serverError = try #require(HTTPURLResponse(url: url, statusCode: 500, httpVersion: nil, headerFields: nil))
+        transport.handleCompletedTask(taskID: 901, taskDescription: "\(key):\(UUID())", response: serverError, error: nil)
+
+        let pendingFile = root.appendingPathComponent("\(key).pending.json")
+        #expect(FileManager.default.fileExists(atPath: pendingFile.path))
+
+        await transport.clearCachedResponse(for: key)
+        #expect(!FileManager.default.fileExists(atPath: pendingFile.path))
+
+        let dupKey = "tr-openRouter-1-dup"
+        let dupSession = transport.getOrCreateSession()
+        let dupTask = dupSession.dataTask(with: URLRequest(url: url))
+        dupTask.taskDescription = "\(dupKey):\(UUID())"
+        transport.urlSession(
+            dupSession,
+            task: dupTask,
+            didSendBodyData: 200,
+            totalBytesSent: 200,
+            totalBytesExpectedToSend: 100
+        )
+        transport.handleCompletedTask(
+            taskID: dupTask.taskIdentifier,
+            taskDescription: dupTask.taskDescription,
+            response: nil,
+            error: URLError(.cancelled)
+        )
+        let afterDupCancel = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        #expect(!afterDupCancel.contains("\(dupKey).pending.json"))
+
+        let retried = try await transport.send(URLRequest(url: url), taskKey: dupKey)
+        #expect((retried.1 as? HTTPURLResponse)?.statusCode == 200)
+    }
+
+    @Test func aiProviderAccountStoreIgnoresStaleVerificationAfterSwitch() async throws {
+        defer { AISubtitleHTTPStub.reset() }
+        let root = try Self.makeTempDir("stale-verify")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let configURL = root.appendingPathComponent("provider-config.json")
+        let keychain = InMemoryKeychain()
+        let credentialStore = AICredentialStore(
+            service: "wisimi.stale-verify.\(UUID().uuidString)",
+            operations: keychain.operations
+        )
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AISubtitleHTTPStub.self]
+        let account = AIProviderAccountStore(
+            credentialStore: credentialStore,
+            session: URLSession(configuration: config),
+            configURL: configURL
+        )
+
+        let pending = OSAllocatedUnfairLock<[(@Sendable () -> Void)]>(initialState: [])
+        AISubtitleHTTPStub.holdResponse = { send in pending.withLock { $0.append(send) } }
+        AISubtitleHTTPStub.respond = { _ in (200, #"{"data":[{"id":"gpt-4o"}]}"#) }
+        account.selectProvider(.customOpenAI)
+        let staleTask = Task {
+            await account.verifyAndSave(
+                providerID: .customOpenAI,
+                baseURLString: "https://example.invalid/v1",
+                candidateToken: "sk-stale-custom"
+            )
+        }
+        try await waitUntil { pending.withLock { $0.count == 1 } }
+        account.selectProvider(.openRouter)
+        pending.withLock { $0.removeFirst() }()
+        #expect(await staleTask.value == false)
+
+        #expect(account.activeProviderID == .openRouter)
+        #expect(account.customBaseURLString.isEmpty)
+        #expect(try account.token(for: .customOpenAI) == nil)
+        #expect(account.validationState == .idle)
+
+        try credentialStore.save("old", for: .openRouter)
+        AISubtitleHTTPStub.respond = { request in
+            let isNew = request.value(forHTTPHeaderField: "Authorization") == "Bearer new"
+            return (200, isNew ? #"{"data":{"limit_remaining":90}}"# : #"{"data":{"limit_remaining":10}}"#)
+        }
+        let verify = Task { await account.verifyAndSave(candidateToken: "new") }
+        try await waitUntil { pending.withLock { $0.count == 1 } }
+        let refresh = Task { await account.refreshKeyInfoIfConfigured() }
+        try await waitUntil { pending.withLock { $0.count == 2 } }
+        pending.withLock { $0.removeFirst() }()
+        #expect(await verify.value)
+        pending.withLock { $0.removeFirst() }()
+        await refresh.value
+        #expect(account.keyInfo?.limitRemaining == 90)
+        #expect(try account.token(for: .openRouter) == "new")
+
+        AISubtitleHTTPStub.respond = { _ in throw URLError(.cancelled) }
+        #expect(await account.verifyAndSave(candidateToken: "cancelled") == false)
+        #expect(account.validationState == .idle)
+        #expect(try account.token(for: .openRouter) == "new")
+    }
+
+    @Test func suspendActiveForSystemSkipsFlagWhenNoActiveJobPaused() throws {
+        let root = try Self.makeTempDir("suspend-flag")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = AISubtitleStore(
+            storage: AISubtitleStorage(directory: root),
+            queueURL: root.appendingPathComponent("queue.json"),
+            isAppBackgroundedProvider: { true },
+            networkReadinessProvider: { true }
+        )
+        store.processingTask = Task { try? await Task.sleep(for: .seconds(5)) }
+        defer { store.processingTask?.cancel() }
+        store.activeJobID = nil
+        store.suspendActiveForSystem()
+        #expect(!store.didSuspendCurrentRun)
     }
 
     @Test func cloudMultimodalEngineScopesTaskKeyPerEndpoint() async throws {
@@ -2369,7 +2566,7 @@ private actor StubMultimodalEngine: MultimodalSubtitleProviding {
         context: AISubtitleWorkContext,
         checkpoint: AISubtitleChunkCheckpoint?,
         skipNextChunk: Bool,
-        onStageDetail: @escaping @Sendable (String?) -> Void,
+        onStageDetail: @escaping @MainActor @Sendable (String?) -> Void,
         onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
@@ -2507,6 +2704,7 @@ private final class StubBackgroundExecutor: AISubtitleBackgroundExecuting {
 }
 
 nonisolated private final class AISubtitleHTTPStub: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var holdResponse: ((@escaping @Sendable () -> Void) -> Void)?
     nonisolated(unsafe) static var respond: ((URLRequest) throws -> (Int, String))?
 
     override static func canInit(with request: URLRequest) -> Bool { true }
@@ -2536,7 +2734,9 @@ nonisolated private final class AISubtitleHTTPStub: URLProtocol, @unchecked Send
         do {
             let (status, body) = try respond(hydratedRequest)
             let response = HTTPURLResponse(url: hydratedRequest.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
-            if request.url?.host == "example.invalid" {
+            if let hold = Self.holdResponse {
+                hold { self.finish(response, body: body) }
+            } else if request.url?.host == "example.invalid" {
                 DispatchQueue.global().asyncAfter(deadline: .now() + 0.3) { self.finish(response, body: body) }
             } else {
                 finish(response, body: body)
@@ -2555,6 +2755,7 @@ nonisolated private final class AISubtitleHTTPStub: URLProtocol, @unchecked Send
     override func stopLoading() {}
 
     static func reset() {
+        holdResponse = nil
         respond = nil
     }
 }
@@ -2596,7 +2797,7 @@ private actor FailingMultimodalStub: MultimodalSubtitleProviding {
         context: AISubtitleWorkContext,
         checkpoint: AISubtitleChunkCheckpoint?,
         skipNextChunk: Bool,
-        onStageDetail: @escaping @Sendable (String?) -> Void,
+        onStageDetail: @escaping @MainActor @Sendable (String?) -> Void,
         onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
@@ -2635,7 +2836,7 @@ private actor ContextCapturingMultimodalStub: MultimodalSubtitleProviding {
         context: AISubtitleWorkContext,
         checkpoint: AISubtitleChunkCheckpoint?,
         skipNextChunk: Bool,
-        onStageDetail: @escaping @Sendable (String?) -> Void,
+        onStageDetail: @escaping @MainActor @Sendable (String?) -> Void,
         onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
@@ -2657,5 +2858,27 @@ private actor EndpointBox {
         let item = endpoints[min(index, endpoints.count - 1)]
         index += 1
         return item
+    }
+}
+
+nonisolated private struct CancellingTransport: AIRequestTransport {
+    let cache: BackgroundAIRequestTransport
+    let status: Int
+    let body: Data
+
+    func send(_ request: URLRequest, taskKey: String) async throws -> (Data, URLResponse) {
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+        cache.appendReceivedData(body, forTaskID: 1)
+        cache.handleCompletedTask(taskID: 1, taskDescription: "\(taskKey):\(UUID())", response: response, error: nil)
+        withUnsafeCurrentTask { $0?.cancel() }
+        return (body, response)
+    }
+
+    func clearCachedResponse(for taskKey: String) async {
+        await cache.clearCachedResponse(for: taskKey)
+    }
+
+    func acknowledgeDelivery(for key: String) {
+        cache.acknowledgeDelivery(for: key)
     }
 }

@@ -207,9 +207,7 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
         works.append(saved)
 
         guard persist(localWorkIDs: [localWorkID]) else {
-            for moved in movedEntries.reversed() {
-                try? FileManager.default.moveItem(at: moved.newURL, to: moved.oldURL)
-            }
+            Self.rollbackMovedFiles(movedEntries)
             entries = oldEntries
             works = oldWorks
             if existingWork == nil {
@@ -398,42 +396,37 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
         workID: Int,
         localWorkID: UUID,
         pathByKey: [String: (relativePath: String, trackID: String)]
-    ) -> [(oldURL: URL, newURL: URL)]? {
-        var movedEntries: [(oldURL: URL, newURL: URL)] = []
+    ) -> [FileMove]? {
+        var updatedEntries = entries
+        var moves: [FileMove] = []
         for index in entries.indices where entries[index].workID == workID {
-            guard let mapped = pathByKey[entries[index].key],
-                  mapped.relativePath != entries[index].relativePath else { continue }
-            let oldURL = fileURL(for: entries[index])
-            let newURL = filesDirectory(for: localWorkID).appendingPathComponent(mapped.relativePath)
-            if FileManager.default.fileExists(atPath: oldURL.path) {
-                do {
-                    try FileManager.default.createDirectory(at: newURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    if FileManager.default.fileExists(atPath: newURL.path) {
-                        _ = try FileManager.default.replaceItemAt(newURL, withItemAt: oldURL)
-                    } else {
-                        try FileManager.default.moveItem(at: oldURL, to: newURL)
-                    }
-                    movedEntries.append((oldURL, newURL))
-                } catch {
-                    message = "保存下载目录失败：\(error.localizedDescription)"
-                    return nil
-                }
-            }
-            entries[index] = DownloadEntry(
-                id: entries[index].id,
-                key: entries[index].key,
-                workID: entries[index].workID,
+            let entry = entries[index]
+            guard let mapped = pathByKey[entry.key],
+                  mapped.relativePath != entry.relativePath else { continue }
+            let destination = filesDirectory(for: localWorkID).appendingPathComponent(mapped.relativePath)
+            moves.append((fileURL(for: entry), destination))
+            updatedEntries[index] = DownloadEntry(
+                id: entry.id,
+                key: entry.key,
+                workID: entry.workID,
                 localWorkID: localWorkID,
                 trackID: mapped.trackID,
-                track: entries[index].track,
+                track: entry.track,
                 relativePath: mapped.relativePath,
-                state: entries[index].state,
-                received: entries[index].received,
-                expected: entries[index].expected,
-                error: entries[index].error
+                state: entry.state,
+                received: entry.received,
+                expected: entry.expected,
+                error: entry.error
             )
         }
-        return movedEntries
+        do {
+            let completed = try Self.moveFiles(moves)
+            entries = updatedEntries
+            return completed
+        } catch {
+            message = "保存下载目录失败：\(error.localizedDescription)"
+            return nil
+        }
     }
 
     private func appendNewDownloadEntries(

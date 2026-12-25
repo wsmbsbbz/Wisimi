@@ -403,4 +403,54 @@ extension DownloadStore {
             return keepingKeys.contains(Self.key(for: node, workID: workID)) ? node : nil
         }
     }
+
+    typealias FileMove = (source: URL, destination: URL)
+
+    static func moveFiles(_ moves: [FileMove]) throws -> [FileMove] {
+        let files = FileManager.default
+        var pending: [FileMove] = []
+        var missingDestinations: [URL] = []
+        for move in moves {
+            var isDirectory: ObjCBool = false
+            guard files.fileExists(atPath: move.source.path, isDirectory: &isDirectory) else {
+                missingDestinations.append(move.destination)
+                continue
+            }
+            guard !isDirectory.boolValue else { throw POSIXError(.EISDIR) }
+            try files.createDirectory(at: move.destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            pending.append(move)
+        }
+
+        var completed: [FileMove] = []
+        do {
+            for index in pending.indices {
+                let source = pending[index].source
+                let temporary = source.deletingLastPathComponent().appendingPathComponent(".move-\(UUID())")
+                try files.moveItem(at: source, to: temporary)
+                completed.append((source, temporary))
+                pending[index].source = temporary
+            }
+            if missingDestinations.contains(where: { files.fileExists(atPath: $0.path) }) {
+                throw CocoaError(.fileWriteFileExists)
+            }
+            for move in pending {
+                try files.moveItem(at: move.source, to: move.destination)
+                completed.append(move)
+            }
+            return completed
+        } catch {
+            rollbackMovedFiles(completed)
+            throw error
+        }
+    }
+
+    static func rollbackMovedFiles(_ moves: [FileMove]) {
+        for move in moves.reversed() {
+            do {
+                try FileManager.default.moveItem(at: move.destination, to: move.source)
+            } catch {
+                LocalWorkLibrary.logger.error("回滚下载文件移动失败（\(move.destination.lastPathComponent, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
 }

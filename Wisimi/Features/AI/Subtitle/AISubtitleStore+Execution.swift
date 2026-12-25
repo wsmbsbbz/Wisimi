@@ -89,7 +89,12 @@ extension AISubtitleStore {
         }
 
         guard let initial = job(withID: id) else { return }
-        var failedRequest: String?
+        var acknowledgedRequestKey: String?
+        defer {
+            if let acknowledgedRequestKey {
+                BackgroundAIRequestTransport.shared.acknowledgeDelivery(for: acknowledgedRequestKey)
+            }
+        }
         do {
             try writeQueue()
             try Task.checkCancellation()
@@ -126,8 +131,9 @@ extension AISubtitleStore {
                 }
             }
         } catch {
-            guard !Task.isCancelled else { return }
             let failure = error as? SubtitleRequestFailure
+            acknowledgedRequestKey = failure?.key
+            guard !Task.isCancelled else { return }
             let error = failure?.cause ?? error
             let transient = AISubtitleNetworkSession.isTransientTransportError(error)
             let disposition = AISubtitleFailureClassifier.classify(
@@ -149,7 +155,6 @@ extension AISubtitleStore {
                     resumeSystemSuspended()
                 }
             case .fail(let message):
-                failedRequest = failure?.key
                 updateJob(id) {
                     $0.status = .failed
                     $0.stageDetail = nil
@@ -160,7 +165,6 @@ extension AISubtitleStore {
         }
         do {
             try writeQueue()
-            if let failedRequest { BackgroundAIRequestTransport.shared.acknowledgeDelivery(for: failedRequest) }
         } catch {
             noticeMessage = error.localizedDescription
         }
@@ -229,15 +233,13 @@ extension AISubtitleStore {
             checkpoint: checkpoint,
             skipNextChunk: skipNextChunk,
             onStageDetail: { [weak self] detail in
-                Task { @MainActor [weak self] in
-                    guard self?.activeRunID == runID else { return }
-                    self?.updateJob(id) { current in
-                        if current.status == .transcribing || current.status == .translating {
-                            current.stageDetail = detail
-                        }
+                guard !Task.isCancelled, let self, self.activeRunID == runID, self.activeJobID == id else { return }
+                self.updateJob(id) { current in
+                    if current.status == .transcribing || current.status == .translating {
+                        current.stageDetail = detail
                     }
-                    self?.syncBackgroundProgress()
                 }
+                self.syncBackgroundProgress()
             },
             onCheckpoint: { [weak self, storage] updated in
                 try await storage.saveChunkCheckpoint(updated, for: localWorkID, trackKey: trackKey)
@@ -251,7 +253,7 @@ extension AISubtitleStore {
             },
             onProgress: { [weak self] fraction in
                 Task { @MainActor [weak self] in
-                    guard self?.activeRunID == runID else { return }
+                    guard self?.activeRunID == runID, self?.activeJobID == id else { return }
                     self?.updateJob(id) { current in
                         if current.status == .transcribing || current.status == .translating {
                             current.progress = max(current.progress, min(0.98, fraction))
@@ -328,7 +330,7 @@ extension AISubtitleStore {
             },
             onProgress: { [weak self] fraction in
                 Task { @MainActor [weak self] in
-                    guard self?.activeRunID == runID else { return }
+                    guard self?.activeRunID == runID, self?.activeJobID == id else { return }
                     self?.updateJob(id) { current in
                         if current.status == .transcribing {
                             current.progress = max(current.progress, fraction * weight)
@@ -427,7 +429,7 @@ extension AISubtitleStore {
             },
             onProgress: { [weak self] fraction in
                 Task { @MainActor [weak self] in
-                    guard self?.activeRunID == runID else { return }
+                    guard self?.activeRunID == runID, self?.activeJobID == id else { return }
                     self?.updateJob(id) { current in
                         if current.status == .translating {
                             let mapped = startProgress + fraction * (0.98 - startProgress)
