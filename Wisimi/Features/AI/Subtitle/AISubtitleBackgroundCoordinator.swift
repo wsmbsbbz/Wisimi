@@ -130,19 +130,15 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
         self.application = application
     }
 
-    private final class BackgroundTaskIDHolder: Sendable {
-        private let id = OSAllocatedUnfairLock<UIBackgroundTaskIdentifier>(initialState: .invalid)
+    @MainActor
+    private final class GraceTask {
+        var id: UIBackgroundTaskIdentifier = .invalid
 
-        func set(_ newID: UIBackgroundTaskIdentifier) {
-            id.withLock { $0 = newID }
-        }
-
-        func take() -> UIBackgroundTaskIdentifier {
-            id.withLock { current in
-                let value = current
-                current = .invalid
-                return value
-            }
+        func end(in application: any BackgroundTaskApplication) {
+            guard id != .invalid else { return }
+            let current = id
+            id = .invalid
+            application.endBackgroundTask(current)
         }
     }
 
@@ -157,7 +153,7 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
     private var currentFraction = 0.0
     private var isRunActive = false
     private var activeRunToken: UUID?
-    private var activeBackgroundTaskHolder: BackgroundTaskIDHolder?
+    private var graceTask: GraceTask?
     private var onExpire: (@MainActor () -> Void)?
     private var isAudioPlaybackActive: (@MainActor () -> Bool)?
     private var shouldSuspendOnExpire: (@MainActor () -> Bool)?
@@ -202,7 +198,7 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
         guard isRunActive,
               let runToken = activeRunToken,
               activeContinuedTask == nil,
-              activeBackgroundTaskHolder == nil,
+              graceTask == nil,
               application.applicationState != .active else {
             return
         }
@@ -277,50 +273,30 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
 
     private func startUIBackgroundGraceTask(for runToken: UUID) {
         endUIBackgroundTask()
-        let holder = BackgroundTaskIDHolder()
-        activeBackgroundTaskHolder = holder
-        let taskID = application.beginBackgroundTask(withName: "WisimiAISubtitle") { [weak self, application] in
-            Task { @MainActor [weak self] in
-                guard let self else {
-                    let expiredID = holder.take()
-                    if expiredID != .invalid {
-                        application.endBackgroundTask(expiredID)
-                    }
-                    return
-                }
-                guard self.isRunActive, self.activeRunToken == runToken else {
-                    let expiredID = holder.take()
-                    if self.activeBackgroundTaskHolder === holder {
-                        self.activeBackgroundTaskHolder = nil
-                    }
-                    if expiredID != .invalid {
-                        application.endBackgroundTask(expiredID)
-                    }
-                    return
-                }
-                // Keep running when audio playback is keeping the app alive, or when a
-                // background-managed OpenRouter URLSession task is waiting for nsurlsessiond wakeup.
-                if self.hasContinuedTask || (self.isAudioPlaybackActive?() ?? false) || !(self.shouldSuspendOnExpire?() ?? true) {
-                    let msg = "Grace window expired; keeping background-managed or playback-active work alive"
-                    Self.logger.debug("\(msg, privacy: .public)")
-                    DiagnosticLogService.shared.record(level: .debug, category: "AISubtitleBackground", message: msg)
-                    self.endUIBackgroundTask()
-                    return
-                }
-                let expire = self.onExpire
-                self.endRun(success: false)
-                expire?()
+        let task = GraceTask()
+        task.id = application.beginBackgroundTask(withName: "WisimiAISubtitle") { [weak self, application] in
+            guard let self, self.graceTask === task, self.activeRunToken == runToken else {
+                task.end(in: application)
+                return
             }
+            if self.hasContinuedTask || self.isAudioPlaybackActive?() == true || self.shouldSuspendOnExpire?() == false {
+                let msg = "Grace window expired; keeping background-managed or playback-active work alive"
+                Self.logger.debug("\(msg, privacy: .public)")
+                DiagnosticLogService.shared.record(level: .debug, category: "AISubtitleBackground", message: msg)
+                self.endUIBackgroundTask()
+                return
+            }
+            let expire = self.onExpire
+            self.endRun(success: false)
+            expire?()
         }
-        holder.set(taskID)
+        if task.id != .invalid { graceTask = task }
     }
 
     private func endUIBackgroundTask() {
-        guard let holder = activeBackgroundTaskHolder else { return }
-        activeBackgroundTaskHolder = nil
-        let id = holder.take()
-        guard id != .invalid else { return }
-        application.endBackgroundTask(id)
+        let task = graceTask
+        graceTask = nil
+        task?.end(in: application)
     }
 
     private func scheduleContinuedProcessingTask(for token: UUID, title: String, subtitle: String) {

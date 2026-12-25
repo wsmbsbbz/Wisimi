@@ -177,6 +177,7 @@ final class AIProviderAccountStore {
         baseURLString: String? = nil,
         candidateToken: String? = nil
     ) async -> Bool {
+        accountStateGeneration &+= 1
         let targetProvider = providerID ?? activeProviderID
         guard let (resolvedToken, hasNewToken) = resolveToken(
             for: targetProvider,
@@ -186,56 +187,46 @@ final class AIProviderAccountStore {
             return false
         }
 
-        accountStateGeneration &+= 1
         let expectedGeneration = accountStateGeneration
         validationState = .verifying
         do {
+            let summary: String
+            let info: AIProviderKeyInfo?
+            var customURL: String?
             switch targetProvider {
             case .openRouter:
-                let info = try await fetchOpenRouterKeyInfo(credential: resolvedToken)
-                guard !Task.isCancelled, accountStateGeneration == expectedGeneration else { return false }
-                if hasNewToken {
-                    try credentialStore.save(resolvedToken, for: .openRouter)
-                }
-                activeProviderID = .openRouter
-                keyInfo = info
-                validationState = .valid(summary: info.summaryText, keyInfo: info)
-                persistConfig()
-                notifyCredentialChange()
-                return true
-
+                let fetched = try await fetchOpenRouterKeyInfo(credential: resolvedToken)
+                info = fetched
+                summary = fetched.summaryText
             case .customOpenAI:
-                let rawURL = baseURLString ?? customBaseURLString
-                let validatedProfile = try AIProviderProfile.customOpenAI(baseURLString: rawURL)
-                let modelCount = try await validateCustomModelsEndpoint(
-                    profile: validatedProfile,
-                    credential: resolvedToken
-                )
-                guard !Task.isCancelled, accountStateGeneration == expectedGeneration else { return false }
-                if hasNewToken {
-                    try credentialStore.save(resolvedToken, for: .customOpenAI)
-                }
-                customBaseURLString = validatedProfile.baseURL.absoluteString
-                activeProviderID = .customOpenAI
-                let summary = modelCount > 0 ? "连接成功（发现 \(modelCount) 个模型）" : "连接成功"
-                validationState = .valid(summary: summary, keyInfo: nil)
-                persistConfig()
-                notifyCredentialChange()
-                return true
+                let profile = try AIProviderProfile.customOpenAI(baseURLString: baseURLString ?? customBaseURLString)
+                let count = try await validateCustomModelsEndpoint(profile: profile, credential: resolvedToken)
+                customURL = profile.baseURL.absoluteString
+                info = nil
+                summary = count > 0 ? "连接成功（发现 \(count) 个模型）" : "连接成功"
             }
-        } catch is CancellationError {
-            return false
-        } catch let error as AIProviderConfigError {
-            guard !Task.isCancelled, accountStateGeneration == expectedGeneration else { return false }
-            validationState = .invalid(error.localizedDescription)
-            return false
-        } catch let error as AIProviderAccountError {
-            guard !Task.isCancelled, accountStateGeneration == expectedGeneration else { return false }
-            validationState = .invalid(error.localizedDescription)
-            return false
+            guard accountStateGeneration == expectedGeneration else { return false }
+            try Task.checkCancellation()
+            if hasNewToken {
+                try credentialStore.save(resolvedToken, for: targetProvider)
+            }
+            accountStateGeneration &+= 1
+            activeProviderID = targetProvider
+            if let customURL { customBaseURLString = customURL }
+            if let info { keyInfo = info }
+            validationState = .valid(summary: summary, keyInfo: info)
+            persistConfig()
+            notifyCredentialChange()
+            return true
         } catch {
-            guard !Task.isCancelled, accountStateGeneration == expectedGeneration else { return false }
-            validationState = .invalid(error.userFacingMessage)
+            guard accountStateGeneration == expectedGeneration else { return false }
+            if Task.isCancelled || error is CancellationError {
+                validationState = .idle
+            } else if error is AIProviderConfigError || error is AIProviderAccountError {
+                validationState = .invalid(error.localizedDescription)
+            } else {
+                validationState = .invalid(error.userFacingMessage)
+            }
             return false
         }
     }

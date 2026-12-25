@@ -279,7 +279,6 @@ actor LocalWorkLibrary {
         do {
             let rootDir = directory
             let updatedEntry = try Self.manifestLock.withLock { () -> LocalWorkEntry? in
-                // Re-read inside lock and merge only scanned AI subtitle nodes so concurrent DownloadStore updates are never clobbered.
                 let fresh = try Self.readManifest(id, in: rootDir)
                 var tracksChanged = false
                 let mergedTracks = didSyncTracks

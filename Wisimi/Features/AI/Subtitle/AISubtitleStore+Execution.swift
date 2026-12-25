@@ -1,5 +1,4 @@
 import Foundation
-import os
 import OSLog
 import WisimiCore
 
@@ -132,8 +131,9 @@ extension AISubtitleStore {
                 }
             }
         } catch {
-            guard !Task.isCancelled else { return }
             let failure = error as? SubtitleRequestFailure
+            acknowledgedRequestKey = failure?.key
+            guard !Task.isCancelled else { return }
             let error = failure?.cause ?? error
             let transient = AISubtitleNetworkSession.isTransientTransportError(error)
             let disposition = AISubtitleFailureClassifier.classify(
@@ -146,7 +146,6 @@ extension AISubtitleStore {
             )
             switch disposition {
             case .suspendForSystem:
-                acknowledgedRequestKey = failure?.key
                 AISubtitleQueueReducer.suspendJobForSystem(id: id, in: &jobs)
                 if transient, job(withID: id)?.pauseReason == .systemSuspended,
                    isAudioPlaybackActiveProvider?() == true || backgroundExecutor.hasContinuedTask {
@@ -156,7 +155,6 @@ extension AISubtitleStore {
                     resumeSystemSuspended()
                 }
             case .fail(let message):
-                acknowledgedRequestKey = failure?.key
                 updateJob(id) {
                     $0.status = .failed
                     $0.stageDetail = nil
@@ -226,8 +224,6 @@ extension AISubtitleStore {
         let runID = activeRunID
         let skipNextChunk = job.skipIndex == completed
         let projector = CloudPreviewProjector()
-        activeStageDetailSequence = 0
-        let stageCounter = OSAllocatedUnfairLock<UInt64>(initialState: 0)
         return try await multimodalEngine.generateSubtitles(
             audioURL: audioURL,
             language: job.sourceLanguage,
@@ -237,47 +233,22 @@ extension AISubtitleStore {
             checkpoint: checkpoint,
             skipNextChunk: skipNextChunk,
             onStageDetail: { [weak self] detail in
-                let stageSeq = stageCounter.withLock { value in
-                    value &+= 1
-                    return value
-                }
-                Task { @MainActor [weak self] in
-                    guard let self,
-                          self.activeRunID == runID,
-                          self.activeJobID == id,
-                          stageSeq >= self.activeStageDetailSequence else { return }
-                    self.activeStageDetailSequence = stageSeq
-                    self.updateJob(id) { current in
-                        if current.status == .transcribing || current.status == .translating {
-                            current.stageDetail = detail
-                        }
+                guard !Task.isCancelled, let self, self.activeRunID == runID, self.activeJobID == id else { return }
+                self.updateJob(id) { current in
+                    if current.status == .transcribing || current.status == .translating {
+                        current.stageDetail = detail
                     }
-                    self.syncBackgroundProgress()
                 }
+                self.syncBackgroundProgress()
             },
             onCheckpoint: { [weak self, storage] updated in
                 try await storage.saveChunkCheckpoint(updated, for: localWorkID, trackKey: trackKey)
                 Self.logDebug("OpenRouter 听译分片进度：\(updated.completedChunkCount)/\(updated.totalChunkCount)，累计 \(updated.accumulatedLines.count) 条")
-                let checkpointStageSeq = stageCounter.withLock { value in
-                    value &+= 1
-                    return value
-                }
                 let sequence = await MainActor.run { [weak self] in self?.nextPreviewSequence() ?? 0 }
                 let snapshot = await projector.project(checkpoint: updated, job: job, sequence: sequence)
                 let stageDetail = "已完成 \(updated.completedChunkCount)/\(updated.totalChunkCount) 片 · 已出 \(snapshot.lines.count) 条"
                 await MainActor.run { [weak self] in
-                    guard let self else { return }
-                    if self.activeRunID == runID,
-                       self.activeJobID == id,
-                       checkpointStageSeq >= self.activeStageDetailSequence {
-                        self.activeStageDetailSequence = checkpointStageSeq
-                    }
-                    self.publishLivePreview(
-                        snapshot,
-                        jobID: id,
-                        runID: runID,
-                        stageDetail: checkpointStageSeq >= self.activeStageDetailSequence ? stageDetail : nil
-                    )
+                    self?.publishLivePreview(snapshot, jobID: id, runID: runID, stageDetail: stageDetail)
                 }
             },
             onProgress: { [weak self] fraction in

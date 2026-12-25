@@ -94,7 +94,7 @@ nonisolated protocol MultimodalSubtitleProviding: Sendable {
         context: AISubtitleWorkContext,
         checkpoint: AISubtitleChunkCheckpoint?,
         skipNextChunk: Bool,
-        onStageDetail: @escaping @Sendable (String?) -> Void,
+        onStageDetail: @escaping @MainActor @Sendable (String?) -> Void,
         onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine]
@@ -146,7 +146,7 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         context: AISubtitleWorkContext,
         checkpoint: AISubtitleChunkCheckpoint?,
         skipNextChunk: Bool = false,
-        onStageDetail: @escaping @Sendable (String?) -> Void = { _ in },
+        onStageDetail: @escaping @MainActor @Sendable (String?) -> Void = { _ in },
         onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
@@ -160,7 +160,7 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
             : options
 
         onProgress(0.04)
-        onStageDetail(Self.scanStageDetail(for: checkpoint))
+        await onStageDetail(Self.scanStageDetail(for: checkpoint))
         let scanPlan = try await scanWindows(audioURL) { onProgress(0.04 + $0 * 0.04) }
         let windows = scanPlan.windows
         guard !windows.isEmpty else {
@@ -197,7 +197,7 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
                 coveredUntil: windows[startIndex - 1].endOffset
             )
             try await onCheckpoint(skippedCheckpoint)
-            onStageDetail("已跳过第 \(skippedNumber)/\(windows.count) 片 · 继续处理")
+            await onStageDetail("已跳过第 \(skippedNumber)/\(windows.count) 片 · 继续处理")
             let fraction = 0.08 + 0.86 * (Double(startIndex) / Double(windows.count))
             onProgress(min(0.94, fraction))
             Self.logDiagnostic("skipped chunk=\(skippedNumber)/\(windows.count) preservedCues=\(accumulated.count)")
@@ -210,7 +210,7 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
             }
             for index in startIndex..<windows.count {
                 try Task.checkCancellation()
-                onStageDetail(Self.chunkStageDetail(index: index, total: windows.count, cueCount: accumulated.count))
+                await onStageDetail(Self.chunkStageDetail(index: index, total: windows.count, cueCount: accumulated.count))
                 async let next = prepareNextChunk(audioURL, windows: windows, index: index + 1, progress: onProgress)
                 let (vadAligned, taskKey) = try await transcribeAndAlignChunk(
                     audioURL: audioURL,
@@ -255,7 +255,7 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
             }
         }
 
-        onStageDetail("正在对齐时间轴与整理字幕…")
+        await onStageDetail("正在对齐时间轴与整理字幕…")
         let wordTokens = await withTaskCancellationHandler {
             await wordTokensTask.value
         } onCancel: {
@@ -417,6 +417,7 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
         let response: URLResponse
         do {
             (data, response) = try await transport.send(request, taskKey: taskKey)
+            try Task.checkCancellation()
         } catch is CancellationError {
             await transport.clearCachedResponse(for: taskKey)
             throw CancellationError()
@@ -432,7 +433,6 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
                 reason: error.localizedDescription
             )
         }
-        try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else {
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) nonHTTPResponse")
             throw AISubtitleError.multimodalChunkFailed(

@@ -249,9 +249,7 @@ public enum AcousticChunker {
         )
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                box.setContinuation(continuation)
-                let queue = DispatchQueue(label: "wisimi.aisubtitle.m4a-encoder")
-                box.input.requestMediaDataWhenReady(on: queue) {
+                box.requestMediaData(continuation: continuation) {
                     while !box.isFinished && box.input.isReadyForMoreMediaData {
                         if let sampleBuffer = box.output.copyNextSampleBuffer() {
                             guard !box.isFinished else { return }
@@ -259,6 +257,7 @@ public enum AcousticChunker {
                             box.ensureSessionStarted(with: timestamp)
                             let fraction = (timestamp.seconds - window.startOffset) / max(0.1, window.duration)
                             box.reportProgress(fraction, to: onProgress)
+                            guard !box.isFinished else { return }
                             if !box.input.append(sampleBuffer) {
                                 box.fail(with: AISubtitleError.audioExtractionFailed)
                                 return
@@ -291,7 +290,7 @@ public enum AcousticChunker {
                 }
             }
         } onCancel: {
-            box.cancel()
+            box.fail(with: CancellationError())
         }
 
         let m4aData = try Data(contentsOf: tempURL)
@@ -335,7 +334,7 @@ private final class ChunkTranscodeBox: @unchecked Sendable {
     let fallbackStartTime: CMTime
     private let lock = NSLock()
     private var finished = false
-    private var cancelledBeforeStart = false
+    private let queue = DispatchQueue(label: "wisimi.aisubtitle.m4a-encoder")
     private var sessionStarted = false
     private var firstPTS: CMTime?
     private var continuation: CheckedContinuation<Void, Error>?
@@ -393,49 +392,43 @@ private final class ChunkTranscodeBox: @unchecked Sendable {
         return (sec.isFinite && sec >= 0) ? sec : fallback
     }
 
-    func setContinuation(_ continuation: CheckedContinuation<Void, Error>) {
+    func requestMediaData(
+        continuation: CheckedContinuation<Void, Error>,
+        handler: @escaping @Sendable () -> Void
+    ) {
         lock.lock()
-        let alreadyCancelled = cancelledBeforeStart
-        if !alreadyCancelled && !finished {
-            self.continuation = continuation
+        guard !finished else {
+            lock.unlock()
+            cancelWriting(continuation: continuation, error: CancellationError())
+            return
         }
+        self.continuation = continuation
+        input.requestMediaDataWhenReady(on: queue, using: handler)
         lock.unlock()
-        if alreadyCancelled {
-            reader.cancelReading()
-            writer.cancelWriting()
-            continuation.resume(throwing: CancellationError())
-        }
     }
 
     func succeed() {
-        complete(with: .success(()))
+        finish()?.resume()
     }
 
     func fail(with error: Error) {
-        reader.cancelReading()
-        writer.cancelWriting()
-        complete(with: .failure(error))
+        guard let continuation = finish() else { return }
+        cancelWriting(continuation: continuation, error: error)
     }
 
-    func cancel() {
-        lock.lock()
-        if continuation == nil {
-            cancelledBeforeStart = true
-            lock.unlock()
-            reader.cancelReading()
-            writer.cancelWriting()
-            return
+    private func cancelWriting(continuation: CheckedContinuation<Void, Error>, error: Error) {
+        queue.async {
+            self.reader.cancelReading()
+            self.writer.cancelWriting()
+            continuation.resume(throwing: error)
         }
-        lock.unlock()
-        fail(with: CancellationError())
     }
 
-    private func complete(with result: Result<Void, Error>) {
+    private func finish() -> CheckedContinuation<Void, Error>? {
         lock.lock()
-        let cont = finished ? nil : continuation
+        defer { lock.unlock() }
         finished = true
-        continuation = nil
-        lock.unlock()
-        cont?.resume(with: result)
+        defer { continuation = nil }
+        return continuation
     }
 }

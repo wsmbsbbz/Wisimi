@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import OSLog
 import WisimiCore
 
 struct DownloadEntry: DownloadQueueItem, Codable, Identifiable {
@@ -216,7 +215,6 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
             }
             return false
         }
-        Self.cleanupBackupFiles(movedEntries)
         message = nil
         notifyCatalogChanged()
         for entry in added { start(entry) }
@@ -398,60 +396,37 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
         workID: Int,
         localWorkID: UUID,
         pathByKey: [String: (relativePath: String, trackID: String)]
-    ) -> [MovedFileRecord]? {
-        let files = FileManager.default
-        let entriesSnapshot = entries
-        var movedEntries: [MovedFileRecord] = []
+    ) -> [FileMove]? {
+        var updatedEntries = entries
+        var moves: [FileMove] = []
         for index in entries.indices where entries[index].workID == workID {
-            guard let mapped = pathByKey[entries[index].key],
-                  mapped.relativePath != entries[index].relativePath else { continue }
-            let oldURL = fileURL(for: entries[index])
-            let newURL = filesDirectory(for: localWorkID).appendingPathComponent(mapped.relativePath)
-            if files.fileExists(atPath: oldURL.path) {
-                do {
-                    try files.createDirectory(at: newURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    var backupURL: URL?
-                    if files.fileExists(atPath: newURL.path), !Self.isSameFile(oldURL, newURL) {
-                        let backup = newURL.deletingLastPathComponent()
-                            .appendingPathComponent(".backup-\(UUID().uuidString)-\(newURL.lastPathComponent)")
-                        try files.moveItem(at: newURL, to: backup)
-                        backupURL = backup
-                    }
-                    do {
-                        try files.moveItem(at: oldURL, to: newURL)
-                    } catch {
-                        if let backupURL, files.fileExists(atPath: backupURL.path) {
-                            do {
-                                try files.moveItem(at: backupURL, to: newURL)
-                            } catch let restoreError {
-                                LocalWorkLibrary.logger.error("恢复目标文件备份失败（\(backupURL.lastPathComponent, privacy: .public)）：\(restoreError.localizedDescription, privacy: .public)")
-                            }
-                        }
-                        throw error
-                    }
-                    movedEntries.append(MovedFileRecord(oldURL: oldURL, newURL: newURL, backupURL: backupURL))
-                } catch {
-                    Self.rollbackMovedFiles(movedEntries)
-                    entries = entriesSnapshot
-                    message = "保存下载目录失败：\(error.localizedDescription)"
-                    return nil
-                }
-            }
-            entries[index] = DownloadEntry(
-                id: entries[index].id,
-                key: entries[index].key,
-                workID: entries[index].workID,
+            let entry = entries[index]
+            guard let mapped = pathByKey[entry.key],
+                  mapped.relativePath != entry.relativePath else { continue }
+            let destination = filesDirectory(for: localWorkID).appendingPathComponent(mapped.relativePath)
+            moves.append((fileURL(for: entry), destination))
+            updatedEntries[index] = DownloadEntry(
+                id: entry.id,
+                key: entry.key,
+                workID: entry.workID,
                 localWorkID: localWorkID,
                 trackID: mapped.trackID,
-                track: entries[index].track,
+                track: entry.track,
                 relativePath: mapped.relativePath,
-                state: entries[index].state,
-                received: entries[index].received,
-                expected: entries[index].expected,
-                error: entries[index].error
+                state: entry.state,
+                received: entry.received,
+                expected: entry.expected,
+                error: entry.error
             )
         }
-        return movedEntries
+        do {
+            let completed = try Self.moveFiles(moves)
+            entries = updatedEntries
+            return completed
+        } catch {
+            message = "保存下载目录失败：\(error.localizedDescription)"
+            return nil
+        }
     }
 
     private func appendNewDownloadEntries(

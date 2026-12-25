@@ -2547,7 +2547,7 @@ private actor StubMultimodalEngine: MultimodalSubtitleProviding {
         context: AISubtitleWorkContext,
         checkpoint: AISubtitleChunkCheckpoint?,
         skipNextChunk: Bool,
-        onStageDetail: @escaping @Sendable (String?) -> Void,
+        onStageDetail: @escaping @MainActor @Sendable (String?) -> Void,
         onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
@@ -2778,7 +2778,7 @@ private actor FailingMultimodalStub: MultimodalSubtitleProviding {
         context: AISubtitleWorkContext,
         checkpoint: AISubtitleChunkCheckpoint?,
         skipNextChunk: Bool,
-        onStageDetail: @escaping @Sendable (String?) -> Void,
+        onStageDetail: @escaping @MainActor @Sendable (String?) -> Void,
         onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {
@@ -2817,7 +2817,7 @@ private actor ContextCapturingMultimodalStub: MultimodalSubtitleProviding {
         context: AISubtitleWorkContext,
         checkpoint: AISubtitleChunkCheckpoint?,
         skipNextChunk: Bool,
-        onStageDetail: @escaping @Sendable (String?) -> Void,
+        onStageDetail: @escaping @MainActor @Sendable (String?) -> Void,
         onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {

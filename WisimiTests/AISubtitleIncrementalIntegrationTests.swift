@@ -150,11 +150,10 @@ struct AISubtitleIncrementalIntegrationTests {
         let detail = try #require(await engine.stageHandler)
         store.activeJobID = UUID()
         detail("过期进度")
-        await Task.yield()
         #expect(store.jobs.first?.stageDetail == job.stageDetail)
         store.activeJobID = job.id
         detail("正在对齐")
-        try await waitUntil { store.jobs.first?.stageDetail == "正在对齐" }
+        #expect(store.jobs.first?.stageDetail == "正在对齐")
 
         // Finalize with alignment shift and VTT round-trip (fresh UUIDs): narration STILL stays uninterrupted.
         await engine.releaseFinalize(finalLines: [
@@ -466,7 +465,7 @@ struct AISubtitleIncrementalIntegrationTests {
 }
 
 private actor SteppedMultimodalEngine: MultimodalSubtitleProviding {
-    private(set) var stageHandler: (@Sendable (String?) -> Void)?
+    private(set) var stageHandler: (@MainActor @Sendable (String?) -> Void)?
     private let steps: [([SubtitleLine], TimeInterval)]
     private var stepWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
     private var stepWaiterOrder: [UUID] = []
@@ -561,7 +560,7 @@ private actor SteppedMultimodalEngine: MultimodalSubtitleProviding {
         context _: AISubtitleWorkContext,
         checkpoint _: AISubtitleChunkCheckpoint?,
         skipNextChunk _: Bool,
-        onStageDetail: @escaping @Sendable (String?) -> Void,
+        onStageDetail: @escaping @MainActor @Sendable (String?) -> Void,
         onCheckpoint: @escaping @Sendable (AISubtitleChunkCheckpoint) async throws -> Void,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> [SubtitleLine] {

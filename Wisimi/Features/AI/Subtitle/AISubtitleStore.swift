@@ -83,7 +83,6 @@ final class AISubtitleStore {
     @ObservationIgnored var resumeReadinessTask: Task<Void, Never>?
     @ObservationIgnored var activeRunID: UUID?
     @ObservationIgnored var activeJobID: UUID?
-    @ObservationIgnored var activeStageDetailSequence: UInt64 = 0
     @ObservationIgnored var didSuspendCurrentRun = false
     @ObservationIgnored var livePreviewEntries: [UUID: PreviewCacheEntry] = [:]
     @ObservationIgnored var pendingTranslationSources: [UUID: [SubtitleLine]] = [:]

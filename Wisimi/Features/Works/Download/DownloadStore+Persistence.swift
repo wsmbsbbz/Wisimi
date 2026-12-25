@@ -404,56 +404,49 @@ extension DownloadStore {
         }
     }
 
-    struct MovedFileRecord {
-        let oldURL: URL
-        let newURL: URL
-        let backupURL: URL?
-    }
+    typealias FileMove = (source: URL, destination: URL)
 
-    static func rollbackMovedFiles(_ movedEntries: [MovedFileRecord]) {
+    static func moveFiles(_ moves: [FileMove]) throws -> [FileMove] {
         let files = FileManager.default
-        for moved in movedEntries.reversed() {
-            if files.fileExists(atPath: moved.newURL.path) {
-                do {
-                    try files.moveItem(at: moved.newURL, to: moved.oldURL)
-                } catch {
-                    LocalWorkLibrary.logger.error("回滚下载文件移动失败（\(moved.newURL.lastPathComponent, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
-                }
+        var pending: [FileMove] = []
+        for move in moves {
+            var isDirectory: ObjCBool = false
+            guard files.fileExists(atPath: move.source.path, isDirectory: &isDirectory) else {
+                if files.fileExists(atPath: move.destination.path) { throw CocoaError(.fileWriteFileExists) }
+                continue
             }
-            if let backupURL = moved.backupURL, files.fileExists(atPath: backupURL.path) {
-                do {
-                    try files.moveItem(at: backupURL, to: moved.newURL)
-                } catch {
-                    LocalWorkLibrary.logger.error("回滚下载文件备份失败（\(backupURL.lastPathComponent, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
-                }
-            }
+            guard !isDirectory.boolValue else { throw POSIXError(.EISDIR) }
+            try files.createDirectory(at: move.destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            pending.append(move)
         }
-    }
 
-    static func cleanupBackupFiles(_ movedEntries: [MovedFileRecord]) {
-        let files = FileManager.default
-        for moved in movedEntries {
-            if let backupURL = moved.backupURL, files.fileExists(atPath: backupURL.path) {
-                do {
-                    try files.removeItem(at: backupURL)
-                } catch {
-                    LocalWorkLibrary.logger.warning("清理下载备份文件失败（\(backupURL.lastPathComponent, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
-                }
-            }
-        }
-    }
-
-    static func isSameFile(_ lhs: URL, _ rhs: URL) -> Bool {
-        if lhs.standardizedFileURL == rhs.standardizedFileURL { return true }
+        var completed: [FileMove] = []
         do {
-            let lhsID = try lhs.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
-            let rhsID = try rhs.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
-            if let lhsID, let rhsID {
-                return lhsID.isEqual(rhsID)
+            for index in pending.indices {
+                let source = pending[index].source
+                let temporary = source.deletingLastPathComponent().appendingPathComponent(".move-\(UUID())")
+                try files.moveItem(at: source, to: temporary)
+                completed.append((source, temporary))
+                pending[index].source = temporary
             }
+            for move in pending {
+                try files.moveItem(at: move.source, to: move.destination)
+                completed.append(move)
+            }
+            return completed
         } catch {
-            LocalWorkLibrary.logger.debug("比较文件标识失败：\(error.localizedDescription, privacy: .public)")
+            rollbackMovedFiles(completed)
+            throw error
         }
-        return false
+    }
+
+    static func rollbackMovedFiles(_ moves: [FileMove]) {
+        for move in moves.reversed() {
+            do {
+                try FileManager.default.moveItem(at: move.destination, to: move.source)
+            } catch {
+                LocalWorkLibrary.logger.error("回滚下载文件移动失败（\(move.destination.lastPathComponent, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 }
