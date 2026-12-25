@@ -169,6 +169,7 @@ struct PlayerControls: View {
                         .frame(width: 44, height: 44)
                         .contentShape(.rect)
                 }
+                .disabled(player.currentTrack == nil)
                 .accessibilityLabel("上一曲")
 
                 Button {
@@ -204,6 +205,7 @@ struct PlayerControls: View {
                         .frame(width: 44, height: 44)
                         .contentShape(.rect)
                 }
+                .disabled(player.currentTrack == nil)
                 .accessibilityLabel("下一曲")
             }
 

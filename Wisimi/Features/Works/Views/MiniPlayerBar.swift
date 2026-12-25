@@ -9,8 +9,7 @@ struct MiniPlayerBar: View {
         HStack(spacing: 10) {
             Button(action: openPlayer) {
                 HStack(spacing: 10) {
-                    CoverImage(url: player.coverURL, cornerRadius: 6, size: CGSize(width: 42, height: 42),
-                               placeholderWhenMissing: player.workReference?.localID != nil)
+                    CoverImage(url: player.coverURL, cornerRadius: 6, size: CGSize(width: 42, height: 42))
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(player.currentTrack?.title ?? "未播放")

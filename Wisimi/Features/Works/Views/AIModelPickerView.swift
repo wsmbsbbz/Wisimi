@@ -385,11 +385,12 @@ struct AISubtitleAdvancedSettingsView: View {
     @ViewBuilder
     private var customEndpointModelSections: some View {
         Section {
-            TextField("音频听译 Model ID（默认 \(AISubtitlePreferences.defaultCustomOpenAIMultimodalModelID)）",
+            TextField("默认 \(AISubtitlePreferences.defaultCustomOpenAIMultimodalModelID)",
                       text: $preferences.customOpenAIMultimodalModelID)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(.subheadline.monospaced())
+                .accessibilityLabel("音频听译 Model ID")
 
             NavigationLink {
                 AIModelPickerView(
@@ -406,15 +407,16 @@ struct AISubtitleAdvancedSettingsView: View {
         } header: {
             Text("音频听译模型")
         } footer: {
-            Text("支持 /v1/chat/completions（input_audio）或 /v1/responses 协议（可在服务商配置中切换接口协议）；不支持音频输入的端点请改用「本地离线识别 + 云端文本翻译」。")
+            Text("支持 /v1/chat/completions（input_audio）；不支持音频输入的端点请改用「本地离线识别 + 云端文本翻译」。")
         }
 
         Section {
-            TextField("文本翻译 Model ID（默认 \(AISubtitlePreferences.defaultCustomOpenAITranslationModelID)）",
+            TextField("默认 \(AISubtitlePreferences.defaultCustomOpenAITranslationModelID)",
                       text: $preferences.customOpenAITranslationModelID)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .font(.subheadline.monospaced())
+                .accessibilityLabel("文本翻译 Model ID")
 
             NavigationLink {
                 AIModelPickerView(
@@ -431,7 +433,7 @@ struct AISubtitleAdvancedSettingsView: View {
         } header: {
             Text("文本字幕翻译模型")
         } footer: {
-            Text("兼容标准 /chat/completions 与 /responses 文本模型（如 deepseek-chat、qwen-plus、gpt-4o-mini）。")
+            Text("兼容标准 /v1/chat/completions 文本模型（如 deepseek-chat、qwen-plus、gpt-4o-mini）。")
         }
     }
 }

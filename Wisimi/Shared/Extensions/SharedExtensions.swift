@@ -211,6 +211,16 @@ extension Optional where Wrapped == Double {
     }
 }
 
+extension Int64 {
+    nonisolated var formattedFileSize: String {
+        guard self > 0 else { return "0 KB" }
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false
+        return formatter.string(fromByteCount: self)
+    }
+}
+
 nonisolated extension Error {
     var userFacingMessage: String {
         if self is DecodingError { return "服务器返回的数据无法识别，请稍后重试" }

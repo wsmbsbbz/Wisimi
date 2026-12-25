@@ -304,7 +304,7 @@ struct TrackBrowserView: View {
             .font(.subheadline)
 
             if onlineWork != nil {
-                Text("已选 \(selectedFiles.count) 个文件 · \(ByteCountFormatter.string(fromByteCount: selectedFiles.reduce(0) { $0 + Int64($1.size ?? 0) }, countStyle: .file))\(selectedFiles.contains { $0.size == nil } ? "（部分大小未知）" : "")")
+                Text("已选 \(selectedFiles.count) 个文件 · \(selectedFiles.reduce(Int64(0)) { $0 + Int64($1.size ?? 0) }.formattedFileSize)\(selectedFiles.contains { $0.size == nil } ? "（部分大小未知）" : "")")
                     .font(.caption).foregroundStyle(.secondary)
                 Button {
                     guard let onlineWork, !selectedFiles.isEmpty else { return }
@@ -321,7 +321,7 @@ struct TrackBrowserView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(selectedFiles.isEmpty || !downloads.isReady)
             } else if downloadManagedWorkID != nil {
-                Text("已选 \(selectedEntries.count) 个文件 · \(ByteCountFormatter.string(fromByteCount: selectedEntries.reduce(0) { $0 + max($1.received, 0) }, countStyle: .file))")
+                Text("已选 \(selectedEntries.count) 个文件 · \(selectedEntries.reduce(Int64(0)) { $0 + max($1.received, 0) }.formattedFileSize)")
                     .font(.caption).foregroundStyle(.secondary)
                 Button(role: .destructive) {
                     onDeleteEntries?(selectedEntries)

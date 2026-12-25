@@ -4,6 +4,7 @@ import WisimiCore
 struct PlayerQueueSheet: View {
     let player: WorkAudioPlayer
     @Environment(\.dismiss) private var dismiss
+    @State private var editMode: EditMode = .inactive
 
     var body: some View {
         NavigationStack {
@@ -65,23 +66,35 @@ struct PlayerQueueSheet: View {
             }
             .navigationTitle("播放列表（\(player.queueItems.count)）")
             .navigationBarTitleDisplayMode(.inline)
+            .environment(\.editMode, $editMode)
+            .onChange(of: player.queueItems.isEmpty) { _, isEmpty in
+                if isEmpty {
+                    editMode = .inactive
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if !player.queueItems.isEmpty {
-                        EditButton()
+                        Button(editMode.isEditing ? "完成" : "编辑") {
+                            withAnimation {
+                                editMode = editMode.isEditing ? .inactive : .active
+                            }
+                        }
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 12) {
-                        Button {
-                            player.cycleRepeatMode()
-                        } label: {
-                            Image(systemName: player.repeatMode.systemImageName)
-                                .foregroundStyle(player.repeatMode == .singleTrack ? Color.accentColor : .primary)
-                        }
-                        .accessibilityLabel("循环模式：\(player.repeatMode.displayName)")
+                if !editMode.isEditing {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        HStack(spacing: 12) {
+                            Button {
+                                player.cycleRepeatMode()
+                            } label: {
+                                Image(systemName: player.repeatMode.systemImageName)
+                                    .foregroundStyle(player.repeatMode == .singleTrack ? Color.accentColor : .primary)
+                            }
+                            .accessibilityLabel("循环模式：\(player.repeatMode.displayName)")
 
-                        Button("完成") { dismiss() }
+                            Button("完成") { dismiss() }
+                        }
                     }
                 }
             }

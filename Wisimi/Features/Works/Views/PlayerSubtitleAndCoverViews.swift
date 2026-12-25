@@ -47,8 +47,7 @@ struct PlayerCoverContent: View {
                     CoverImage(
                         url: player.coverURL,
                         cornerRadius: 20,
-                        size: coverSize,
-                        placeholderWhenMissing: player.workReference?.localID != nil
+                        size: coverSize
                     )
                     .shadow(color: .black.opacity(0.14), radius: 18, y: 8)
                 }
