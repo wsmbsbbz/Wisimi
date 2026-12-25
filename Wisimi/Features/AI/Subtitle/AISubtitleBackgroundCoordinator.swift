@@ -112,8 +112,20 @@ protocol AISubtitleBackgroundExecuting: AnyObject {
 
 @MainActor
 final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
-    private final class BackgroundTaskIDHolder: @unchecked Sendable {
-        var id: UIBackgroundTaskIdentifier = .invalid
+    private final class BackgroundTaskIDHolder: Sendable {
+        private let id = OSAllocatedUnfairLock<UIBackgroundTaskIdentifier>(initialState: .invalid)
+
+        func set(_ newID: UIBackgroundTaskIdentifier) {
+            id.withLock { $0 = newID }
+        }
+
+        func take() -> UIBackgroundTaskIdentifier {
+            id.withLock { current in
+                let value = current
+                current = .invalid
+                return value
+            }
+        }
     }
 
     private nonisolated static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "AISubtitleBackground")
@@ -127,7 +139,7 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
     private var currentFraction = 0.0
     private var isRunActive = false
     private var activeRunToken: UUID?
-    private var uiBackgroundTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var activeBackgroundTaskHolder: BackgroundTaskIDHolder?
     private var onExpire: (@MainActor () -> Void)?
     private var isAudioPlaybackActive: (@MainActor () -> Bool)?
     private var shouldSuspendOnExpire: (@MainActor () -> Bool)?
@@ -172,7 +184,7 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
         guard isRunActive,
               let runToken = activeRunToken,
               activeContinuedTask == nil,
-              uiBackgroundTaskID == .invalid,
+              activeBackgroundTaskHolder == nil,
               UIApplication.shared.applicationState != .active else {
             return
         }
@@ -248,21 +260,23 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
     private func startUIBackgroundGraceTask(for runToken: UUID) {
         endUIBackgroundTask()
         let holder = BackgroundTaskIDHolder()
-        holder.id = UIApplication.shared.beginBackgroundTask(withName: "WisimiAISubtitle") { [weak self] in
+        activeBackgroundTaskHolder = holder
+        let taskID = UIApplication.shared.beginBackgroundTask(withName: "WisimiAISubtitle") { [weak self] in
             Task { @MainActor [weak self] in
-                let expiredID = holder.id
                 guard let self else {
+                    let expiredID = holder.take()
                     if expiredID != .invalid {
                         UIApplication.shared.endBackgroundTask(expiredID)
                     }
                     return
                 }
                 guard self.isRunActive, self.activeRunToken == runToken else {
+                    let expiredID = holder.take()
+                    if self.activeBackgroundTaskHolder === holder {
+                        self.activeBackgroundTaskHolder = nil
+                    }
                     if expiredID != .invalid {
                         UIApplication.shared.endBackgroundTask(expiredID)
-                        if self.uiBackgroundTaskID == expiredID {
-                            self.uiBackgroundTaskID = .invalid
-                        }
                     }
                     return
                 }
@@ -280,13 +294,14 @@ final class IOSAISubtitleBackgroundExecutor: AISubtitleBackgroundExecuting {
                 expire?()
             }
         }
-        uiBackgroundTaskID = holder.id
+        holder.set(taskID)
     }
 
     private func endUIBackgroundTask() {
-        guard uiBackgroundTaskID != .invalid else { return }
-        let id = uiBackgroundTaskID
-        uiBackgroundTaskID = .invalid
+        guard let holder = activeBackgroundTaskHolder else { return }
+        activeBackgroundTaskHolder = nil
+        let id = holder.take()
+        guard id != .invalid else { return }
         UIApplication.shared.endBackgroundTask(id)
     }
 

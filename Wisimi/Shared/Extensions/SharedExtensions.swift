@@ -18,7 +18,7 @@ extension Data {
 
 extension Double {
     nonisolated var formattedDuration: String {
-        guard isFinite else { return "0m 0s" }
+        guard isFinite, self >= 0, self < Double(Int.max) - 1 else { return "0m 0s" }
         let totalSeconds = Int(rounded())
         let hours = totalSeconds / 3600
         let minutes = totalSeconds % 3600 / 60

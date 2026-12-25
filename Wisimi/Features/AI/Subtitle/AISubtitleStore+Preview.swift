@@ -116,6 +116,9 @@ extension AISubtitleStore {
               job(withID: jobID)?.status.isActive == true else {
             return
         }
+        if let existing = livePreviewEntries[jobID]?.snapshot, existing.sequence > snapshot.sequence {
+            return
+        }
         if let stageDetail {
             updateJob(jobID) { current in
                 if current.status == .transcribing || current.status == .translating {

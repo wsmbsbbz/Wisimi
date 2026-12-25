@@ -1,4 +1,5 @@
 import Foundation
+import os
 import OSLog
 import WisimiCore
 
@@ -89,7 +90,12 @@ extension AISubtitleStore {
         }
 
         guard let initial = job(withID: id) else { return }
-        var failedRequest: String?
+        var acknowledgedRequestKey: String?
+        defer {
+            if let acknowledgedRequestKey {
+                BackgroundAIRequestTransport.shared.acknowledgeDelivery(for: acknowledgedRequestKey)
+            }
+        }
         do {
             try writeQueue()
             try Task.checkCancellation()
@@ -140,6 +146,7 @@ extension AISubtitleStore {
             )
             switch disposition {
             case .suspendForSystem:
+                acknowledgedRequestKey = failure?.key
                 AISubtitleQueueReducer.suspendJobForSystem(id: id, in: &jobs)
                 if transient, job(withID: id)?.pauseReason == .systemSuspended,
                    isAudioPlaybackActiveProvider?() == true || backgroundExecutor.hasContinuedTask {
@@ -149,7 +156,7 @@ extension AISubtitleStore {
                     resumeSystemSuspended()
                 }
             case .fail(let message):
-                failedRequest = failure?.key
+                acknowledgedRequestKey = failure?.key
                 updateJob(id) {
                     $0.status = .failed
                     $0.stageDetail = nil
@@ -160,7 +167,6 @@ extension AISubtitleStore {
         }
         do {
             try writeQueue()
-            if let failedRequest { BackgroundAIRequestTransport.shared.acknowledgeDelivery(for: failedRequest) }
         } catch {
             noticeMessage = error.localizedDescription
         }
@@ -220,6 +226,8 @@ extension AISubtitleStore {
         let runID = activeRunID
         let skipNextChunk = job.skipIndex == completed
         let projector = CloudPreviewProjector()
+        activeStageDetailSequence = 0
+        let stageCounter = OSAllocatedUnfairLock<UInt64>(initialState: 0)
         return try await multimodalEngine.generateSubtitles(
             audioURL: audioURL,
             language: job.sourceLanguage,
@@ -229,29 +237,52 @@ extension AISubtitleStore {
             checkpoint: checkpoint,
             skipNextChunk: skipNextChunk,
             onStageDetail: { [weak self] detail in
+                let stageSeq = stageCounter.withLock { value in
+                    value &+= 1
+                    return value
+                }
                 Task { @MainActor [weak self] in
-                    guard self?.activeRunID == runID else { return }
-                    self?.updateJob(id) { current in
+                    guard let self,
+                          self.activeRunID == runID,
+                          self.activeJobID == id,
+                          stageSeq >= self.activeStageDetailSequence else { return }
+                    self.activeStageDetailSequence = stageSeq
+                    self.updateJob(id) { current in
                         if current.status == .transcribing || current.status == .translating {
                             current.stageDetail = detail
                         }
                     }
-                    self?.syncBackgroundProgress()
+                    self.syncBackgroundProgress()
                 }
             },
             onCheckpoint: { [weak self, storage] updated in
                 try await storage.saveChunkCheckpoint(updated, for: localWorkID, trackKey: trackKey)
                 Self.logDebug("OpenRouter 听译分片进度：\(updated.completedChunkCount)/\(updated.totalChunkCount)，累计 \(updated.accumulatedLines.count) 条")
+                let checkpointStageSeq = stageCounter.withLock { value in
+                    value &+= 1
+                    return value
+                }
                 let sequence = await MainActor.run { [weak self] in self?.nextPreviewSequence() ?? 0 }
                 let snapshot = await projector.project(checkpoint: updated, job: job, sequence: sequence)
                 let stageDetail = "已完成 \(updated.completedChunkCount)/\(updated.totalChunkCount) 片 · 已出 \(snapshot.lines.count) 条"
                 await MainActor.run { [weak self] in
-                    self?.publishLivePreview(snapshot, jobID: id, runID: runID, stageDetail: stageDetail)
+                    guard let self else { return }
+                    if self.activeRunID == runID,
+                       self.activeJobID == id,
+                       checkpointStageSeq >= self.activeStageDetailSequence {
+                        self.activeStageDetailSequence = checkpointStageSeq
+                    }
+                    self.publishLivePreview(
+                        snapshot,
+                        jobID: id,
+                        runID: runID,
+                        stageDetail: checkpointStageSeq >= self.activeStageDetailSequence ? stageDetail : nil
+                    )
                 }
             },
             onProgress: { [weak self] fraction in
                 Task { @MainActor [weak self] in
-                    guard self?.activeRunID == runID else { return }
+                    guard self?.activeRunID == runID, self?.activeJobID == id else { return }
                     self?.updateJob(id) { current in
                         if current.status == .transcribing || current.status == .translating {
                             current.progress = max(current.progress, min(0.98, fraction))
@@ -328,7 +359,7 @@ extension AISubtitleStore {
             },
             onProgress: { [weak self] fraction in
                 Task { @MainActor [weak self] in
-                    guard self?.activeRunID == runID else { return }
+                    guard self?.activeRunID == runID, self?.activeJobID == id else { return }
                     self?.updateJob(id) { current in
                         if current.status == .transcribing {
                             current.progress = max(current.progress, fraction * weight)
@@ -427,7 +458,7 @@ extension AISubtitleStore {
             },
             onProgress: { [weak self] fraction in
                 Task { @MainActor [weak self] in
-                    guard self?.activeRunID == runID else { return }
+                    guard self?.activeRunID == runID, self?.activeJobID == id else { return }
                     self?.updateJob(id) { current in
                         if current.status == .translating {
                             let mapped = startProgress + fraction * (0.98 - startProgress)

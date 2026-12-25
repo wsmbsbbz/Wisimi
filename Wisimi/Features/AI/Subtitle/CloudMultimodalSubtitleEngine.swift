@@ -475,8 +475,9 @@ nonisolated final class CloudMultimodalSubtitleEngine: MultimodalSubtitleProvidi
             let cues = try OpenAICompatibleAudioWireAdapter.parseResponse(data: data, expectTranslation: translateToChinese)
             Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) cues=\(cues.count)")
             return cues
-        } catch MultimodalParseFailure.blocked {
+        } catch MultimodalParseFailure.blocked(let reason) {
             await transport.clearCachedResponse(for: taskKey)
+            Self.logDiagnostic("chunk=\(chunkIndex)/\(totalChunks) model=\(modelID) m4aBytes=\(chunkByteCount) status=\(http.statusCode) blocked=\(reason)")
             throw SubtitleRefusal(index: chunkIndex - 1, message: "模型拒绝处理第 \(chunkIndex)/\(totalChunks) 片，请切换模型重试或跳过此段")
         } catch let error as AISubtitleError {
             await transport.clearCachedResponse(for: taskKey)

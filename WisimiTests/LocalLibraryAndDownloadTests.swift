@@ -1024,4 +1024,28 @@ struct LocalLibraryAndDownloadTests {
         let reloadedManifest = try JSONDecoder().decode(LocalWorkManifest.self, from: Data(contentsOf: indexURL))
         #expect(reloadedManifest.entry.byteCount == 8192)
     }
+
+    @Test func mergeScannedAINodesPreservesConcurrentDownloadTracks() {
+        let track1 = TrackNode(type: "audio", title: "01.mp3", hash: "t1", duration: 1, children: nil,
+                               mediaStreamUrl: nil, mediaDownloadUrl: nil, size: 10)
+        let concurrentTrack2 = TrackNode(type: "audio", title: "02.mp3", hash: "t2", duration: 1, children: nil,
+                                         mediaStreamUrl: nil, mediaDownloadUrl: nil, size: 20)
+        let staleAI = TrackNode(type: "text", title: "01.ai.ja.vtt", hash: "01.ai.ja.vtt", duration: nil, children: nil,
+                                mediaStreamUrl: nil, mediaDownloadUrl: nil, size: 5)
+        let freshAI = TrackNode(type: "text", title: "01.ai.zh.vtt", hash: "01.ai.zh.vtt", duration: nil, children: nil,
+                                mediaStreamUrl: nil, mediaDownloadUrl: nil, size: 8)
+        let freshTracks = [track1, concurrentTrack2, staleAI]
+        var changed = false
+        let merged = LocalWorkLibrary.mergeScannedAINodes(
+            ["": [freshAI]],
+            into: freshTracks,
+            prefix: "",
+            changed: &changed
+        )
+        #expect(changed)
+        #expect(merged.contains(where: { $0.title == "01.mp3" }))
+        #expect(merged.contains(where: { $0.title == "02.mp3" }))
+        #expect(merged.contains(where: { $0.title == "01.ai.zh.vtt" }))
+        #expect(!merged.contains(where: { $0.title == "01.ai.ja.vtt" }))
+    }
 }

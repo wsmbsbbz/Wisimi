@@ -182,6 +182,7 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
     func clearCachedResponse(for taskKey: String) async {
         state.withLock { _ = $0.undelivered.removeValue(forKey: taskKey) }
         Self.removeFileIfExists(cachedResponseURL(for: taskKey))
+        Self.removeFileIfExists(pendingResponseURL(for: taskKey))
     }
 
     func send(_ request: URLRequest, taskKey: String) async throws -> (Data, URLResponse) {
@@ -281,6 +282,7 @@ nonisolated final class BackgroundAIRequestTransport: NSObject, AIRequestTranspo
             let msg = "检测到重复上传，停止任务 \(task.taskIdentifier)"
             Self.logger.error("\(msg, privacy: .public)")
             DiagnosticLogService.shared.record(level: .error, category: "BackgroundAIRequestTransport", message: msg)
+            state.withLock { _ = $0.cancelledTaskIDs.insert(task.taskIdentifier) }
             task.cancel()
         }
     }

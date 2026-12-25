@@ -70,7 +70,12 @@ extension LocalWorkLibrary {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             try encoder.encode(merged).write(to: jsonURL, options: .atomic)
-            try persistUpdatedEntry(entry.updating(metadata: merged, needsDLsiteSync: false, warning: nil))
+            try mutateEntry(id: entry.id) { fresh in
+                var latestMerged = merged
+                latestMerged.duration = latestMerged.duration ?? fresh.metadata.duration
+                latestMerged.cover = fresh.metadata.cover ?? latestMerged.cover
+                return fresh.updating(metadata: latestMerged, needsDLsiteSync: false, warning: nil)
+            }
             return true
         } catch DLsiteMetadataError.notFound {
             guard files.fileExists(atPath: workDirectory(entry.id).path) else { return false }
@@ -86,7 +91,9 @@ extension LocalWorkLibrary {
 
     private func clearPendingDLsiteSync(for entry: LocalWorkEntry, context: String) {
         do {
-            try persistUpdatedEntry(entry.updating(metadata: entry.metadata, needsDLsiteSync: false, warning: entry.metadataWarning))
+            try mutateEntry(id: entry.id) { fresh in
+                fresh.updating(metadata: fresh.metadata, needsDLsiteSync: false, warning: fresh.metadataWarning)
+            }
         } catch {
             Self.logger.error("清除 DLsite 同步标记失败（\(context, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
         }

@@ -403,4 +403,57 @@ extension DownloadStore {
             return keepingKeys.contains(Self.key(for: node, workID: workID)) ? node : nil
         }
     }
+
+    struct MovedFileRecord {
+        let oldURL: URL
+        let newURL: URL
+        let backupURL: URL?
+    }
+
+    static func rollbackMovedFiles(_ movedEntries: [MovedFileRecord]) {
+        let files = FileManager.default
+        for moved in movedEntries.reversed() {
+            if files.fileExists(atPath: moved.newURL.path) {
+                do {
+                    try files.moveItem(at: moved.newURL, to: moved.oldURL)
+                } catch {
+                    LocalWorkLibrary.logger.error("回滚下载文件移动失败（\(moved.newURL.lastPathComponent, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+                }
+            }
+            if let backupURL = moved.backupURL, files.fileExists(atPath: backupURL.path) {
+                do {
+                    try files.moveItem(at: backupURL, to: moved.newURL)
+                } catch {
+                    LocalWorkLibrary.logger.error("回滚下载文件备份失败（\(backupURL.lastPathComponent, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+                }
+            }
+        }
+    }
+
+    static func cleanupBackupFiles(_ movedEntries: [MovedFileRecord]) {
+        let files = FileManager.default
+        for moved in movedEntries {
+            if let backupURL = moved.backupURL, files.fileExists(atPath: backupURL.path) {
+                do {
+                    try files.removeItem(at: backupURL)
+                } catch {
+                    LocalWorkLibrary.logger.warning("清理下载备份文件失败（\(backupURL.lastPathComponent, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+                }
+            }
+        }
+    }
+
+    static func isSameFile(_ lhs: URL, _ rhs: URL) -> Bool {
+        if lhs.standardizedFileURL == rhs.standardizedFileURL { return true }
+        do {
+            let lhsID = try lhs.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+            let rhsID = try rhs.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier
+            if let lhsID, let rhsID {
+                return lhsID.isEqual(rhsID)
+            }
+        } catch {
+            LocalWorkLibrary.logger.debug("比较文件标识失败：\(error.localizedDescription, privacy: .public)")
+        }
+        return false
+    }
 }

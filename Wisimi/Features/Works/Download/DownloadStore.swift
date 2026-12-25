@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 import WisimiCore
 
 struct DownloadEntry: DownloadQueueItem, Codable, Identifiable {
@@ -207,9 +208,7 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
         works.append(saved)
 
         guard persist(localWorkIDs: [localWorkID]) else {
-            for moved in movedEntries.reversed() {
-                try? FileManager.default.moveItem(at: moved.newURL, to: moved.oldURL)
-            }
+            Self.rollbackMovedFiles(movedEntries)
             entries = oldEntries
             works = oldWorks
             if existingWork == nil {
@@ -217,6 +216,7 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
             }
             return false
         }
+        Self.cleanupBackupFiles(movedEntries)
         message = nil
         notifyCatalogChanged()
         for entry in added { start(entry) }
@@ -398,23 +398,41 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
         workID: Int,
         localWorkID: UUID,
         pathByKey: [String: (relativePath: String, trackID: String)]
-    ) -> [(oldURL: URL, newURL: URL)]? {
-        var movedEntries: [(oldURL: URL, newURL: URL)] = []
+    ) -> [MovedFileRecord]? {
+        let files = FileManager.default
+        let entriesSnapshot = entries
+        var movedEntries: [MovedFileRecord] = []
         for index in entries.indices where entries[index].workID == workID {
             guard let mapped = pathByKey[entries[index].key],
                   mapped.relativePath != entries[index].relativePath else { continue }
             let oldURL = fileURL(for: entries[index])
             let newURL = filesDirectory(for: localWorkID).appendingPathComponent(mapped.relativePath)
-            if FileManager.default.fileExists(atPath: oldURL.path) {
+            if files.fileExists(atPath: oldURL.path) {
                 do {
-                    try FileManager.default.createDirectory(at: newURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    if FileManager.default.fileExists(atPath: newURL.path) {
-                        _ = try FileManager.default.replaceItemAt(newURL, withItemAt: oldURL)
-                    } else {
-                        try FileManager.default.moveItem(at: oldURL, to: newURL)
+                    try files.createDirectory(at: newURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    var backupURL: URL?
+                    if files.fileExists(atPath: newURL.path), !Self.isSameFile(oldURL, newURL) {
+                        let backup = newURL.deletingLastPathComponent()
+                            .appendingPathComponent(".backup-\(UUID().uuidString)-\(newURL.lastPathComponent)")
+                        try files.moveItem(at: newURL, to: backup)
+                        backupURL = backup
                     }
-                    movedEntries.append((oldURL, newURL))
+                    do {
+                        try files.moveItem(at: oldURL, to: newURL)
+                    } catch {
+                        if let backupURL, files.fileExists(atPath: backupURL.path) {
+                            do {
+                                try files.moveItem(at: backupURL, to: newURL)
+                            } catch let restoreError {
+                                LocalWorkLibrary.logger.error("恢复目标文件备份失败（\(backupURL.lastPathComponent, privacy: .public)）：\(restoreError.localizedDescription, privacy: .public)")
+                            }
+                        }
+                        throw error
+                    }
+                    movedEntries.append(MovedFileRecord(oldURL: oldURL, newURL: newURL, backupURL: backupURL))
                 } catch {
+                    Self.rollbackMovedFiles(movedEntries)
+                    entries = entriesSnapshot
                     message = "保存下载目录失败：\(error.localizedDescription)"
                     return nil
                 }
