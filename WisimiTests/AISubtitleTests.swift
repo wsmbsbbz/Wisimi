@@ -1080,6 +1080,45 @@ struct AISubtitleTests {
         await account.verifyAndSave(providerID: .customOpenAI, baseURLString: "https://api.example.com/v1", candidateToken: "bad")
         if case .invalid(let msg) = account.validationState { #expect(msg.contains("超时")) } else { Issue.record("Expected timeout message") }
 
+        // Corrupt config file falls back cleanly to defaults
+        try Data("{corrupt".utf8).write(to: configURL)
+        let recovered = AIProviderAccountStore(
+            credentialStore: credentialStore,
+            session: session,
+            configURL: configURL
+        )
+        #expect(recovered.activeProviderID == .openRouter)
+        #expect(recovered.customBaseURLString.isEmpty)
+        #expect(recovered.profile(for: .customOpenAI).baseURL.host == "unconfigured.invalid")
+
+        // Missing OpenRouter token reports invalid state before hitting network
+        await recovered.verifyAndSave(providerID: .openRouter, candidateToken: nil)
+        if case .invalid(let msg) = recovered.validationState {
+            #expect(msg.contains("API Key"))
+        } else {
+            Issue.record("Expected missing API key error")
+        }
+
+        // OpenRouter empty-summary KeyInfo + 401/500/invalid-JSON/network errors
+        #expect(AIProviderKeyInfo(limit: 10, limitRemaining: nil, usage: nil, isFreeTier: false).summaryText == "Key 验证通过")
+        AISubtitleHTTPStub.respond = { _ in (401, "{}") }
+        await recovered.verifyAndSave(providerID: .openRouter, candidateToken: "sk-or-bad")
+        if case .invalid(let msg) = recovered.validationState { #expect(msg.contains("无效")) } else { Issue.record("Expected invalid on OpenRouter 401") }
+        AISubtitleHTTPStub.respond = { _ in (503, "{}") }
+        await recovered.verifyAndSave(providerID: .openRouter, candidateToken: "sk-or-bad")
+        if case .invalid(let msg) = recovered.validationState { #expect(msg.contains("503")) } else { Issue.record("Expected 503 on OpenRouter server error") }
+        AISubtitleHTTPStub.respond = { _ in (200, "not-json") }
+        await recovered.verifyAndSave(providerID: .openRouter, candidateToken: "sk-or-bad")
+        if case .invalid(let msg) = recovered.validationState { #expect(msg.contains("异常")) } else { Issue.record("Expected invalidResponse on malformed JSON") }
+        AISubtitleHTTPStub.respond = { _ in throw URLError(.notConnectedToInternet) }
+        await recovered.verifyAndSave(providerID: .openRouter, candidateToken: "sk-or-bad")
+        if case .invalid(let msg) = recovered.validationState { #expect(msg.contains("网络")) } else { Issue.record("Expected network error") }
+
+        // Custom OpenAI is not considered configured when baseURL is invalid despite saved key
+        try credentialStore.save("sk-custom-orphan", for: .customOpenAI)
+        #expect(!recovered.isConfigured(for: .customOpenAI))
+        try credentialStore.delete(for: .customOpenAI)
+
         account.removeToken(for: .openRouter)
         #expect(!account.isConfigured(for: .openRouter))
         #expect(account.validationState == .idle)
