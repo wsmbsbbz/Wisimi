@@ -626,7 +626,7 @@ struct AISubtitleTests {
         )
 
         try await waitUntil {
-            store.jobs.first?.status == .completed
+            store.jobs.first?.status == .completed && !updatedEvents.isEmpty
         }
 
         #expect(updatedEvents.count == 1)
