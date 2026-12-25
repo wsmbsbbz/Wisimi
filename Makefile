@@ -1,4 +1,4 @@
-.PHONY: test test-app build-release ci lint snap snap-suite smoke-device pull-crash release
+.PHONY: test test-app test-app-local build-release ci lint snap snap-suite smoke-device pull-crash release
 
 PYTHON ?= python3
 SCREEN ?= player
@@ -38,6 +38,14 @@ test-app:
 		CODE_SIGNING_REQUIRED=NO \
 		CODE_SIGN_IDENTITY=""; \
 	$(PYTHON) scripts/check-coverage.py "$(TEST_RESULT)" --spm-codecov "$$SPM_CODECOV"
+
+test-app-local:
+	@set -euo pipefail; \
+	APP_CODECOV=".build/coverage/WisimiApp.json"; \
+	swift test --package-path Packages/WisimiCore --enable-code-coverage; \
+	SPM_CODECOV="$$(swift test --package-path Packages/WisimiCore --show-codecov-path)"; \
+	$(PYTHON) scripts/run-app-tests.py --derived-data "$(DERIVED_TEST)" --sim-device "$(SIM_DEVICE)" --output "$$APP_CODECOV"; \
+	$(PYTHON) scripts/check-coverage.py --app-codecov "$$APP_CODECOV" --spm-codecov "$$SPM_CODECOV"
 
 build-release:
 	xcodebuild build \
