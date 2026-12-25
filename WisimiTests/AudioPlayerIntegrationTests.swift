@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import MediaPlayer
 import Testing
+import UIKit
 @testable import Wisimi
 import WisimiCore
 
@@ -536,6 +537,213 @@ struct AudioPlayerIntegrationTests {
         #expect(player.currentIndex == 1)
         #expect(player.playbackState.wantsPlayback)
         player.pauseCurrent()
+    }
+
+    @Test func duplicateSessionInactivePreservesResumptionFlag() async throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
+
+        player.handleAudioSessionDidBecomeInactive(source: "system", interruptionReason: "default")
+        #expect(player.playbackState == .paused)
+        #expect(!player.isAudioSessionActive)
+        #expect(player.wasPlayingBeforeInterruption)
+
+        // A second deactivation while already paused must not overwrite the resumption intent.
+        player.handleAudioSessionDidBecomeInactive(source: "system", interruptionReason: "default")
+        #expect(player.wasPlayingBeforeInterruption)
+
+        player.handleAudioSessionResumption(shouldResume: true)
+        #expect(player.playbackState.wantsPlayback)
+        #expect(!player.wasPlayingBeforeInterruption)
+        player.pauseCurrent(reason: "testCleanup")
+    }
+
+    @Test func zeroPositionLoadSkipsRedundantExactSeek() throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+
+        player.loadCurrent(siblings: player.queue, autoPlay: true, resumePosition: 0)
+        #expect(!player.isSeekingPlayer)
+        player.pauseCurrent(reason: "testCleanup")
+
+        player.loadCurrent(siblings: player.queue, autoPlay: false, resumePosition: 5)
+        #expect(player.isSeekingPlayer)
+    }
+
+    @Test func playbackKeepAliveLifecycleAndExpiration() async throws {
+        final class Recorder: @unchecked Sendable {
+            var nextToken: PlaybackKeepAliveController.Token = 1
+            var begun: [PlaybackKeepAliveController.Token] = []
+            var ended: [PlaybackKeepAliveController.Token] = []
+            var expireHandlers: [(@MainActor () -> Void)] = []
+        }
+
+        let recorder = Recorder()
+        let player = Self.makePlayer()
+        player.keepAliveController = PlaybackKeepAliveController(
+            begin: { _, onExpire in
+                let token = recorder.nextToken
+                recorder.nextToken += 1
+                recorder.begun.append(token)
+                recorder.expireHandlers.append(onExpire)
+                return token
+            },
+            end: { token in
+                recorder.ended.append(token)
+            }
+        )
+
+        // Idempotent begin and double-end safety.
+        player.beginPlaybackKeepAlive(reason: "first")
+        player.beginPlaybackKeepAlive(reason: "second")
+        #expect(recorder.begun == [1])
+        player.endPlaybackKeepAlive()
+        player.endPlaybackKeepAlive()
+        #expect(recorder.ended == [1])
+        #expect(player.keepAliveHandle == nil)
+
+        // Expiration handler cleans up exactly once.
+        player.beginPlaybackKeepAlive(reason: "expiring")
+        #expect(recorder.begun == [1, 2])
+        recorder.expireHandlers.last?()
+        recorder.expireHandlers.last?()
+        #expect(recorder.ended == [1, 2])
+        #expect(player.keepAliveHandle == nil)
+
+        // Playback transition starts keep-alive and releases it once playing.
+        try player.prepareDebugPlayback()
+        player.loadCurrent(siblings: player.queue, autoPlay: true)
+        #expect(recorder.begun.count == 3)
+        try await waitUntil { player.playbackState == .playing }
+        #expect(player.keepAliveHandle == nil)
+        #expect(recorder.ended == recorder.begun)
+        player.pauseCurrent(reason: "testCleanup")
+    }
+
+    @Test func autoAdvanceReusesActiveSessionAndPreservesRate() async throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.setRepeatMode(.sequential)
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
+        player.isAudioSessionActive = true
+        player.updateNowPlaying()
+        #expect(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Int == 1)
+
+        player.trackDidEnd()
+        #expect(player.currentIndex == 1)
+        #expect(player.playbackState.wantsPlayback)
+        #expect(!player.isActivatingAudioSession)
+        #expect(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Int == 1)
+
+        // Duration refresh while still preparing during auto-advance must preserve rate=1.
+        player.updatePlaybackProgress(duration: 120, state: .preparing)
+        player.syncProgress()
+        #expect(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Int == 1)
+        player.pauseCurrent(reason: "testCleanup")
+    }
+
+    @Test func mediaServicesResetReloadsItemAndResumes() async throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
+        player.seek(to: 3)
+        let previousItem = try #require(player.player.currentItem)
+
+        player.handleMediaServicesWereReset()
+        #expect(player.player.currentItem !== previousItem)
+        #expect(player.playbackState.wantsPlayback)
+        #expect(abs(player.position - 3) < 0.5)
+        player.pauseCurrent(reason: "testCleanup")
+    }
+
+    @Test func stallRecoveryRetriesReloadsAndTimesOut() async throws {
+        let player = Self.makePlayer()
+        player.stallRecoveryDelays = [.milliseconds(40), .milliseconds(40), .milliseconds(40)]
+        let loader = NeverFinishingResourceLoader()
+        defer { withExtendedLifetime(loader) {} }
+        player.makePlayerItem = { url in
+            let asset = AVURLAsset(url: url)
+            asset.resourceLoader.setDelegate(loader, queue: .main)
+            return AVPlayerItem(asset: asset)
+        }
+
+        let streamJSON = #"[{"type":"audio","title":"stream.mp3","hash":"stall-stream","mediaStreamUrl":"wisimi-stall://track.mp3"}]"#
+        let streamQueue = try JSONDecoder().decode([TrackNode].self, from: Data(streamJSON.utf8))
+        player.setDebugMetadata(queue: streamQueue, currentIndex: 0)
+        player.loadCurrent(siblings: streamQueue, autoPlay: true)
+        let initialItem = try #require(player.player.currentItem)
+        NotificationCenter.default.post(name: AVPlayerItem.playbackStalledNotification, object: initialItem)
+        // Repeated stall notifications must not starve/reset the pending timer.
+        NotificationCenter.default.post(name: AVPlayerItem.playbackStalledNotification, object: initialItem)
+
+        try await waitUntil { player.stallRecoveryAttempt == 1 }
+        try await waitUntil { player.stallRecoveryAttempt == 2 && player.player.currentItem !== initialItem }
+        try await waitUntil { player.playbackState == .paused && player.playbackError == "网络缓冲超时，请检查网络后重试" }
+    }
+
+    @Test func rateDidChangeHandlesSetRateFailedAndAppBackgrounded() async throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
+        player.isAudioSessionActive = true
+
+        player.player.pause()
+        player.handleRateDidChange(reason: .appBackgrounded)
+        #expect(player.playbackState.wantsPlayback)
+        #expect(player.appBackgroundedRecoveryAttempt == 1)
+        #expect(player.player.rate > 0)
+
+        player.player.pause()
+        player.handleRateDidChange(reason: .appBackgrounded)
+        #expect(player.appBackgroundedRecoveryAttempt == 2)
+
+        // Third appBackgrounded pause exhausts recovery bound and stops with retryable error.
+        player.player.pause()
+        player.handleRateDidChange(reason: .appBackgrounded)
+        #expect(player.playbackState == .paused)
+        #expect(player.playbackError == "后台播放被系统暂停，请重试")
+
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
+        player.player.pause()
+        player.handleRateDidChange(reason: .setRateFailed)
+        #expect(player.playbackState == .paused)
+        #expect(player.playbackError == "无法继续播放，请重试")
+    }
+
+    @Test func videoSurfaceLifecycleDetachesAndReattachesOnBackgroundNotifications() async throws {
+        let player = Self.makePlayer()
+        try await player.prepareDebugVideoPlayback()
+        let surface = VideoSurfaceView()
+        surface.setBoundPlayer(player.player)
+        #expect(surface.playerLayer.player === player.player)
+
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        #expect(surface.playerLayer.player == nil)
+
+        NotificationCenter.default.post(name: UIApplication.willEnterForegroundNotification, object: nil)
+        #expect(surface.playerLayer.player === player.player)
+
+        surface.stopObservingLifecycle()
+        NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        #expect(surface.playerLayer.player === player.player)
+    }
+}
+
+private final class NeverFinishingResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
+    private var pendingRequests: [AVAssetResourceLoadingRequest] = []
+
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest
+    ) -> Bool {
+        pendingRequests.append(loadingRequest)
+        return true
     }
 }
 
