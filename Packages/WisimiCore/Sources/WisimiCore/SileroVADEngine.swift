@@ -63,6 +63,7 @@ public enum SileroVADEngine {
         let scan = Task.detached(priority: .utility) {
             let session = SileroVADSession(weights: weights)
             var frameBuffer = [Float](repeating: 0, count: windowSampleCount)
+            var scratchSamples: [Float] = []
             var frameFill = 0
             var totalDecodedSamples = 0
             var lastPercent = 0
@@ -71,28 +72,7 @@ public enum SileroVADEngine {
             while !Task.isCancelled {
                 guard let sampleBuffer = box.output.copyNextSampleBuffer() else { break }
                 guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { continue }
-                var lengthAtOffset = 0
-                var totalLength = 0
-                var dataPointer: UnsafeMutablePointer<Int8>?
-                let status = CMBlockBufferGetDataPointer(
-                    blockBuffer,
-                    atOffset: 0,
-                    lengthAtOffsetOut: &lengthAtOffset,
-                    totalLengthOut: &totalLength,
-                    dataPointerOut: &dataPointer
-                )
-                guard status == kCMBlockBufferNoErr, let dataPointer, totalLength >= 4 else { continue }
-                let count = totalLength / 4
-                totalDecodedSamples += count
-                if loadedDuration.isFinite, loadedDuration > 0 {
-                    let percent = Int(min(1, Double(totalDecodedSamples) / sampleRate / loadedDuration) * 100)
-                    if percent > lastPercent {
-                        lastPercent = percent
-                        onProgress(Double(percent) / 100)
-                    }
-                }
-
-                try dataPointer.withMemoryRebound(to: Float.self, capacity: count) { ptr in
+                let decodedCount = try withFloatSamples(from: blockBuffer, scratch: &scratchSamples) { ptr, count in
                     var offset = 0
                     while offset < count {
                         let copyCount = min(windowSampleCount - frameFill, count - offset)
@@ -108,16 +88,26 @@ public enum SileroVADEngine {
                             frameFill = 0
                         }
                     }
+                    return count
+                }
+                guard let count = decodedCount else { continue }
+                totalDecodedSamples += count
+                if loadedDuration.isFinite, loadedDuration > 0 {
+                    let percent = Int(min(1, Double(totalDecodedSamples) / sampleRate / loadedDuration) * 100)
+                    if percent > lastPercent {
+                        lastPercent = percent
+                        onProgress(Double(percent) / 100)
+                    }
                 }
             }
 
             if Task.isCancelled {
                 box.reader.cancelReading()
-                throw CancellationError()
             }
-            if box.reader.status == .failed {
-                throw AISubtitleError.audioExtractionFailed
-            }
+            try PCMReaderBox.validateReaderCompletion(
+                isCancelled: Task.isCancelled,
+                status: box.reader.status
+            )
 
             if frameFill > 0 {
                 for i in frameFill..<windowSampleCount {
@@ -148,6 +138,48 @@ public enum SileroVADEngine {
             try await scan.value
         } onCancel: {
             scan.cancel()
+        }
+    }
+
+    static func withFloatSamples<R>(
+        from blockBuffer: CMBlockBuffer,
+        scratch: inout [Float],
+        _ body: (UnsafePointer<Float>, Int) throws -> R
+    ) rethrows -> R? {
+        var lengthAtOffset = 0
+        var totalLength = 0
+        var dataPointer: UnsafeMutablePointer<Int8>?
+        let status = CMBlockBufferGetDataPointer(
+            blockBuffer,
+            atOffset: 0,
+            lengthAtOffsetOut: &lengthAtOffset,
+            totalLengthOut: &totalLength,
+            dataPointerOut: &dataPointer
+        )
+        guard status == kCMBlockBufferNoErr, totalLength >= MemoryLayout<Float>.size else { return nil }
+        let sampleCount = totalLength / MemoryLayout<Float>.size
+        let alignedByteCount = sampleCount * MemoryLayout<Float>.size
+        if let dataPointer, lengthAtOffset >= alignedByteCount {
+            return try dataPointer.withMemoryRebound(to: Float.self, capacity: sampleCount) { ptr in
+                try body(ptr, sampleCount)
+            }
+        }
+        if scratch.count < sampleCount {
+            scratch = [Float](repeating: 0, count: sampleCount)
+        }
+        let copyStatus = scratch.withUnsafeMutableBytes { rawBuffer -> OSStatus in
+            guard let destination = rawBuffer.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
+            return CMBlockBufferCopyDataBytes(
+                blockBuffer,
+                atOffset: 0,
+                dataLength: alignedByteCount,
+                destination: destination
+            )
+        }
+        guard copyStatus == kCMBlockBufferNoErr else { return nil }
+        return try scratch.withUnsafeBufferPointer { buffer in
+            guard let baseAddress = buffer.baseAddress else { return nil }
+            return try body(baseAddress, sampleCount)
         }
     }
 

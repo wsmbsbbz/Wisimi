@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreMedia
 import Foundation
 import Testing
 @testable import WisimiCore
@@ -248,5 +249,73 @@ struct WisimiCoreTests {
         let rendered = VTTWriter.render(dangerous)
         #expect(rendered.contains("good"))
         #expect(!rendered.contains("bad"))
+    }
+
+    @Test func sileroVADReadsNonContiguousBlockBufferAndValidatesReaderCompletion() throws {
+        var blockBufferOut: CMBlockBuffer?
+        let status = CMBlockBufferCreateEmpty(
+            allocator: kCFAllocatorDefault,
+            capacity: 0,
+            flags: 0,
+            blockBufferOut: &blockBufferOut
+        )
+        #expect(status == kCMBlockBufferNoErr)
+        let blockBuffer = try #require(blockBufferOut)
+
+        let firstSamples: [Float] = [0.25, -0.5]
+        let secondSamples: [Float] = [0.75, -1.0, 0.5]
+        for chunk in [firstSamples, secondSamples] {
+            let byteCount = chunk.count * MemoryLayout<Float>.size
+            let mem = try #require(malloc(byteCount))
+            chunk.withUnsafeBytes { raw in
+                if let src = raw.baseAddress { mem.copyMemory(from: src, byteCount: byteCount) }
+            }
+            let appendStatus = CMBlockBufferAppendMemoryBlock(
+                blockBuffer,
+                memoryBlock: mem,
+                length: byteCount,
+                blockAllocator: kCFAllocatorMalloc,
+                customBlockSource: nil,
+                offsetToData: 0,
+                dataLength: byteCount,
+                flags: 0
+            )
+            #expect(appendStatus == kCMBlockBufferNoErr)
+        }
+
+        // Verify the fixture really is non-contiguous (lengthAtOffset < totalLength).
+        var lengthAtOffset = 0
+        var totalLength = 0
+        var ptr: UnsafeMutablePointer<Int8>?
+        let probe = CMBlockBufferGetDataPointer(
+            blockBuffer,
+            atOffset: 0,
+            lengthAtOffsetOut: &lengthAtOffset,
+            totalLengthOut: &totalLength,
+            dataPointerOut: &ptr
+        )
+        #expect(probe == kCMBlockBufferNoErr)
+        #expect(lengthAtOffset < totalLength)
+
+        var scratch: [Float] = []
+        let extracted: [Float]? = SileroVADEngine.withFloatSamples(from: blockBuffer, scratch: &scratch) { base, count in
+            Array(UnsafeBufferPointer(start: base, count: count))
+        }
+        #expect(extracted == firstSamples + secondSamples)
+
+        // Reader completion validation covers .completed, .cancelled, and non-completed failures.
+        try PCMReaderBox.validateReaderCompletion(isCancelled: false, status: .completed)
+        #expect(throws: CancellationError.self) {
+            try PCMReaderBox.validateReaderCompletion(isCancelled: true, status: .reading)
+        }
+        #expect(throws: CancellationError.self) {
+            try PCMReaderBox.validateReaderCompletion(isCancelled: false, status: .cancelled)
+        }
+        #expect(throws: AISubtitleError.audioExtractionFailed) {
+            try PCMReaderBox.validateReaderCompletion(isCancelled: false, status: .failed)
+        }
+        #expect(throws: AISubtitleError.audioExtractionFailed) {
+            try PCMReaderBox.validateReaderCompletion(isCancelled: false, status: .reading)
+        }
     }
 }

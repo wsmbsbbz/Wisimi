@@ -252,8 +252,9 @@ public enum AcousticChunker {
                 box.setContinuation(continuation)
                 let queue = DispatchQueue(label: "wisimi.aisubtitle.m4a-encoder")
                 box.input.requestMediaDataWhenReady(on: queue) {
-                    while box.input.isReadyForMoreMediaData {
+                    while !box.isFinished && box.input.isReadyForMoreMediaData {
                         if let sampleBuffer = box.output.copyNextSampleBuffer() {
+                            guard !box.isFinished else { return }
                             let timestamp = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
                             box.ensureSessionStarted(with: timestamp)
                             let fraction = (timestamp.seconds - window.startOffset) / max(0.1, window.duration)
@@ -263,10 +264,22 @@ public enum AcousticChunker {
                                 return
                             }
                         } else {
+                            guard !box.isFinished else { return }
+                            do {
+                                try PCMReaderBox.validateReaderCompletion(
+                                    isCancelled: false,
+                                    status: box.reader.status
+                                )
+                            } catch {
+                                box.fail(with: error)
+                                return
+                            }
                             box.ensureSessionStarted(with: box.fallbackStartTime)
+                            guard !box.isFinished else { return }
                             box.input.markAsFinished()
                             box.writer.finishWriting {
-                                if box.writer.status == .completed {
+                                guard !box.isFinished else { return }
+                                if box.reader.status == .completed && box.writer.status == .completed {
                                     box.succeed()
                                 } else {
                                     box.fail(with: AISubtitleError.audioExtractionFailed)
@@ -342,6 +355,12 @@ private final class ChunkTranscodeBox: @unchecked Sendable {
     }
 
     private var lastPercent = 0
+
+    var isFinished: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return finished
+    }
 
     func reportProgress(_ fraction: Double, to report: (Double) -> Void) {
         guard fraction.isFinite else { return }

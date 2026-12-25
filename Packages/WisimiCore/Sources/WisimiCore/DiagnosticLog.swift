@@ -46,7 +46,12 @@ public enum DiagnosticRedactor {
             pattern: #"(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+"#,
             template: "$1\(redactedToken)"
         ),
-        // Explicit API key headers (supports optional quotes)
+        // Explicit quoted API key headers (may contain whitespace or escaped quotes)
+        Rule(
+            pattern: #"(?i)\b(x-api-key|api-key)(\s*[:=]\s*["'])(?:[^"'\\]|\\.)+(["'])"#,
+            template: "$1$2\(redactedToken)$3"
+        ),
+        // Explicit unquoted API key headers
         Rule(
             pattern: #"(?i)\b(x-api-key|api-key)\s*[:=]\s*["']?[^\s"',;\r\n]+"#,
             template: "$1: \(redactedToken)"
