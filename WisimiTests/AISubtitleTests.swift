@@ -334,8 +334,15 @@ struct AISubtitleTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
     }
 
-    @Test func cancellationAsErrorArrivesDiscardsPendingResponse() async throws {
-        let transport = CancellingTransport()
+    @Test(arguments: [200, 500])
+    func cancellationOnDeliveryKeepsOnlyReusableResponses(status: Int) async throws {
+        let root = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = CancellingTransport(
+            cache: BackgroundAIRequestTransport(cacheDirectory: root),
+            status: status,
+            body: Data(try Self.chatCompletionJSON(content: #"[{"i":0,"t":"你好"}]"#, finishReason: "stop").utf8)
+        )
         let engine = CloudTranslationEngine(transport: transport) {
             try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "stub")
         }
@@ -346,7 +353,9 @@ struct AISubtitleTests {
             )
         }
         await #expect(throws: CancellationError.self) { try await attempt.value }
-        #expect(await transport.discardedError)
+        let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        #expect(!files.contains { $0.hasSuffix(".pending.json") })
+        #expect(files.contains { $0.hasSuffix(".resp.json") } == (status == 200))
     }
 
     @Test func middleRefusalResumesAfterOnlyTheRefusedLine() async throws {
@@ -2842,17 +2851,24 @@ private actor EndpointBox {
     }
 }
 
-private actor CancellingTransport: AIRequestTransport {
-    private var pending: String?
-    private(set) var discardedError = false
+nonisolated private struct CancellingTransport: AIRequestTransport {
+    let cache: BackgroundAIRequestTransport
+    let status: Int
+    let body: Data
 
     func send(_ request: URLRequest, taskKey: String) async throws -> (Data, URLResponse) {
-        pending = taskKey
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+        cache.appendReceivedData(body, forTaskID: 1)
+        cache.handleCompletedTask(taskID: 1, taskDescription: "\(taskKey):\(UUID())", response: response, error: nil)
         withUnsafeCurrentTask { $0?.cancel() }
-        return (Data(), HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!)
+        return (body, response)
     }
 
     func clearCachedResponse(for taskKey: String) async {
-        discardedError = taskKey == pending
+        await cache.clearCachedResponse(for: taskKey)
+    }
+
+    func acknowledgeDelivery(for key: String) {
+        cache.acknowledgeDelivery(for: key)
     }
 }

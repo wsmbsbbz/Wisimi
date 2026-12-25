@@ -40,6 +40,13 @@ struct DiagnosticLogTests {
         #expect(!redacted.contains("escaped-tok"))
     }
 
+    @Test func redactsPrefixedAuthorizationAndTruncatedCredentials() {
+        let header = DiagnosticRedactor.redact(#"HTTP_AUTHORIZATION="Basic QWxhZGRpbjpUb2tlbg==""#)
+        #expect(!header.contains("QWxhZGRpbjpUb2tlbg=="))
+        let truncated = DiagnosticRedactor.redact(#"x-api-key="raw-secret\"#)
+        #expect(!truncated.contains("raw-secret"))
+    }
+
     @Test("Redacts quoted API key headers containing whitespace")
     func redactsQuotedAPIKeyWithSpaces() {
         let raw = """

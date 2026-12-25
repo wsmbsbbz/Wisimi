@@ -889,7 +889,7 @@ struct LocalLibraryAndDownloadTests {
     }
 
     enum Relocation: CaseIterable {
-        case blockedParent, occupiedFile, occupiedDirectory, swap, swapWithManifestFailure
+        case blockedParent, occupiedFile, occupiedDirectory, swap, swapWithManifestFailure, swapWithMissingFile
     }
 
     @Test(arguments: Relocation.allCases)
@@ -907,7 +907,7 @@ struct LocalLibraryAndDownloadTests {
         let fileA = dirA.appendingPathComponent("01.mp3")
         let fileB = dirB.appendingPathComponent("01.mp3")
         try Data("audio-a".utf8).write(to: fileA)
-        try Data("audio-b".utf8).write(to: fileB)
+        if scenario != .swapWithMissingFile { try Data("audio-b".utf8).write(to: fileB) }
 
         let work = try JSONDecoder().decode(
             WorkDetail.self,
@@ -925,7 +925,7 @@ struct LocalLibraryAndDownloadTests {
         let entryB = DownloadEntry(
             id: UUID(), key: DownloadStore.key(for: trackB, workID: 88),
             workID: 88, localWorkID: localID, trackID: "hb",
-            track: trackB, relativePath: "b/01.mp3", state: .completed, received: 7, expected: 7
+            track: trackB, relativePath: "b/01.mp3", state: scenario == .swapWithMissingFile ? .failed : .completed, received: 7, expected: 7
         )
         func tree(_ folderA: String, _ folderB: String) -> [TrackNode] {
             [
@@ -972,9 +972,13 @@ struct LocalLibraryAndDownloadTests {
             try FileManager.default.removeItem(at: indexURL)
             try FileManager.default.createDirectory(at: indexURL, withIntermediateDirectories: false)
             #expect(!store.enqueue([], work: work, tracks: tree("b", "a")))
-        case .swap:
+        case .swap, .swapWithMissingFile:
             #expect(store.enqueue([], work: work, tracks: tree("b", "a")))
-            #expect(try Data(contentsOf: fileA) == Data("audio-b".utf8))
+            if scenario == .swap {
+                #expect(try Data(contentsOf: fileA) == Data("audio-b".utf8))
+            } else {
+                #expect(!FileManager.default.fileExists(atPath: fileA.path))
+            }
             #expect(try Data(contentsOf: fileB) == Data("audio-a".utf8))
             let saved = try JSONDecoder().decode(LocalWorkManifest.self, from: Data(contentsOf: indexURL))
             #expect(saved.downloadRecord?.entries.first { $0.trackID == "ha" }?.relativePath == "b/01.mp3")
