@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Foundation
 import WisimiCore
 
@@ -10,6 +11,47 @@ enum NarrationState: Equatable {
 }
 
 extension WorkAudioPlayer {
+    struct NarrationSkipInputKey: Equatable {
+        let localWorkID: UUID?
+        let trackID: String
+        let source: SubtitleSourceKind
+        let subtitleRevision: UInt64
+        let modelID: String
+        let credentialKey: String
+    }
+
+    func observePlayerAndSettings() {
+        playerStatusCancellable = player.publisher(for: \.timeControlStatus)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                Task { @MainActor in self.syncProgress() }
+            }
+        narrationSettingsObserverID = narrationSettings.addChangeObserver { [weak self] change in
+            guard let self else { return }
+            switch change {
+            case .volume(let volume):
+                self.narrationPlayer.volume = Float(volume)
+            case .isEnabled(let isEnabled):
+                self.setIsNarrationEnabledValue(isEnabled)
+                if isEnabled {
+                    self.setNarrationState(.enabled)
+                    self.syncNarration()
+                    self.prefetchUpcomingNarration()
+                } else {
+                    self.cancelInFlightNarrationSkipIfNeeded()
+                    self.stopNarration(clearLast: true)
+                    self.cancelPrefetchTasks()
+                    self.synthesis.reset()
+                    self.setNarrationState(.off)
+                }
+            case .isAIFilterEnabled(let enabled):
+                self.handleNarrationAIFilterChanged(enabled)
+            case .configuration:
+                self.reloadNarrationConfiguration()
+            }
+        }
+    }
+
     func setNarrationEnabled(_ enabled: Bool) {
         narrationSettings.isEnabled = enabled
     }
@@ -23,10 +65,110 @@ extension WorkAudioPlayer {
             && activeSubtitlePreview?.isLineAwaitingTranslation(subtitle) == true
     }
 
+    func isSubtitleSkippedByAIFilter(at index: Int) -> Bool {
+        narrationSettings.isAIFilterEnabled
+            && !isDisplayingActivePreview
+            && narrationSkipFingerprint != nil
+            && narrationSkippedIndices.contains(index)
+    }
+
+    func resetNarrationSkipState() {
+        narrationSkipTask?.cancel()
+        narrationSkipTask = nil
+        narrationSkipGeneration &+= 1
+        narrationSkipInputKey = nil
+        narrationSkipFingerprint = nil
+        narrationSkippedIndices = []
+    }
+
+    private func cancelInFlightNarrationSkipIfNeeded() {
+        guard narrationSkipTask != nil else { return }
+        narrationSkipTask?.cancel()
+        narrationSkipTask = nil
+        narrationSkipGeneration &+= 1
+        narrationSkipInputKey = nil
+    }
+
+    func handleNarrationAIFilterChanged(_ enabled: Bool) {
+        if enabled {
+            scheduleNarrationSkipIfNeeded()
+        } else {
+            resetNarrationSkipState()
+            syncNarration()
+            prefetchUpcomingNarration()
+        }
+    }
+
+    func scheduleNarrationSkipIfNeeded() {
+        guard narrationSettings.isEnabled,
+              narrationSettings.isAIFilterEnabled,
+              !isDisplayingActivePreview,
+              !subtitles.isEmpty,
+              let currentTrack else { return }
+
+        let modelID = narrationSkipModelProvider()
+        let credentialKey = narrationSkipCredentialKeyProvider()
+        let localWorkID = workReference?.localID
+        let inputKey = NarrationSkipInputKey(
+            localWorkID: localWorkID,
+            trackID: currentTrack.id,
+            source: activeSubtitleSource,
+            subtitleRevision: subtitleRevision,
+            modelID: modelID,
+            credentialKey: credentialKey
+        )
+        guard narrationSkipInputKey != inputKey else { return }
+
+        let narrationLines = NarrationSkipFingerprint.narrationLines(for: subtitles)
+        let fingerprint = NarrationSkipFingerprint.compute(
+            narrationLines: narrationLines,
+            modelID: modelID
+        )
+        narrationSkipInputKey = inputKey
+        if narrationSkipFingerprint != fingerprint {
+            narrationSkipFingerprint = fingerprint
+            narrationSkippedIndices = []
+        }
+        narrationSkipTask?.cancel()
+        narrationSkipGeneration &+= 1
+        let expectedGeneration = narrationSkipGeneration
+        let prioritizedLineIndex = currentSubtitleIndex
+        let store = narrationSkipStore
+
+        narrationSkipTask = Task { [weak self] in
+            _ = await store.classify(
+                narrationLines: narrationLines,
+                fingerprint: fingerprint,
+                localWorkID: localWorkID,
+                modelID: modelID,
+                prioritizedLineIndex: prioritizedLineIndex,
+                credentialKey: inputKey.credentialKey
+            ) { [weak self] updatedSkipped in
+                guard let self,
+                      !Task.isCancelled,
+                      self.narrationSkipGeneration == expectedGeneration,
+                      self.narrationSkipFingerprint == fingerprint,
+                      self.narrationSettings.isEnabled,
+                      self.narrationSettings.isAIFilterEnabled,
+                      !self.isDisplayingActivePreview else { return }
+                self.narrationSkippedIndices = updatedSkipped
+                self.reconcilePrefetchTasks()
+                if let idx = self.currentSubtitleIndex, updatedSkipped.contains(idx) {
+                    self.syncNarration()
+                }
+            }
+            guard let self, self.narrationSkipGeneration == expectedGeneration else { return }
+            self.narrationSkipTask = nil
+        }
+    }
+
     func syncNarration() {
         guard narrationSettings.isEnabled, playbackState == .playing, let currentTrack else {
             stopNarration(clearLast: false)
             return
+        }
+        if !isDisplayingActivePreview {
+            scheduleNarrationSkipIfNeeded()
         }
         guard let currentSubtitleIndex, subtitles.indices.contains(currentSubtitleIndex) else {
             if lastNarrationID != nil,
@@ -41,6 +183,20 @@ extension WorkAudioPlayer {
 
         let subtitle = subtitles[currentSubtitleIndex]
         if isSubtitleAwaitingTranslation(subtitle) {
+            stopNarration(clearLast: true)
+            setNarrationState(.enabled)
+            return
+        }
+        if isSubtitleSkippedByAIFilter(at: currentSubtitleIndex) {
+            let skipKey = "\(currentTrack.id)|\(subtitle.id)|aiSkip"
+            if lastSkippedNarrationKey != skipKey {
+                lastSkippedNarrationKey = skipKey
+                DiagnosticLogService.shared.record(
+                    level: .debug,
+                    category: "TTSNarration",
+                    message: "skipByAIFilter index=\(currentSubtitleIndex)"
+                )
+            }
             stopNarration(clearLast: true)
             setNarrationState(.enabled)
             return
@@ -127,6 +283,7 @@ extension WorkAudioPlayer {
 
     func prefetchNarration(at index: Int) {
         guard subtitles.indices.contains(index) else { return }
+        guard !isSubtitleSkippedByAIFilter(at: index) else { return }
         let subtitle = subtitles[index]
         guard !isSubtitleAwaitingTranslation(subtitle) else { return }
         let text = subtitle.narrationText
@@ -166,7 +323,10 @@ extension WorkAudioPlayer {
 
         var validKeys = Set<PrefetchKey>()
         validKeys.reserveCapacity(trackedIDs.count)
-        for subtitle in subtitles where trackedIDs.contains(subtitle.id) && !isSubtitleAwaitingTranslation(subtitle) {
+        for (index, subtitle) in subtitles.enumerated()
+            where trackedIDs.contains(subtitle.id)
+            && !isSubtitleAwaitingTranslation(subtitle)
+            && !isSubtitleSkippedByAIFilter(at: index) {
             let text = subtitle.narrationText
             guard !text.isEmpty else { continue }
             let request = narrationSettings.synthesisRequest(text: text)
@@ -220,6 +380,7 @@ extension WorkAudioPlayer {
         guard let currentTrack,
               let currentSubtitleIndex,
               subtitles.indices.contains(currentSubtitleIndex) else { return nil }
+        guard !isSubtitleSkippedByAIFilter(at: currentSubtitleIndex) else { return nil }
         let subtitle = subtitles[currentSubtitleIndex]
         guard !isSubtitleAwaitingTranslation(subtitle) else { return nil }
         let text = subtitle.narrationText
@@ -229,6 +390,7 @@ extension WorkAudioPlayer {
     }
 
     func reloadNarrationConfiguration() {
+        resetNarrationSkipState()
         stopNarration(clearLast: true)
         cancelPrefetchTasks()
         synthesis.reset()

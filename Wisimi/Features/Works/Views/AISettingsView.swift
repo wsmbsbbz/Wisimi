@@ -85,11 +85,14 @@ private struct AINarrationSettingsSection: View {
     var body: some View {
         Section {
             Toggle("开启 AI 语音旁白", isOn: $settings.isEnabled)
+            if settings.isEnabled {
+                Toggle("AI 过滤拟声词", isOn: $settings.isAIFilterEnabled)
+            }
         } header: {
             Text("AI 语音旁白")
         } footer: {
             Text(settings.isEnabled
-                 ? "播放带字幕音频时预生成接下来 5 条旁白，使用免费 Edge 晓晓。"
+                 ? "播放带字幕音频时预生成接下来 5 条旁白，使用免费 Edge 晓晓。开启过滤后复用文本翻译模型按整轨缓存跳过拟声词；未配置 Key 或失败时照常朗读。"
                  : "开启后可在播放带中文字幕的作品时叠加 AI 语音旁白。")
         }
 

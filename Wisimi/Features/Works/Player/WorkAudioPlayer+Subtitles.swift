@@ -8,6 +8,74 @@ extension WorkAudioPlayer {
             && activeSubtitlePreview.map { !$0.lines.isEmpty } == true
     }
 
+    func loadSubtitlesForCurrentTrack(
+        track: TrackNode,
+        siblings: [TrackNode],
+        localWorkID: UUID?,
+        expectedGeneration: UInt64
+    ) async {
+        let lines = await subtitleController.load(track: track, siblings: siblings, localWorkID: localWorkID)
+        guard !Task.isCancelled,
+              subtitleLoadGeneration == expectedGeneration,
+              currentTrack?.id == track.id else { return }
+
+        let willDisplayActivePreview = subtitleController.activeSource == .aiGenerated
+            && subtitleController.previewSnapshot.map { !$0.lines.isEmpty } == true
+        var preloadedSkip: (
+            modelID: String,
+            credentialKey: String,
+            fingerprint: String,
+            skippedIndices: Set<Int>
+        )?
+        if narrationSettings.isAIFilterEnabled, !willDisplayActivePreview, !lines.isEmpty {
+            let modelID = narrationSkipModelProvider()
+            let credentialKey = narrationSkipCredentialKeyProvider()
+            let narrationLines = NarrationSkipFingerprint.narrationLines(for: lines)
+            let fingerprint = NarrationSkipFingerprint.compute(
+                narrationLines: narrationLines,
+                modelID: modelID
+            )
+            if let cached = await narrationSkipStore.cachedMap(
+                fingerprint: fingerprint,
+                localWorkID: localWorkID,
+                modelID: modelID
+            ) {
+                preloadedSkip = (modelID, credentialKey, fingerprint, cached.skippedIndices)
+            }
+            guard !Task.isCancelled,
+                  subtitleLoadGeneration == expectedGeneration,
+                  currentTrack?.id == track.id else { return }
+        }
+
+        setSubtitleState(
+            lines: subtitleController.activeLines,
+            sources: subtitleController.availableSources,
+            active: subtitleController.activeSource,
+            preview: subtitleController.previewSnapshot,
+            header: subtitleController.activeHeader
+        )
+        updateSubtitle()
+        if let preloadedSkip,
+           narrationSettings.isAIFilterEnabled,
+           !isDisplayingActivePreview,
+           subtitles == lines,
+           narrationSkipModelProvider() == preloadedSkip.modelID,
+           narrationSkipCredentialKeyProvider() == preloadedSkip.credentialKey {
+            narrationSkipInputKey = NarrationSkipInputKey(
+                localWorkID: localWorkID,
+                trackID: track.id,
+                source: activeSubtitleSource,
+                subtitleRevision: subtitleRevision,
+                modelID: preloadedSkip.modelID,
+                credentialKey: preloadedSkip.credentialKey
+            )
+            narrationSkipFingerprint = preloadedSkip.fingerprint
+            narrationSkippedIndices = preloadedSkip.skippedIndices
+        }
+        syncNarration()
+        prefetchUpcomingNarration()
+    }
+
     func selectSubtitleSource(_ kind: SubtitleSourceKind) {
         let updated = subtitleController.selectSource(kind)
         guard activeSubtitleSource != subtitleController.activeSource || subtitles != updated else { return }
@@ -19,6 +87,7 @@ extension WorkAudioPlayer {
             header: subtitleController.activeHeader
         )
         updateSubtitle()
+        resetNarrationSkipState()
         stopNarration(clearLast: true)
         cancelPrefetchTasks()
         synthesis.reset()
@@ -131,6 +200,8 @@ extension WorkAudioPlayer {
 
     func applyIncrementalSubtitles(_ lines: [SubtitleLine], sourceChanged: Bool) {
         let hadSubtitles = !subtitles.isEmpty
+        let wasDisplayingPreview = isDisplayingActivePreview
+        let previousLines = subtitles
         let previousNarrationID = lastNarrationID
         let previousWindow = lastNarrationWindow
 
@@ -142,6 +213,10 @@ extension WorkAudioPlayer {
             header: subtitleController.activeHeader
         )
         updateSubtitle()
+
+        if sourceChanged || wasDisplayingPreview != isDisplayingActivePreview || previousLines != lines {
+            resetNarrationSkipState()
+        }
 
         if sourceChanged && hadSubtitles {
             stopNarration(clearLast: true)
@@ -185,5 +260,8 @@ extension WorkAudioPlayer {
 
         reconcilePrefetchTasks()
         prefetchUpcomingNarration()
+        if !isDisplayingActivePreview, playbackState == .playing {
+            scheduleNarrationSkipIfNeeded()
+        }
     }
 }

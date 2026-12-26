@@ -63,6 +63,7 @@ extension WorkAudioPlayer {
 
         let item = makePlayerItem(url)
         player.replaceCurrentItem(with: item)
+        resetNarrationSkipState()
         stopNarration(clearLast: true)
         cancelPrefetchTasks()
         resetNarrationSession()
@@ -98,20 +99,12 @@ extension WorkAudioPlayer {
 
         let localWorkID = workReference?.localID
         loadTask = Task {
-            let lines = await subtitleController.load(track: track, siblings: siblings, localWorkID: localWorkID)
-            guard !Task.isCancelled,
-                  self.subtitleLoadGeneration == expectedGeneration,
-                  self.currentTrack?.id == track.id else { return }
-            self.setSubtitleState(
-                lines: lines,
-                sources: self.subtitleController.availableSources,
-                active: self.subtitleController.activeSource,
-                preview: self.subtitleController.previewSnapshot,
-                header: self.subtitleController.activeHeader
+            await self.loadSubtitlesForCurrentTrack(
+                track: track,
+                siblings: siblings,
+                localWorkID: localWorkID,
+                expectedGeneration: expectedGeneration
             )
-            self.updateSubtitle()
-            self.syncNarration()
-            self.prefetchUpcomingNarration()
         }
 
         if autoPlay {
