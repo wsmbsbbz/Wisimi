@@ -43,6 +43,9 @@ struct DebugLaunchConfig {
         state.isNarrationSettingsPresented = (
             screen == "tts-settings" || screen == "ai-credentials"
         )
+        if screen == "tts-settings", env["WISIMI_DEBUG_NARRATION_ENABLED"] == "1" {
+            player.narrationSettings.isEnabled = true
+        }
         state.isAboutPresented = (screen == "about")
         if screen?.hasPrefix("download") == true, env["WISIMI_DEBUG_DOWNLOAD_MINIPLAYER"] == "1" {
             try? player.prepareDebugPlayback()

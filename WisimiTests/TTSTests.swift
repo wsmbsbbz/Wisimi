@@ -174,15 +174,22 @@ struct TTSTests {
 
         let settings = AINarrationSettings(defaults: defaults)
         #expect(settings.isEnabled == false)
+        #expect(settings.isAIFilterEnabled == true)
         #expect(settings.volume == 0.5)
         #expect(settings.maxSpeechRate == 1.25)
         #expect(settings.model == .edge)
         #expect(settings.voiceID == TTSModelID.edge.defaultVoiceID)
 
         var changes: [TTSSynthesisRequest] = []
+        var filterChanges: [Bool] = []
         let observerID = settings.addChangeObserver { change in
-            if case .configuration = change {
+            switch change {
+            case .configuration:
                 changes.append(settings.configuration.request(text: "test"))
+            case .isAIFilterEnabled(let enabled):
+                filterChanges.append(enabled)
+            case .volume, .isEnabled:
+                break
             }
         }
         defer { settings.removeChangeObserver(observerID) }
@@ -196,8 +203,14 @@ struct TTSTests {
         settings.volume = -1
         #expect(settings.volume == 0)
         settings.isEnabled = true
+        settings.isAIFilterEnabled = false
+        settings.isAIFilterEnabled = false
+        #expect(filterChanges == [false])
         let restored = AINarrationSettings(defaults: defaults)
-        #expect(restored.configuration == settings.configuration && restored.isEnabled && restored.volume == 0)
+        #expect(restored.configuration == settings.configuration && restored.isEnabled && restored.volume == 0 && !restored.isAIFilterEnabled)
+        settings.isAIFilterEnabled = true
+        #expect(filterChanges == [false, true])
+        #expect(AINarrationSettings(defaults: defaults).isAIFilterEnabled)
 
         // Legacy persisted OpenRouter model falls back cleanly to .edge
         defaults.set("qwen/qwen-audio-3.1-tts-flash", forKey: "TTSMixSettings.model")

@@ -80,6 +80,8 @@ final class WorkAudioPlayer {
     @ObservationIgnored let subtitleController: SubtitleTrackController
     @ObservationIgnored let snapshotStore: PlaybackSnapshotStore
     @ObservationIgnored let synthesis: TTSCoordinator
+    @ObservationIgnored let narrationSkipStore: NarrationSkipStore
+    @ObservationIgnored let narrationSkipModelProvider: @MainActor () -> String
     @ObservationIgnored let player = AVPlayer()
     @ObservationIgnored let narrationPlayer = AVPlayer()
 
@@ -105,6 +107,12 @@ final class WorkAudioPlayer {
     @ObservationIgnored var narrationTask: Task<Void, Never>?
     @ObservationIgnored var narrationCutoffTask: Task<Void, Never>?
     @ObservationIgnored var narrationCutoffGeneration: UInt64 = 0
+    @ObservationIgnored var narrationSkipTask: Task<Void, Never>?
+    @ObservationIgnored var narrationSkipGeneration: UInt64 = 0
+    @ObservationIgnored var narrationSkipInputKey: NarrationSkipInputKey?
+    @ObservationIgnored var narrationSkipFingerprint: String?
+    @ObservationIgnored var narrationSkippedIndices: Set<Int> = []
+    @ObservationIgnored var subtitleRevision: UInt64 = 0
     @ObservationIgnored var stallRecoveryTask: Task<Void, Never>?
     @ObservationIgnored var prefetchTasks: [PrefetchKey: Task<Void, Never>] = [:]
     @ObservationIgnored var failedPrefetchKeys: Set<PrefetchKey> = []
@@ -148,7 +156,9 @@ final class WorkAudioPlayer {
         subtitleStorage: AISubtitleStorage = .shared,
         snapshotStore: PlaybackSnapshotStore = PlaybackSnapshotStore(),
         synthesis: TTSCoordinator = TTSCoordinator(),
-        subtitlePreviewProvider: SubtitleTrackController.PreviewLoader? = nil
+        subtitlePreviewProvider: SubtitleTrackController.PreviewLoader? = nil,
+        narrationSkipStore: NarrationSkipStore = .shared,
+        narrationSkipModelProvider: (@MainActor () -> String)? = nil
     ) {
         self.source = source
         self.narrationSettings = narrationSettings
@@ -161,6 +171,12 @@ final class WorkAudioPlayer {
         self.subtitleController = controller
         self.snapshotStore = snapshotStore
         self.synthesis = synthesis
+        self.narrationSkipStore = narrationSkipStore
+        self.narrationSkipModelProvider = narrationSkipModelProvider ?? {
+            AISubtitlePreferences.shared.effectiveTranslationModelID(
+                for: AIProviderAccountStore.shared.activeProviderID
+            )
+        }
         self.subtitleDisplayMode = controller.displayMode
         self.repeatMode = snapshotStore.loadRepeatMode()
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
@@ -209,6 +225,7 @@ final class WorkAudioPlayer {
         durationLoadTask?.cancel()
         narrationTask?.cancel()
         narrationCutoffTask?.cancel()
+        narrationSkipTask?.cancel()
         stallRecoveryTask?.cancel()
         artworkTask?.cancel()
         cancelPrefetchTasks()
@@ -401,6 +418,10 @@ final class WorkAudioPlayer {
         narrationState = state
     }
 
+    func setIsNarrationEnabledValue(_ value: Bool) {
+        isNarrationEnabled = value
+    }
+
     func setSubtitleDisplayModeValue(_ mode: SubtitleDisplayMode) {
         subtitleDisplayMode = mode
     }
@@ -417,6 +438,7 @@ final class WorkAudioPlayer {
         activeSubtitleSource = active
         activeSubtitlePreview = preview
         activeSubtitleHeader = header
+        subtitleRevision &+= 1
     }
 
     #if DEBUG
@@ -451,7 +473,9 @@ final class WorkAudioPlayer {
         }
     }
     #endif
+}
 
+extension WorkAudioPlayer {
     func applyRestoredPlayback(
         context: (queue: [TrackNode], siblings: [TrackNode], index: Int),
         work: WorkPresentation,
@@ -502,40 +526,11 @@ final class WorkAudioPlayer {
         activeSubtitlePreview = nil
         activeSubtitleHeader = nil
         subtitleLoadGeneration &+= 1
+        subtitleRevision &+= 1
+        resetNarrationSkipState()
         subtitleController.reset()
         playbackError = nil
         clearNowPlayingState()
     }
 
-}
-
-extension WorkAudioPlayer {
-    private func observePlayerAndSettings() {
-        playerStatusCancellable = player.publisher(for: \.timeControlStatus)
-            .sink { [weak self] _ in
-                guard let self else { return }
-                Task { @MainActor in self.syncProgress() }
-            }
-        narrationSettingsObserverID = narrationSettings.addChangeObserver { [weak self] change in
-            guard let self else { return }
-            switch change {
-            case .volume(let volume):
-                self.narrationPlayer.volume = Float(volume)
-            case .isEnabled(let isEnabled):
-                self.isNarrationEnabled = isEnabled
-                if isEnabled {
-                    self.narrationState = .enabled
-                    self.syncNarration()
-                    self.prefetchUpcomingNarration()
-                } else {
-                    self.stopNarration(clearLast: true)
-                    self.cancelPrefetchTasks()
-                    self.synthesis.reset()
-                    self.narrationState = .off
-                }
-            case .configuration:
-                self.reloadNarrationConfiguration()
-            }
-        }
-    }
 }

@@ -7,6 +7,7 @@ final class AINarrationSettings {
     enum Change {
         case volume(Double)
         case isEnabled(Bool)
+        case isAIFilterEnabled(Bool)
         case configuration
     }
 
@@ -15,6 +16,14 @@ final class AINarrationSettings {
             guard isEnabled != oldValue else { return }
             defaults.set(isEnabled, forKey: Self.enabledKey)
             notify(.isEnabled(isEnabled))
+        }
+    }
+
+    var isAIFilterEnabled: Bool {
+        didSet {
+            guard isAIFilterEnabled != oldValue else { return }
+            defaults.set(isAIFilterEnabled, forKey: Self.aiFilterEnabledKey)
+            notify(.isAIFilterEnabled(isAIFilterEnabled))
         }
     }
 
@@ -50,6 +59,7 @@ final class AINarrationSettings {
     var runtimeNotice: String?
 
     private static let enabledKey = "TTSMixSettings.isMixEnabled"
+    private static let aiFilterEnabledKey = "TTSMixSettings.isAIFilterEnabled"
     private static let volumeKey = "TTSMixSettings.volume"
     private static let maxSpeechRateKey = "TTSMixSettings.maxSpeechRate"
     private static let modelKey = "TTSMixSettings.model"
@@ -60,6 +70,11 @@ final class AINarrationSettings {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         isEnabled = defaults.bool(forKey: Self.enabledKey)
+        if defaults.object(forKey: Self.aiFilterEnabledKey) == nil {
+            isAIFilterEnabled = true
+        } else {
+            isAIFilterEnabled = defaults.bool(forKey: Self.aiFilterEnabledKey)
+        }
         if defaults.object(forKey: Self.volumeKey) == nil {
             volume = 0.5
         } else {

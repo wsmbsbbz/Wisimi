@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import Wisimi
@@ -502,5 +503,474 @@ private actor StubSkipClassifier: NarrationSkipClassifying {
             return []
         }
         return try responses.removeFirst().get()
+    }
+}
+
+@Suite("WorkAudioPlayer Narration Skip Integration", .serialized)
+@MainActor
+struct WorkAudioPlayerNarrationSkipTests {
+    private static let testModelID = "deepseek/deepseek-chat"
+
+    private static func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisimi-player-skip-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static func makeEndpoint() throws -> AIResolvedEndpoint {
+        try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "sk-player-test")
+    }
+
+    private static func makeLocalTrack(title: String, url: URL, type: String = "audio") throws -> TrackNode {
+        let json = """
+        {"type":"\(type)","title":"\(title)","hash":"\(UUID().uuidString)","duration":30,"mediaDownloadUrl":"\(url.absoluteString)"}
+        """
+        return try JSONDecoder().decode(TrackNode.self, from: Data(json.utf8))
+    }
+
+    private static func makeWork(id: UUID) -> WorkPresentation {
+        WorkPresentation(
+            reference: .local(id),
+            title: "旁白过滤测试作品",
+            circle: "测试社团",
+            duration: 30,
+            rating: nil,
+            sales: nil,
+            catalogCode: nil,
+            hasSubtitle: true,
+            coverURL: nil,
+            tags: [],
+            voiceActors: []
+        )
+    }
+
+    private static func makePlayer(
+        root: URL,
+        defaults: UserDefaults,
+        edge: any TTSProviderSynthesizing,
+        skipStore: NarrationSkipStore,
+        storage: AISubtitleStorage? = nil
+    ) -> WorkAudioPlayer {
+        let settings = AINarrationSettings(defaults: defaults)
+        settings.model = .edge
+        let coordinator = TTSCoordinator(
+            edge: edge,
+            cacheDirectory: root.appendingPathComponent("tts-cache", isDirectory: true)
+        )
+        let source = WorkSource(
+            client: makeStubClient(),
+            library: LocalWorkLibrary(directory: root.appendingPathComponent("LocalWorks", isDirectory: true), requiresSecurityScope: false)
+        )
+        return WorkAudioPlayer(
+            source: source,
+            narrationSettings: settings,
+            subtitleStorage: storage ?? AISubtitleStorage(directory: root.appendingPathComponent("LocalWorks", isDirectory: true)),
+            snapshotStore: PlaybackSnapshotStore(defaults: defaults),
+            synthesis: coordinator,
+            narrationSkipStore: skipStore,
+            narrationSkipModelProvider: { Self.testModelID }
+        )
+    }
+
+    @Test func doesNotTriggerDuringActivePreviewAndTriggersOnceFinalized() async throws {
+        let root = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "WSM49-Preview-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let audioURL = root.appendingPathComponent("01.mp3")
+        try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: audioURL)
+        let track = try Self.makeLocalTrack(title: "01.mp3", url: audioURL)
+        let workID = UUID()
+        let storage = AISubtitleStorage(directory: root.appendingPathComponent("LocalWorks", isDirectory: true))
+        let edge = SpeechStub()
+        let classifier = StubSkipClassifier()
+        await classifier.enqueue(.success(Set([0])))
+        let endpoint = try Self.makeEndpoint()
+        let skipStore = NarrationSkipStore(
+            localWorksDirectory: root.appendingPathComponent("LocalWorks", isDirectory: true),
+            cachesDirectory: root.appendingPathComponent("Caches", isDirectory: true),
+            classifier: classifier,
+            endpointProvider: { endpoint }
+        )
+        let player = Self.makePlayer(root: root, defaults: defaults, edge: edge, skipStore: skipStore, storage: storage)
+        player.applyRestoredPlayback(
+            context: (queue: [track], siblings: [track], index: 0),
+            work: Self.makeWork(id: workID),
+            coverURL: nil,
+            resumePosition: 0
+        )
+        await player.loadTask?.value
+        player.player.replaceCurrentItem(with: nil)
+        player.narrationSettings.isEnabled = true
+        player.updatePlaybackProgress(position: 0.5, duration: 30, state: .playing)
+
+        let previewLines = [
+            SubtitleLine(start: 0, end: 3, originalText: "んっ", translatedText: "嗯啊"),
+            SubtitleLine(start: 4, end: 8, originalText: "おはよう", translatedText: "早安")
+        ]
+        let previewSnap = AISubtitlePreviewSnapshot(
+            jobID: UUID(),
+            localWorkID: workID,
+            trackKey: AISubtitleKey.trackKey(for: track),
+            trackID: track.id,
+            trackTitle: track.title,
+            mediaURLString: audioURL.absoluteString,
+            kind: .prefixTranscription,
+            expectsChineseTranslation: true,
+            lines: previewLines,
+            generatedThrough: 10,
+            completedUnits: 1,
+            totalUnits: 2,
+            sequence: 1
+        )
+        player.handleSubtitleEvent(.incremental(previewSnap))
+        #expect(player.isDisplayingActivePreview)
+        player.syncNarration()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(await classifier.calls.isEmpty)
+
+        let record = AISubtitleTrackRecord(
+            trackKey: AISubtitleKey.trackKey(for: track),
+            trackTitle: track.title,
+            fileName: "01.ai.zh.vtt",
+            bilingual: true,
+            source: .asr,
+            languageCode: "ja",
+            degradedCueCount: 0,
+            updatedAt: Date()
+        )
+        try await storage.save(
+            lines: previewLines,
+            header: AISubtitleVTTHeader(bilingual: true, source: .asr, languageCode: "ja"),
+            record: record,
+            localWorkID: workID
+        )
+        player.handleSubtitleEvent(.finalized(
+            localWorkID: workID,
+            trackID: track.id,
+            trackKey: AISubtitleKey.trackKey(for: track),
+            trackTitle: track.title,
+            mediaURLString: audioURL.absoluteString
+        ))
+        try await waitUntil { !player.isDisplayingActivePreview && player.narrationSkippedIndices == Set([0]) }
+        #expect(await classifier.calls.count == 1)
+        #expect(player.isSubtitleSkippedByAIFilter(at: 0))
+        #expect(!player.isSubtitleSkippedByAIFilter(at: 1))
+        player.pauseCurrent()
+    }
+
+    @Test func cachedSkipMapPreventsEdgeTTSRequestsForSkippedLines() async throws {
+        let root = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "WSM49-Cached-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let audioURL = root.appendingPathComponent("02.mp3")
+        let vttURL = root.appendingPathComponent("02.vtt")
+        try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: audioURL)
+        let lines = [
+            SubtitleLine(start: 0, end: 2.5, text: "嗯啊"),
+            SubtitleLine(start: 3, end: 5.5, text: "晚上好"),
+            SubtitleLine(start: 6, end: 8.5, text: "哈啊")
+        ]
+        try VTTWriter.render(lines).write(to: vttURL, atomically: true, encoding: .utf8)
+
+        let audioTrack = try Self.makeLocalTrack(title: "02.mp3", url: audioURL)
+        let subTrack = try Self.makeLocalTrack(title: "02.vtt", url: vttURL, type: "text")
+        let workID = UUID()
+        let localDir = root.appendingPathComponent("LocalWorks", isDirectory: true)
+        let cachesDir = root.appendingPathComponent("Caches", isDirectory: true)
+        let endpoint = try Self.makeEndpoint()
+
+        let seedingClassifier = StubSkipClassifier()
+        await seedingClassifier.enqueue(.success(Set([0, 2])))
+        let seedingStore = NarrationSkipStore(
+            localWorksDirectory: localDir,
+            cachesDirectory: cachesDir,
+            classifier: seedingClassifier,
+            endpointProvider: { endpoint }
+        )
+        let narrationLines = NarrationSkipFingerprint.narrationLines(for: lines)
+        let fp = NarrationSkipFingerprint.compute(narrationLines: narrationLines, modelID: Self.testModelID)
+        _ = await seedingStore.classify(
+            narrationLines: narrationLines,
+            fingerprint: fp,
+            localWorkID: workID,
+            modelID: Self.testModelID,
+            prioritizedLineIndex: 0
+        )
+
+        let playbackClassifier = StubSkipClassifier()
+        let skipStore = NarrationSkipStore(
+            localWorksDirectory: localDir,
+            cachesDirectory: cachesDir,
+            classifier: playbackClassifier,
+            endpointProvider: { endpoint }
+        )
+        let edge = SpeechStub()
+        let player = Self.makePlayer(root: root, defaults: defaults, edge: edge, skipStore: skipStore)
+        player.narrationSettings.isEnabled = true
+        player.applyRestoredPlayback(
+            context: (queue: [audioTrack], siblings: [audioTrack, subTrack], index: 0),
+            work: Self.makeWork(id: workID),
+            coverURL: nil,
+            resumePosition: 0.5
+        )
+        await player.loadTask?.value
+        player.player.replaceCurrentItem(with: nil)
+
+        player.updatePlaybackProgress(position: 0.5, duration: 30, state: .playing)
+        player.updateSubtitle()
+        player.syncNarration()
+        player.prefetchUpcomingNarration()
+        try await waitUntil { edge.requests.map(\.text) == ["晚上好"] }
+
+        player.updatePlaybackProgress(position: 3.5, duration: 30, state: .playing)
+        player.updateSubtitle()
+        player.syncNarration()
+        try await Task.sleep(for: .milliseconds(40))
+
+        player.updatePlaybackProgress(position: 6.5, duration: 30, state: .playing)
+        player.updateSubtitle()
+        player.syncNarration()
+        try await Task.sleep(for: .milliseconds(40))
+
+        #expect(edge.requests.map(\.text) == ["晚上好"])
+        #expect(await playbackClassifier.calls.isEmpty)
+        player.pauseCurrent()
+    }
+
+    @Test func firstPlayDoesNotBlockOnSlowClassifierAndBatchReturnCancelsPendingPrefetch() async throws {
+        let root = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "WSM49-Slow-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let audioURL = root.appendingPathComponent("03.mp3")
+        try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: audioURL)
+        let track = try Self.makeLocalTrack(title: "03.mp3", url: audioURL)
+        let workID = UUID()
+        let endpoint = try Self.makeEndpoint()
+
+        let classifier = StubSkipClassifier()
+        await classifier.setSuspendBeforeReturning(true)
+        await classifier.enqueue(.success(Set([0, 2])))
+        let skipStore = NarrationSkipStore(
+            localWorksDirectory: root.appendingPathComponent("LocalWorks", isDirectory: true),
+            cachesDirectory: root.appendingPathComponent("Caches", isDirectory: true),
+            classifier: classifier,
+            endpointProvider: { endpoint }
+        )
+        let edge = SelectiveSuspendTTSStub(suspendedTexts: ["哈啊"])
+        let player = Self.makePlayer(root: root, defaults: defaults, edge: edge, skipStore: skipStore)
+        player.applyRestoredPlayback(
+            context: (queue: [track], siblings: [track], index: 0),
+            work: Self.makeWork(id: workID),
+            coverURL: nil,
+            resumePosition: 0
+        )
+        await player.loadTask?.value
+        player.player.replaceCurrentItem(with: nil)
+
+        let lines = [
+            SubtitleLine(start: 0, end: 5, text: "嗯啊"),
+            SubtitleLine(start: 6, end: 10, text: "好好睡吧"),
+            SubtitleLine(start: 11, end: 15, text: "哈啊")
+        ]
+        player.setSubtitleState(lines: lines, sources: [.original], active: .original)
+        player.narrationSettings.isEnabled = true
+        player.updatePlaybackProgress(position: 1.0, duration: 30, state: .playing)
+        player.updateSubtitle()
+
+        player.syncNarration()
+        player.prefetchUpcomingNarration()
+        try await waitUntil {
+            edge.requestedTexts.contains("嗯啊")
+                && player.narrationPlayer.currentItem != nil
+                && player.prefetchTasks.keys.contains(where: { $0.subtitleID == lines[2].id })
+        }
+        try await waitUntilMainActor { await classifier.hasPendingWaiter }
+
+        await classifier.releasePending()
+        try await waitUntil {
+            player.narrationSkippedIndices == Set([0, 2])
+                && player.narrationPlayer.currentItem == nil
+                && !player.prefetchTasks.keys.contains(where: { $0.subtitleID == lines[2].id })
+        }
+        #expect(player.currentNarrationID() == nil)
+        edge.releaseAll()
+        player.pauseCurrent()
+    }
+
+    @Test func disablingAIFilterClearsSkipsAndSourceSwitchResetsState() async throws {
+        let root = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "WSM49-Toggle-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let audioURL = root.appendingPathComponent("04.mp3")
+        let origVTT = root.appendingPathComponent("04.vtt")
+        let aiVTT = root.appendingPathComponent("04.ai.zh.vtt")
+        try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: audioURL)
+        try VTTWriter.render([
+            SubtitleLine(start: 0, end: 5, text: "原配台词")
+        ]).write(to: origVTT, atomically: true, encoding: .utf8)
+        try VTTWriter.render([
+            SubtitleLine(start: 0, end: 5, text: "嗯啊")
+        ]).write(to: aiVTT, atomically: true, encoding: .utf8)
+
+        let audioTrack = try Self.makeLocalTrack(title: "04.mp3", url: audioURL)
+        let origSub = try Self.makeLocalTrack(title: "04.vtt", url: origVTT, type: "text")
+        let aiSub = try Self.makeLocalTrack(title: "04.ai.zh.vtt", url: aiVTT, type: "text")
+        let workID = UUID()
+        let endpoint = try Self.makeEndpoint()
+
+        let classifier = StubSkipClassifier()
+        await classifier.enqueue(.success(Set([0])))
+        await classifier.enqueue(.success(Set<Int>()))
+        let skipStore = NarrationSkipStore(
+            localWorksDirectory: root.appendingPathComponent("LocalWorks", isDirectory: true),
+            cachesDirectory: root.appendingPathComponent("Caches", isDirectory: true),
+            classifier: classifier,
+            endpointProvider: { endpoint }
+        )
+        let edge = SpeechStub()
+        let player = Self.makePlayer(root: root, defaults: defaults, edge: edge, skipStore: skipStore)
+        player.applyRestoredPlayback(
+            context: (queue: [audioTrack], siblings: [audioTrack, origSub, aiSub], index: 0),
+            work: Self.makeWork(id: workID),
+            coverURL: nil,
+            resumePosition: 0.5
+        )
+        await player.loadTask?.value
+        player.player.replaceCurrentItem(with: nil)
+        #expect(player.activeSubtitleSource == .aiGenerated)
+
+        player.narrationSettings.isEnabled = true
+        player.updatePlaybackProgress(position: 0.5, duration: 30, state: .playing)
+        player.syncNarration()
+        try await waitUntil { player.narrationSkippedIndices == Set([0]) && player.narrationPlayer.currentItem == nil }
+
+        let beforeDisableCount = edge.requests.filter { $0.text == "嗯啊" }.count
+        player.synthesis.reset()
+        edge.requests = []
+        player.narrationSettings.isAIFilterEnabled = false
+        #expect(player.narrationSkippedIndices.isEmpty)
+        try await waitUntil { player.narrationPlayer.currentItem != nil }
+        #expect(beforeDisableCount <= 1)
+
+        player.narrationSettings.isAIFilterEnabled = true
+        try await waitUntil { player.narrationSkippedIndices == Set([0]) && player.narrationPlayer.currentItem == nil }
+
+        player.selectSubtitleSource(.original)
+        #expect(player.activeSubtitleSource == .original)
+        #expect(player.narrationSkippedIndices.isEmpty)
+        try await waitUntil { edge.requests.contains(where: { $0.text == "原配台词" }) }
+        player.pauseCurrent()
+    }
+
+    @Test func missingCredentialAndOfflineErrorsFailOpenWithoutBlockingNarration() async throws {
+        let root = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "WSM49-FailOpen-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let audioURL = root.appendingPathComponent("05.mp3")
+        try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: audioURL)
+        let track = try Self.makeLocalTrack(title: "05.mp3", url: audioURL)
+        let workID = UUID()
+
+        let classifier = StubSkipClassifier()
+        await classifier.enqueue(.failure(NarrationSkipBatchError.abortTrack(reason: "urlError-1009")))
+        let endpointState = MutableEndpointState()
+        let skipStore = NarrationSkipStore(
+            localWorksDirectory: root.appendingPathComponent("LocalWorks", isDirectory: true),
+            cachesDirectory: root.appendingPathComponent("Caches", isDirectory: true),
+            classifier: classifier,
+            endpointProvider: { try await endpointState.resolve() }
+        )
+        let edge = SpeechStub()
+        let player = Self.makePlayer(root: root, defaults: defaults, edge: edge, skipStore: skipStore)
+        player.applyRestoredPlayback(
+            context: (queue: [track], siblings: [track], index: 0),
+            work: Self.makeWork(id: workID),
+            coverURL: nil,
+            resumePosition: 0
+        )
+        await player.loadTask?.value
+        player.player.replaceCurrentItem(with: nil)
+
+        player.setSubtitleState(lines: [SubtitleLine(start: 0, end: 5, text: "嗯啊")], sources: [.original], active: .original)
+        player.narrationSettings.isEnabled = true
+        player.updatePlaybackProgress(position: 1.0, duration: 30, state: .playing)
+        player.updateSubtitle()
+        player.syncNarration()
+        try await waitUntil { edge.requests.map(\.text) == ["嗯啊"] && player.narrationPlayer.currentItem != nil }
+        #expect(player.narrationState == .enabled)
+        #expect(player.narrationSettings.runtimeNotice == nil)
+
+        await endpointState.setEndpoint(try Self.makeEndpoint())
+        player.reloadNarrationConfiguration()
+        try await waitUntilMainActor { await classifier.calls.count == 1 }
+        player.syncNarration()
+        player.syncNarration()
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(await classifier.calls.count == 1)
+        #expect(player.narrationState == .enabled)
+        #expect(player.narrationSettings.runtimeNotice == nil)
+        player.pauseCurrent()
+    }
+}
+
+@MainActor
+private final class SelectiveSuspendTTSStub: TTSProviderSynthesizing {
+    let suspendedTexts: Set<String>
+    private(set) var requestedTexts: [String] = []
+    private var continuations: [UUID: CheckedContinuation<Void, Error>] = [:]
+
+    init(suspendedTexts: Set<String>) {
+        self.suspendedTexts = suspendedTexts
+    }
+
+    func releaseAll() {
+        let pending = continuations.values
+        continuations.removeAll()
+        for continuation in pending {
+            continuation.resume()
+        }
+    }
+
+    private func cancelWaiter(_ id: UUID) {
+        continuations.removeValue(forKey: id)?.resume(throwing: CancellationError())
+    }
+
+    func synthesize(_ request: TTSSynthesisRequest, to outputURL: URL) async throws {
+        requestedTexts.append(request.text)
+        if suspendedTexts.contains(request.text) {
+            let waiterID = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+                    if Task.isCancelled {
+                        cont.resume(throwing: CancellationError())
+                        return
+                    }
+                    continuations[waiterID] = cont
+                }
+            } onCancel: {
+                Task { @MainActor in self.cancelWaiter(waiterID) }
+            }
+        }
+        try FileManager.default.createDirectory(
+            at: outputURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
+        try Data(contentsOf: TestFixtures.silenceMP3URL).write(to: outputURL, options: .atomic)
     }
 }
