@@ -43,21 +43,33 @@ struct TrackNodeRow: View {
                 if let resumeTimestampText {
                     resumeHintLabel(resumeTimestampText)
                 }
-            } else {
-                HStack(alignment: .center, spacing: 12) {
-                    mainRow
-                    if let status {
-                        statusLabel(status)
+            } else if let status {
+                mainRow
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let sizeText = status.sizeText {
+                        Text(sizeText)
+                            .font(.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
                     } else if let resumeTimestampText {
                         resumeHintLabel(resumeTimestampText)
                     }
+                    Spacer(minLength: 8)
+                    statusLabel(status)
                 }
-                if status != nil, let resumeTimestampText {
+                if status.sizeText != nil, let resumeTimestampText {
                     resumeHintLabel(resumeTimestampText)
+                }
+            } else {
+                HStack(alignment: .center, spacing: 12) {
+                    mainRow
+                    if let resumeTimestampText {
+                        resumeHintLabel(resumeTimestampText)
+                    }
                 }
             }
 
-            if let sizeText = status?.sizeText {
+            if typeSize.isAccessibilitySize, let sizeText = status?.sizeText {
                 Text(sizeText)
                     .font(.caption)
                     .monospacedDigit()

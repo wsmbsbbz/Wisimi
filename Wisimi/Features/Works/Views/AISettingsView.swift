@@ -217,20 +217,32 @@ private struct AISubtitleSettingsSection: View {
 private struct AIProviderSummarySection: View {
     var accountStore: AIProviderAccountStore
 
+    private var configuredText: String {
+        accountStore.isActiveConfigured ? "已配置" : "未配置"
+    }
+
     private var statusText: String {
-        let configuredText = accountStore.isActiveConfigured ? "已配置" : "未配置"
-        return "\(accountStore.activeProfile.displayName) · \(configuredText)"
+        "\(accountStore.activeProfile.displayName) · \(configuredText)"
     }
 
     var body: some View {
         Section {
             NavigationLink(value: AISettingsRoute.providerCredentials) {
                 HStack(spacing: 12) {
-                    Label("AI 服务商",
-                          systemImage: accountStore.isActiveConfigured ? "checkmark.shield" : "exclamationmark.shield")
-                        .lineLimit(1)
+                    Image(systemName: accountStore.isActiveConfigured ? "checkmark.shield" : "exclamationmark.shield")
+                        .font(.body)
+                        .foregroundStyle(accountStore.isActiveConfigured ? .green : Color.accentColor)
+                        .frame(width: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("AI 服务商")
+                        Text(accountStore.activeProfile.displayName)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                     Spacer(minLength: 8)
-                    Text(statusText)
+                    Text(configuredText)
+                        .font(.subheadline)
                         .lineLimit(1)
                         .foregroundStyle(accountStore.isActiveConfigured ? .green : .secondary)
                 }

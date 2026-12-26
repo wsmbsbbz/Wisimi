@@ -44,8 +44,8 @@ extension DownloadStore {
 extension DownloadEntry {
     var displayStatus: String { state == .downloading && received == 0 ? "等待传输" : state.title }
     var sizeText: String {
-        let receivedText = ByteCountFormatter.string(fromByteCount: received, countStyle: .file)
+        let receivedText = received.formattedFileSize
         guard state != .completed, expected > 0 else { return receivedText }
-        return receivedText + " / " + ByteCountFormatter.string(fromByteCount: expected, countStyle: .file)
+        return receivedText + " / " + expected.formattedFileSize
     }
 }

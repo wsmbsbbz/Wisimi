@@ -51,16 +51,24 @@ struct WorksSearchHeader: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(WorksMode.allCases) { mode in
+                        let isSelected = selectedMode == mode && activeSearchText.isEmpty
                         Button {
                             onModeSelected(mode)
                         } label: {
                             Label(mode.title, systemImage: mode.systemImage)
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .foregroundStyle(isSelected ? .white : .primary)
+                                .background(
+                                    isSelected ? Color.accentColor : Color.secondary.opacity(0.18),
+                                    in: .capsule
+                                )
+                                .contentShape(.capsule)
                         }
-                        .buttonStyle(.bordered)
-                        .tint(selectedMode == mode && activeSearchText.isEmpty ? .accentColor : .secondary.opacity(0.18))
-                        .foregroundStyle(selectedMode == mode && activeSearchText.isEmpty ? .white : .primary)
+                        .buttonStyle(PressFeedbackButtonStyle())
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
                 .padding(.vertical, 1)

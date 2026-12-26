@@ -1878,10 +1878,18 @@ struct AISubtitleTests {
             createdAt: Date()
         )
         #expect(job.statusLine == "翻译中 45%")
+        #expect(job.activeStageDetail == "第 2/4 片 · 已出 31 条")
         job.stageDetail = nil
         #expect(job.statusLine == "翻译中 45%")
+        #expect(job.activeStageDetail == nil)
+        job.stageDetail = "第 2/4 片 · 已出 31 条"
         job.status = .transcribing
         #expect(job.statusLine == "听译中 45%")
+        #expect(job.activeStageDetail == "第 2/4 片 · 已出 31 条")
+        for inactiveStatus in [AISubtitleJobStatus.queued, .paused, .failed, .completed] {
+            job.status = inactiveStatus
+            #expect(job.activeStageDetail == nil)
+        }
     }
 
     @Test func openRouterTranslationCheckpointResumesRemainingBatch() async throws {

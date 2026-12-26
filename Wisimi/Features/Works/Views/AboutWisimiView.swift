@@ -83,8 +83,7 @@ struct AboutWisimiView: View {
     }
 
     private var formattedLogSize: String {
-        guard logByteCount > 0 else { return "0 KB" }
-        return ByteCountFormatter.string(fromByteCount: Int64(logByteCount), countStyle: .file)
+        Int64(logByteCount).formattedFileSize
     }
 
     var body: some View {

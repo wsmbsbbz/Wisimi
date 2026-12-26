@@ -126,10 +126,13 @@ struct AISubtitleQueueSheet: View {
                 } else {
                     Section {
                         ForEach(scopedJobs) { job in
-                            AISubtitleQueueJobRow(job: job, store: store, localTitle: titles[job.localWorkID]) {
-                                selectWork?(job.localWorkID)
-                                dismiss()
+                            let openWork: (() -> Void)? = selectWork.map { select in
+                                {
+                                    select(job.localWorkID)
+                                    dismiss()
+                                }
                             }
+                            AISubtitleQueueJobRow(job: job, store: store, localTitle: titles[job.localWorkID], openWork: openWork)
                         }
                     }
                 }
@@ -174,18 +177,24 @@ private struct AISubtitleQueueJobRow: View {
     let job: AISubtitleJob
     let store: AISubtitleStore
     let localTitle: String?
-    let openWork: () -> Void
+    let openWork: (() -> Void)?
 
     var body: some View {
+        let headerTitle = AISubtitleQueueSheet.workTitle(saved: job.workTitle, local: localTitle)
         VStack(alignment: .leading, spacing: 6) {
-            Button(action: openWork) {
-                Label(AISubtitleQueueSheet.workTitle(saved: job.workTitle, local: localTitle),
-                      systemImage: localTitle == nil ? "books.vertical" : "chevron.right")
+            if let openWork {
+                Button(action: openWork) {
+                    Label(headerTitle, systemImage: localTitle == nil ? "books.vertical" : "chevron.right")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                }
+                .buttonStyle(.borderless)
+                .disabled(localTitle == nil)
+            } else {
+                Text(headerTitle)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(2)
             }
-            .buttonStyle(.borderless)
-            .disabled(localTitle == nil)
 
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(job.trackTitle)

@@ -10,7 +10,6 @@ struct CoverImage: View {
     let cornerRadius: CGFloat
     var size: CGSize?
     var contentMode: ContentMode = .fill
-    var placeholderWhenMissing = false
     @State private var localImage: UIImage?
     @State private var loadedURL: URL?
 
@@ -24,9 +23,7 @@ struct CoverImage: View {
                 } else {
                     placeholder
                 }
-            } else if url == nil, placeholderWhenMissing {
-                placeholder
-            } else {
+            } else if let url {
                 AsyncImage(url: url) { phase in
                     switch phase {
                     case .success(let image): artwork(image)
@@ -34,6 +31,8 @@ struct CoverImage: View {
                     default: ProgressView()
                     }
                 }
+            } else {
+                placeholder
             }
         }
         .task(id: url) {
@@ -48,16 +47,25 @@ struct CoverImage: View {
             loadedURL = url
         }
         .frame(width: size?.width, height: size?.height)
-        .frame(maxWidth: size == nil ? .infinity : nil)
+        .frame(maxWidth: size == nil ? .infinity : nil, maxHeight: size == nil ? .infinity : nil)
         .background(.quaternary)
         .clipShape(.rect(cornerRadius: cornerRadius))
         .clipped()
     }
 
+    private var placeholderFont: Font {
+        if let size, min(size.width, size.height) < 60 {
+            return .title3
+        }
+        return .largeTitle
+    }
+
     private var placeholder: some View {
         Image(systemName: "photo")
-            .font(.largeTitle)
+            .font(placeholderFont)
             .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityHidden(true)
     }
 
     private func artwork(_ image: Image) -> some View {

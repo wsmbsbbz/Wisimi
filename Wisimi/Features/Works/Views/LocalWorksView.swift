@@ -121,7 +121,7 @@ struct LocalWorksView: View {
             Button("复制并导入") { runImportTask("正在复制作品…") { try await importWork(plan) } }
             Button("取消", role: .cancel) { self.plan = nil }
         } message: { plan in
-            let size = ByteCountFormatter.string(fromByteCount: plan.bytes, countStyle: .file)
+            let size = plan.bytes.formattedFileSize
             Text("\(plan.title)预计占用 \(size)。导入后可离线播放，原文件会保留。")
         }
         .alert("导入失败", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
@@ -141,7 +141,7 @@ struct LocalWorksView: View {
     @ViewBuilder
     private var storageSummary: some View {
         if let pagination = pageState.pagination, pagination.totalCount > 0 {
-            let sizeText = ByteCountFormatter.string(fromByteCount: totalBytes, countStyle: .file)
+            let sizeText = totalBytes.formattedFileSize
             Text("共 \(pagination.totalCount) 部 · 占用 \(sizeText)")
                 .font(.footnote)
                 .foregroundStyle(.secondary)

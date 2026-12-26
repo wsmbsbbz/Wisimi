@@ -761,9 +761,17 @@ struct StateAndTimerTests {
         #expect(textPreview?.id == "text-txt")
         #expect(audioPreview == nil)
 
-        for status in [AISubtitleJobStatus.transcribing, .paused, .failed, .completed] {
+        let expectedManagedStatuses: [(AISubtitleJobStatus, String?, TrackRowActivityStatus.Tone?)] = [
+            (.transcribing, "识别中 0%", .active),
+            (.paused, "已暂停", .neutral),
+            (.failed, "生成失败", .failed),
+            (.completed, nil, nil)
+        ]
+        for (status, expectedTitle, expectedTone) in expectedManagedStatuses {
             aiStore.jobs[0].status = status
-            _ = managedSupport.rowStatus(for: track)
+            let statusResult = managedSupport.rowStatus(for: track)
+            #expect(statusResult?.title == expectedTitle)
+            #expect(statusResult?.tone == expectedTone)
         }
         let localOnlySupport = TrackBrowserSupport(
             tracks: [track, vttNode, secondAudio],
@@ -774,6 +782,18 @@ struct StateAndTimerTests {
             downloads: downloads,
             aiSubtitles: aiStore
         )
+        aiStore.jobs[0].status = .paused
+        let pausedAIStatus = localOnlySupport.rowStatus(for: track)
+        #expect(pausedAIStatus?.title == "已暂停")
+        #expect(pausedAIStatus?.tone == .neutral)
+        aiStore.jobs[0].status = .failed
+        aiStore.jobs[0].errorMessage = "识别失败"
+        let failedAIStatus = localOnlySupport.rowStatus(for: track)
+        #expect(failedAIStatus?.title == "生成失败")
+        #expect(failedAIStatus?.tone == .failed)
+        #expect(failedAIStatus?.errorMessage == "识别失败")
+        aiStore.jobs[0].status = .completed
+        #expect(localOnlySupport.rowStatus(for: track) == nil)
         #expect(localOnlySupport.selectableFiles(in: [track]).isEmpty)
         #expect(localOnlySupport.subtitleBadge(for: track) == "原配字幕")
         #expect(localOnlySupport.subtitleBadge(for: secondAudio) == nil)
@@ -819,6 +839,9 @@ struct StateAndTimerTests {
         let rowStatus = localOnlySupport.rowStatus(for: secondAudio)
         #expect(rowStatus?.title == "听译中 42%")
         #expect(rowStatus?.progressAccessibilityLabel == "AI 字幕生成进度")
+        #expect(Int64(0).formattedFileSize == "0 KB")
+        #expect(Int64(-10).formattedFileSize == "0 KB")
+        #expect(!Int64(1024).formattedFileSize.localizedCaseInsensitiveContains("zero"))
     }
 
     @Test func perWorkProgressStorePersistenceAndCorruptionRecovery() throws {

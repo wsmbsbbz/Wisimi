@@ -16,8 +16,7 @@ struct WorkRow: View {
                 url: work.coverURL,
                 cornerRadius: 0,
                 size: CGSize(width: width, height: width * 3 / 4),
-                contentMode: .fit,
-                placeholderWhenMissing: work.id.localID != nil
+                contentMode: .fit
             )
             .overlay(alignment: .bottomLeading) {
                 if let localID = work.id.localID,

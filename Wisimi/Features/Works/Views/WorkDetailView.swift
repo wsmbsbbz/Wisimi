@@ -243,14 +243,15 @@ struct DetailHero: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            GeometryReader { proxy in
-                CoverImage(
-                    url: work.coverURL,
-                    cornerRadius: 18,
-                    size: CGSize(width: proxy.size.width, height: proxy.size.width * 3 / 4),
-                    placeholderWhenMissing: work.reference.localID != nil
-                )
-                .shadow(color: .black.opacity(0.12), radius: 18, y: 8)
+            Color.clear
+                .aspectRatio(4 / 3, contentMode: .fit)
+                .overlay {
+                    CoverImage(
+                        url: work.coverURL,
+                        cornerRadius: 18
+                    )
+                    .accessibilityHidden(true)
+                }
                 .overlay(alignment: .bottomLeading) {
                     if let code = work.catalogCode {
                         Text(code)
@@ -262,8 +263,6 @@ struct DetailHero: View {
                             .copyContextMenu(code, label: work.reference.onlineID == nil ? "作品编号" : "RJ 号")
                     }
                 }
-            }
-            .aspectRatio(4 / 3, contentMode: .fit)
 
             VStack(alignment: .leading, spacing: 12) {
                 Text(work.title)
@@ -319,7 +318,6 @@ struct DetailHero: View {
                 .stroke(.quaternary, lineWidth: 1)
         }
         .clipShape(.rect(cornerRadius: 18))
-        .accessibilityElement(children: .combine)
     }
 
     private func metadataChip<Content: View>(kind: String, name: String, label: String,
@@ -328,6 +326,7 @@ struct DetailHero: View {
             if let onSearch {
                 Button { onSearch(kind, name) } label: { content() }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("\(label)：\(name)")
             } else {
                 content()
             }
