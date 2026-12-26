@@ -100,6 +100,7 @@ actor NarrationSkipStore {
         localWorkID: UUID?,
         modelID: String,
         prioritizedLineIndex: Int?,
+        credentialKey: String = "",
         onBatchComplete: (@MainActor @Sendable (Set<Int>) -> Void)? = nil
     ) async -> NarrationSkipMap? {
         guard !Task.isCancelled else { return nil }
@@ -112,22 +113,22 @@ actor NarrationSkipStore {
         }
 
         let targetURL = sidecarURL(fingerprint: fingerprint, localWorkID: localWorkID)
-        let cacheKey = targetURL.path
+        let inFlightKey = "\(targetURL.path)|\(credentialKey)"
         let callerID = UUID()
         let runID: UUID
         let task: Task<NarrationSkipMap?, Never>
 
         var observerRegistered = false
-        if var existing = inFlight[cacheKey] {
+        if var existing = inFlight[inFlightKey] {
             existing.waiterIDs.insert(callerID)
-            inFlight[cacheKey] = existing
+            inFlight[inFlightKey] = existing
             runID = existing.runID
             task = existing.task
             if let onBatchComplete {
                 observerRegistered = await attachObserverOrdered(
                     callerID: callerID,
                     runID: runID,
-                    cacheKey: cacheKey,
+                    inFlightKey: inFlightKey,
                     onBatchComplete: onBatchComplete
                 )
             }
@@ -137,7 +138,7 @@ actor NarrationSkipStore {
                 guard let self else { return nil }
                 return await self.executeClassification(
                     runID: createdRunID,
-                    cacheKey: cacheKey,
+                    inFlightKey: inFlightKey,
                     targetURL: targetURL,
                     narrationLines: narrationLines,
                     fingerprint: fingerprint,
@@ -145,7 +146,7 @@ actor NarrationSkipStore {
                     prioritizedLineIndex: prioritizedLineIndex
                 )
             }
-            inFlight[cacheKey] = InFlightRun(
+            inFlight[inFlightKey] = InFlightRun(
                 runID: createdRunID,
                 task: createdTask,
                 waiterIDs: [callerID],
@@ -161,10 +162,10 @@ actor NarrationSkipStore {
             await task.value
         } onCancel: {
             Task {
-                await self.detachWaiter(callerID, runID: runID, for: cacheKey)
+                await self.detachWaiter(callerID, runID: runID, for: inFlightKey)
             }
         }
-        detachWaiter(callerID, runID: runID, for: cacheKey)
+        detachWaiter(callerID, runID: runID, for: inFlightKey)
         if !Task.isCancelled, !observerRegistered, let map = result, let onBatchComplete {
             await onBatchComplete(map.skippedIndices)
         }
@@ -174,12 +175,12 @@ actor NarrationSkipStore {
     private func attachObserverOrdered(
         callerID: UUID,
         runID: UUID,
-        cacheKey: String,
+        inFlightKey: String,
         onBatchComplete: @escaping @MainActor @Sendable (Set<Int>) -> Void
     ) async -> Bool {
         var delivered: Set<Int>?
         while !Task.isCancelled {
-            guard var entry = inFlight[cacheKey], entry.runID == runID else { return false }
+            guard var entry = inFlight[inFlightKey], entry.runID == runID else { return false }
             let latest = entry.latestSkipped
             if !latest.isEmpty, latest != delivered {
                 delivered = latest
@@ -187,34 +188,34 @@ actor NarrationSkipStore {
                 continue
             }
             entry.observers[callerID] = onBatchComplete
-            inFlight[cacheKey] = entry
+            inFlight[inFlightKey] = entry
             return true
         }
         return false
     }
 
-    private func detachWaiter(_ callerID: UUID, runID: UUID, for cacheKey: String) {
-        guard var entry = inFlight[cacheKey], entry.runID == runID else { return }
+    private func detachWaiter(_ callerID: UUID, runID: UUID, for inFlightKey: String) {
+        guard var entry = inFlight[inFlightKey], entry.runID == runID else { return }
         entry.waiterIDs.remove(callerID)
         entry.observers.removeValue(forKey: callerID)
         if entry.waiterIDs.isEmpty {
-            inFlight.removeValue(forKey: cacheKey)
+            inFlight.removeValue(forKey: inFlightKey)
             entry.task.cancel()
         } else {
-            inFlight[cacheKey] = entry
+            inFlight[inFlightKey] = entry
         }
     }
 
-    private func finishInFlight(runID: UUID, cacheKey: String) {
-        if inFlight[cacheKey]?.runID == runID {
-            inFlight.removeValue(forKey: cacheKey)
+    private func finishInFlight(runID: UUID, inFlightKey: String) {
+        if inFlight[inFlightKey]?.runID == runID {
+            inFlight.removeValue(forKey: inFlightKey)
         }
     }
 
-    private func notifyObservers(runID: UUID, cacheKey: String, skipped: Set<Int>) async {
-        guard var entry = inFlight[cacheKey], entry.runID == runID else { return }
+    private func notifyObservers(runID: UUID, inFlightKey: String, skipped: Set<Int>) async {
+        guard var entry = inFlight[inFlightKey], entry.runID == runID else { return }
         entry.latestSkipped = skipped
-        inFlight[cacheKey] = entry
+        inFlight[inFlightKey] = entry
         let observers = Array(entry.observers.values)
         for observer in observers {
             guard !Task.isCancelled else { return }
@@ -224,14 +225,14 @@ actor NarrationSkipStore {
 
     private func executeClassification(
         runID: UUID,
-        cacheKey: String,
+        inFlightKey: String,
         targetURL: URL,
         narrationLines: [String],
         fingerprint: String,
         modelID: String,
         prioritizedLineIndex: Int?
     ) async -> NarrationSkipMap? {
-        defer { finishInFlight(runID: runID, cacheKey: cacheKey) }
+        defer { finishInFlight(runID: runID, inFlightKey: inFlightKey) }
         guard !Task.isCancelled else { return nil }
 
         let batches = NarrationSkipFingerprint.batchOrder(
@@ -275,7 +276,7 @@ actor NarrationSkipStore {
                     accumulatedSkipped.insert(range.lowerBound + localIndex)
                 }
                 completedBatches += 1
-                await notifyObservers(runID: runID, cacheKey: cacheKey, skipped: accumulatedSkipped)
+                await notifyObservers(runID: runID, inFlightKey: inFlightKey, skipped: accumulatedSkipped)
             } catch NarrationSkipBatchError.batchFailOpen(let reason) {
                 DiagnosticLogService.shared.record(
                     level: .warning,

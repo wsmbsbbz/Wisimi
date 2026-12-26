@@ -1273,13 +1273,13 @@ struct WorkAudioPlayerNarrationSkipTests {
             endpointProvider: { try await endpointState.resolve() }
         )
         let edge = SpeechStub()
-        var credentialKey = "openRouter|0"
+        let credentialKey = CredentialKeyBox("openRouter|0")
         let player = Self.makePlayer(
             root: root,
             defaults: defaults,
             edge: edge,
             skipStore: skipStore,
-            narrationSkipCredentialKeyProvider: { credentialKey }
+            narrationSkipCredentialKeyProvider: { credentialKey.value }
         )
         player.applyRestoredPlayback(
             context: (queue: [track], siblings: [track], index: 0),
@@ -1309,7 +1309,7 @@ struct WorkAudioPlayerNarrationSkipTests {
         try await Task.sleep(for: .milliseconds(40))
         #expect(await endpointState.resolveCount == 1)
 
-        credentialKey = "openRouter|1"
+        credentialKey.value = "openRouter|1"
         await endpointState.setEndpoint(try Self.makeEndpoint())
         player.syncNarration()
 
@@ -1322,6 +1322,152 @@ struct WorkAudioPlayerNarrationSkipTests {
         try await Task.sleep(for: .milliseconds(40))
         #expect(await classifier.calls.count == 1)
         player.pauseCurrent()
+    }
+
+    @Test func credentialKeyChangeWhileInFlightDoesNotCoalesceOntoStaleRun() async throws {
+        let root = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "WSM49-CredKeyInFlight-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let audioURL = root.appendingPathComponent("09.mp3")
+        try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: audioURL)
+        let track = try Self.makeLocalTrack(title: "09.mp3", url: audioURL)
+        let workID = UUID()
+
+        let oldEndpoint = try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "sk-old-stale")
+        let newEndpoint = try AIResolvedEndpoint(profile: .openRouterDefault, apiKey: "sk-new-valid")
+        let endpointState = MutableEndpointState()
+        await endpointState.setEndpoint(oldEndpoint)
+
+        let classifier = KeyedSuspendSkipClassifier()
+        defer { Task { await classifier.cancelAll() } }
+
+        let skipStore = NarrationSkipStore(
+            localWorksDirectory: root.appendingPathComponent("LocalWorks", isDirectory: true),
+            cachesDirectory: root.appendingPathComponent("Caches", isDirectory: true),
+            classifier: classifier,
+            endpointProvider: { try await endpointState.resolve() }
+        )
+        let edge = SpeechStub()
+        let credentialKey = CredentialKeyBox("openRouter|0")
+        let player = Self.makePlayer(
+            root: root,
+            defaults: defaults,
+            edge: edge,
+            skipStore: skipStore,
+            narrationSkipCredentialKeyProvider: { credentialKey.value }
+        )
+        player.applyRestoredPlayback(
+            context: (queue: [track], siblings: [track], index: 0),
+            work: Self.makeWork(id: workID),
+            coverURL: nil,
+            resumePosition: 0
+        )
+        await player.loadTask?.value
+        player.player.replaceCurrentItem(with: nil)
+
+        let lines = [SubtitleLine(start: 0, end: 5, text: "嗯啊")]
+        player.setSubtitleState(lines: lines, sources: [.original], active: .original)
+        player.narrationSettings.isEnabled = true
+        player.updatePlaybackProgress(position: 1.0, duration: 30, state: .playing)
+        player.updateSubtitle()
+        player.syncNarration()
+
+        try await waitUntilMainActor { await classifier.hasPending(apiKey: "sk-old-stale") }
+        #expect(await classifier.recordedAPIKeys == ["sk-old-stale"])
+
+        // Keep the stale-credential in-flight entry alive across the player's cancellation
+        // so any coalescing bug reproduces deterministically regardless of onCancel timing.
+        let narrationLines = NarrationSkipFingerprint.narrationLines(for: lines)
+        let fp = NarrationSkipFingerprint.compute(narrationLines: narrationLines, modelID: Self.testModelID)
+        let staleWaiter = Task {
+            await skipStore.classify(
+                narrationLines: narrationLines,
+                fingerprint: fp,
+                localWorkID: workID,
+                modelID: Self.testModelID,
+                prioritizedLineIndex: 0,
+                credentialKey: "openRouter|0"
+            )
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(await classifier.recordedAPIKeys == ["sk-old-stale"])
+
+        credentialKey.value = "openRouter|1"
+        await endpointState.setEndpoint(newEndpoint)
+        player.syncNarration()
+
+        try await waitUntilMainActor { await classifier.hasPending(apiKey: "sk-new-valid") }
+        #expect(await classifier.recordedAPIKeys == ["sk-old-stale", "sk-new-valid"])
+
+        await classifier.resume(
+            apiKey: "sk-old-stale",
+            with: .failure(NarrationSkipBatchError.abortTrack(reason: "http401"))
+        )
+        let staleResult = await staleWaiter.value
+        #expect(staleResult == nil)
+        #expect(await classifier.hasPending(apiKey: "sk-new-valid"))
+
+        await classifier.resume(apiKey: "sk-new-valid", with: .success(Set([0])))
+        try await waitUntil {
+            player.narrationSkippedIndices == Set([0])
+                && player.narrationPlayer.currentItem == nil
+                && player.narrationSkipTask == nil
+        }
+        #expect(await endpointState.resolveCount == 2)
+        #expect(await classifier.recordedAPIKeys == ["sk-old-stale", "sk-new-valid"])
+        #expect(player.isSubtitleSkippedByAIFilter(at: 0))
+        #expect(await skipStore.cachedMap(fingerprint: fp, localWorkID: workID, modelID: Self.testModelID)?.skippedIndices == Set([0]))
+        player.pauseCurrent()
+    }
+}
+
+@MainActor
+private final class CredentialKeyBox {
+    var value: String
+
+    init(_ value: String) {
+        self.value = value
+    }
+}
+
+private actor KeyedSuspendSkipClassifier: NarrationSkipClassifying {
+    private(set) var recordedAPIKeys: [String] = []
+    private var pending: [String: [CheckedContinuation<Set<Int>, Error>]] = [:]
+
+    func hasPending(apiKey: String) -> Bool {
+        !(pending[apiKey]?.isEmpty ?? true)
+    }
+
+    func resume(apiKey: String, with result: Result<Set<Int>, Error>) {
+        guard var queue = pending[apiKey], !queue.isEmpty else { return }
+        let continuation = queue.removeFirst()
+        pending[apiKey] = queue.isEmpty ? nil : queue
+        continuation.resume(with: result)
+    }
+
+    func cancelAll() {
+        let active = pending
+        pending.removeAll()
+        for queue in active.values {
+            for continuation in queue {
+                continuation.resume(throwing: CancellationError())
+            }
+        }
+    }
+
+    func classifySkipIndices(
+        batch _: [String],
+        contextLines _: [String],
+        modelID _: String,
+        endpoint: AIResolvedEndpoint
+    ) async throws -> Set<Int> {
+        recordedAPIKeys.append(endpoint.apiKey)
+        return try await withCheckedThrowingContinuation { continuation in
+            pending[endpoint.apiKey, default: []].append(continuation)
+        }
     }
 }
 

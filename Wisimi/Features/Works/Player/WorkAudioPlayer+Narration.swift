@@ -141,7 +141,8 @@ extension WorkAudioPlayer {
                 fingerprint: fingerprint,
                 localWorkID: localWorkID,
                 modelID: modelID,
-                prioritizedLineIndex: prioritizedLineIndex
+                prioritizedLineIndex: prioritizedLineIndex,
+                credentialKey: inputKey.credentialKey
             ) { [weak self] updatedSkipped in
                 guard let self,
                       !Task.isCancelled,
