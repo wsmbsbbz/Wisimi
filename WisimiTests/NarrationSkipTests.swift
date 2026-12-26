@@ -394,6 +394,132 @@ struct NarrationSkipTests {
         #expect(await rec1.snapshots == [Set([1])])
         #expect(await rec2.snapshots == [Set([1])])
     }
+
+    @Test func http200ErrorEnvelopeHTMLAndFinishReasonErrorAbortWithoutNegativeCache() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisimi-skip-http200-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let endpoint = try Self.makeEndpoint()
+        let modelID = "deepseek/deepseek-chat"
+        let twoBatchLines = (0..<120).map { "第\($0)句" }
+        let fp = NarrationSkipFingerprint.compute(narrationLines: twoBatchLines, modelID: modelID)
+        let okResponse = try #require(HTTPURLResponse(
+            url: endpoint.profile.chatCompletionsURL,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: nil
+        ))
+
+        let abortCases: [(name: String, payload: (Data, URLResponse), expectedReason: String)] = [
+            (
+                "errorEnvelope",
+                (Data(#"{"error":{"message":"upstream overloaded","code":502}}"#.utf8), okResponse),
+                "invalidEnvelope"
+            ),
+            (
+                "htmlCaptivePortal",
+                (Data("<html>captive portal</html>".utf8), okResponse),
+                "invalidEnvelope"
+            ),
+            (
+                "finishReasonErrorLower",
+                try Self.makeChatResponse(content: #"{"skip":[]}"#, finishReason: "error"),
+                "finishReasonError"
+            ),
+            (
+                "finishReasonErrorUpper",
+                try Self.makeChatResponse(content: #"{"skip":[]}"#, finishReason: "ERROR"),
+                "finishReasonError"
+            )
+        ]
+
+        for abortCase in abortCases {
+            let directTransport = StubAITransport()
+            let directClassifier = CloudNarrationSkipClassifier(transport: directTransport)
+            await directTransport.enqueue(.success(abortCase.payload))
+            do {
+                _ = try await directClassifier.classifySkipIndices(
+                    batch: ["嗯啊"],
+                    contextLines: [],
+                    modelID: modelID,
+                    endpoint: endpoint
+                )
+                Issue.record("Expected abortTrack for \(abortCase.name)")
+            } catch let error as NarrationSkipBatchError {
+                #expect(error == .abortTrack(reason: abortCase.expectedReason))
+            }
+
+            let workID = UUID()
+            let storeTransport = StubAITransport()
+            await storeTransport.enqueue(.success(abortCase.payload))
+            await storeTransport.enqueue(.success(try Self.makeChatResponse(content: #"{"skip":[0]}"#)))
+            let store = NarrationSkipStore(
+                localWorksDirectory: root.appendingPathComponent("LocalWorks", isDirectory: true),
+                cachesDirectory: root.appendingPathComponent("Caches", isDirectory: true),
+                classifier: CloudNarrationSkipClassifier(transport: storeTransport),
+                endpointProvider: { endpoint }
+            )
+            let result = await store.classify(
+                narrationLines: twoBatchLines,
+                fingerprint: fp,
+                localWorkID: workID,
+                modelID: modelID,
+                prioritizedLineIndex: 0
+            )
+            #expect(result == nil)
+            #expect(await storeTransport.sentRequests.count == 1)
+            let sidecar = store.sidecarURL(fingerprint: fp, localWorkID: workID)
+            #expect(!FileManager.default.fileExists(atPath: sidecar.path))
+            #expect(await store.cachedMap(fingerprint: fp, localWorkID: workID, modelID: modelID) == nil)
+        }
+
+        let filterDirectTransport = StubAITransport()
+        let filterDirectClassifier = CloudNarrationSkipClassifier(transport: filterDirectTransport)
+        await filterDirectTransport.enqueue(.success(
+            try Self.makeChatResponse(content: #"{"skip":[0]}"#, finishReason: "CONTENT_FILTER")
+        ))
+        do {
+            _ = try await filterDirectClassifier.classifySkipIndices(
+                batch: ["嗯啊"],
+                contextLines: [],
+                modelID: modelID,
+                endpoint: endpoint
+            )
+            Issue.record("Expected batchFailOpen for CONTENT_FILTER")
+        } catch let error as NarrationSkipBatchError {
+            #expect(error == .batchFailOpen(reason: "contentFilter"))
+        }
+
+        let filterWorkID = UUID()
+        let filterStoreTransport = StubAITransport()
+        await filterStoreTransport.enqueue(.success(
+            try Self.makeChatResponse(content: #"{"skip":[0]}"#, finishReason: "CONTENT_FILTER")
+        ))
+        await filterStoreTransport.enqueue(.success(
+            try Self.makeChatResponse(content: #"{"skip":[1]}"#, finishReason: "stop")
+        ))
+        let filterStore = NarrationSkipStore(
+            localWorksDirectory: root.appendingPathComponent("LocalWorks", isDirectory: true),
+            cachesDirectory: root.appendingPathComponent("Caches", isDirectory: true),
+            classifier: CloudNarrationSkipClassifier(transport: filterStoreTransport),
+            endpointProvider: { endpoint }
+        )
+        let filterResult = await filterStore.classify(
+            narrationLines: twoBatchLines,
+            fingerprint: fp,
+            localWorkID: filterWorkID,
+            modelID: modelID,
+            prioritizedLineIndex: 0
+        )
+        let completed = try #require(filterResult)
+        #expect(await filterStoreTransport.sentRequests.count == 2)
+        #expect(completed.skippedIndices == Set([101]))
+        #expect(completed.completedBatches == 2)
+        #expect(completed.totalBatches == 2)
+        let filterSidecar = filterStore.sidecarURL(fingerprint: fp, localWorkID: filterWorkID)
+        #expect(FileManager.default.fileExists(atPath: filterSidecar.path))
+    }
 }
 
 private func waitUntilMainActor(_ condition: @escaping @Sendable () async -> Bool) async throws {
@@ -415,12 +541,14 @@ private final class BatchCallbackRecorder {
 
 private actor MutableEndpointState {
     private var endpoint: AIResolvedEndpoint?
+    private(set) var resolveCount = 0
 
     func setEndpoint(_ endpoint: AIResolvedEndpoint?) {
         self.endpoint = endpoint
     }
 
     func resolve() throws -> AIResolvedEndpoint {
+        resolveCount += 1
         guard let endpoint else {
             throw AISubtitleError.cloudCredentialMissing
         }
@@ -453,6 +581,7 @@ private actor StubSkipClassifier: NarrationSkipClassifying {
     }
 
     private(set) var calls: [Call] = []
+    private(set) var cancelledCount = 0
     private var responses: [Result<Set<Int>, Error>] = []
     private var suspendBeforeReturning = false
     private var pendingContinuation: CheckedContinuation<Void, Error>?
@@ -475,8 +604,10 @@ private actor StubSkipClassifier: NarrationSkipClassifying {
     }
 
     private func cancelPending() {
-        pendingContinuation?.resume(throwing: CancellationError())
+        guard let continuation = pendingContinuation else { return }
+        cancelledCount += 1
         pendingContinuation = nil
+        continuation.resume(throwing: CancellationError())
     }
 
     func classifySkipIndices(
@@ -550,7 +681,9 @@ struct WorkAudioPlayerNarrationSkipTests {
         defaults: UserDefaults,
         edge: any TTSProviderSynthesizing,
         skipStore: NarrationSkipStore,
-        storage: AISubtitleStorage? = nil
+        storage: AISubtitleStorage? = nil,
+        subtitlePreviewProvider: SubtitleTrackController.PreviewLoader? = nil,
+        narrationSkipCredentialKeyProvider: (@MainActor () -> String)? = nil
     ) -> WorkAudioPlayer {
         let settings = AINarrationSettings(defaults: defaults)
         settings.model = .edge
@@ -568,8 +701,10 @@ struct WorkAudioPlayerNarrationSkipTests {
             subtitleStorage: storage ?? AISubtitleStorage(directory: root.appendingPathComponent("LocalWorks", isDirectory: true)),
             snapshotStore: PlaybackSnapshotStore(defaults: defaults),
             synthesis: coordinator,
+            subtitlePreviewProvider: subtitlePreviewProvider,
             narrationSkipStore: skipStore,
-            narrationSkipModelProvider: { Self.testModelID }
+            narrationSkipModelProvider: { Self.testModelID },
+            narrationSkipCredentialKeyProvider: narrationSkipCredentialKeyProvider ?? { "openRouter|0" }
         )
     }
 
@@ -926,6 +1061,280 @@ struct WorkAudioPlayerNarrationSkipTests {
         #expect(player.narrationState == .enabled)
         #expect(player.narrationSettings.runtimeNotice == nil)
         player.pauseCurrent()
+    }
+
+    @Test func incrementalPreviewWhileOriginalStaysActiveDoesNotCancelInFlightSkipClassification() async throws {
+        let root = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "WSM49-OrigPreview-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let audioURL = root.appendingPathComponent("06.mp3")
+        let vttURL = root.appendingPathComponent("06.vtt")
+        try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: audioURL)
+        let originalLines = [
+            SubtitleLine(start: 0, end: 3, text: "嗯啊"),
+            SubtitleLine(start: 4, end: 8, text: "早安")
+        ]
+        try VTTWriter.render(originalLines).write(to: vttURL, atomically: true, encoding: .utf8)
+
+        let audioTrack = try Self.makeLocalTrack(title: "06.mp3", url: audioURL)
+        let subTrack = try Self.makeLocalTrack(title: "06.vtt", url: vttURL, type: "text")
+        let workID = UUID()
+        let endpoint = try Self.makeEndpoint()
+
+        let classifier = StubSkipClassifier()
+        await classifier.setSuspendBeforeReturning(true)
+        await classifier.enqueue(.success(Set([0])))
+        let skipStore = NarrationSkipStore(
+            localWorksDirectory: root.appendingPathComponent("LocalWorks", isDirectory: true),
+            cachesDirectory: root.appendingPathComponent("Caches", isDirectory: true),
+            classifier: classifier,
+            endpointProvider: { endpoint }
+        )
+        let edge = SpeechStub()
+        let player = Self.makePlayer(root: root, defaults: defaults, edge: edge, skipStore: skipStore)
+        player.applyRestoredPlayback(
+            context: (queue: [audioTrack], siblings: [audioTrack, subTrack], index: 0),
+            work: Self.makeWork(id: workID),
+            coverURL: nil,
+            resumePosition: 0.5
+        )
+        await player.loadTask?.value
+        player.player.replaceCurrentItem(with: nil)
+        #expect(player.activeSubtitleSource == .original)
+        #expect(player.subtitles.count == 2)
+
+        player.narrationSettings.isEnabled = true
+        player.updatePlaybackProgress(position: 0.5, duration: 30, state: .playing)
+        player.updateSubtitle()
+        player.syncNarration()
+        try await waitUntilMainActor { await classifier.hasPendingWaiter }
+        let initialRevision = player.subtitleRevision
+        let initialTask = try #require(player.narrationSkipTask)
+
+        let jobID = UUID()
+        for sequence in 1...2 {
+            let previewSnap = AISubtitlePreviewSnapshot(
+                jobID: jobID,
+                localWorkID: workID,
+                trackKey: AISubtitleKey.trackKey(for: audioTrack),
+                trackID: audioTrack.id,
+                trackTitle: audioTrack.title,
+                mediaURLString: audioURL.absoluteString,
+                kind: .prefixTranscription,
+                expectsChineseTranslation: true,
+                lines: [
+                    SubtitleLine(start: 0, end: 3, originalText: "んっ\(sequence)", translatedText: nil)
+                ],
+                generatedThrough: TimeInterval(sequence * 5),
+                completedUnits: sequence,
+                totalUnits: 4,
+                sequence: UInt64(sequence)
+            )
+            player.handleSubtitleEvent(.incremental(previewSnap))
+        }
+
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(player.activeSubtitleSource == .original)
+        #expect(!player.isDisplayingActivePreview)
+        #expect(player.subtitleRevision == initialRevision)
+        #expect(!initialTask.isCancelled)
+        #expect(await classifier.calls.count == 1)
+        #expect(await classifier.cancelledCount == 0)
+        #expect(await classifier.hasPendingWaiter)
+
+        await classifier.releasePending()
+        try await waitUntil { player.narrationSkippedIndices == Set([0]) && player.narrationPlayer.currentItem == nil }
+        #expect(await classifier.calls.count == 1)
+        #expect(await classifier.cancelledCount == 0)
+        #expect(player.isSubtitleSkippedByAIFilter(at: 0))
+        #expect(!player.isSubtitleSkippedByAIFilter(at: 1))
+        player.pauseCurrent()
+    }
+
+    @Test func midLoadSyncProgressDoesNotLeakEdgeTTSForCachedSkippedLines() async throws {
+        let root = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "WSM49-MidLoadRace-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let audioURL = root.appendingPathComponent("07.mp3")
+        let vttURL = root.appendingPathComponent("07.vtt")
+        try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: audioURL)
+        let lines = [
+            SubtitleLine(start: 0, end: 2.5, text: "嗯啊"),
+            SubtitleLine(start: 3, end: 5.5, text: "哈啊"),
+            SubtitleLine(start: 6, end: 8.5, text: "晚上好")
+        ]
+        try VTTWriter.render(lines).write(to: vttURL, atomically: true, encoding: .utf8)
+
+        let audioTrack = try Self.makeLocalTrack(title: "07.mp3", url: audioURL)
+        let subTrack = try Self.makeLocalTrack(title: "07.vtt", url: vttURL, type: "text")
+        let workID = UUID()
+        let localDir = root.appendingPathComponent("LocalWorks", isDirectory: true)
+        let cachesDir = root.appendingPathComponent("Caches", isDirectory: true)
+        let endpoint = try Self.makeEndpoint()
+
+        let seedingClassifier = StubSkipClassifier()
+        await seedingClassifier.enqueue(.success(Set([0, 1])))
+        let seedingStore = NarrationSkipStore(
+            localWorksDirectory: localDir,
+            cachesDirectory: cachesDir,
+            classifier: seedingClassifier,
+            endpointProvider: { endpoint }
+        )
+        let narrationLines = NarrationSkipFingerprint.narrationLines(for: lines)
+        let fp = NarrationSkipFingerprint.compute(narrationLines: narrationLines, modelID: Self.testModelID)
+        let seeded = await seedingStore.classify(
+            narrationLines: narrationLines,
+            fingerprint: fp,
+            localWorkID: workID,
+            modelID: Self.testModelID,
+            prioritizedLineIndex: 0
+        )
+        #expect(seeded?.skippedIndices == Set([0, 1]))
+
+        let playbackClassifier = StubSkipClassifier()
+        let skipStore = NarrationSkipStore(
+            localWorksDirectory: localDir,
+            cachesDirectory: cachesDir,
+            classifier: playbackClassifier,
+            endpointProvider: { endpoint }
+        )
+        let edge = SpeechStub()
+        let recorder = MidLoadSyncRecorder()
+        let player = Self.makePlayer(
+            root: root,
+            defaults: defaults,
+            edge: edge,
+            skipStore: skipStore,
+            subtitlePreviewProvider: { _, _ in
+                Task { @MainActor in
+                    recorder.triggerMidLoadSync()
+                }
+                return nil
+            }
+        )
+        recorder.player = player
+        player.setDebugMetadata(
+            queue: [audioTrack],
+            siblings: [audioTrack, subTrack],
+            currentIndex: 0,
+            workReference: .local(workID),
+            workTitle: "旁白过滤测试作品",
+            circleName: "测试社团"
+        )
+        player.narrationSettings.isEnabled = true
+        player.updatePlaybackProgress(position: 0.5, duration: 30, state: .playing)
+        player.subtitleLoadGeneration &+= 1
+        let expectedGeneration = player.subtitleLoadGeneration
+
+        await player.loadSubtitlesForCurrentTrack(
+            track: audioTrack,
+            siblings: [audioTrack, subTrack],
+            localWorkID: workID,
+            expectedGeneration: expectedGeneration
+        )
+
+        try await waitUntil { edge.requests.map(\.text) == ["晚上好"] }
+        try await Task.sleep(for: .milliseconds(40))
+
+        #expect(recorder.midLoadSyncRan)
+        #expect(recorder.subtitlesAtMidLoadSync == 0)
+        #expect(edge.requests.map(\.text) == ["晚上好"])
+        #expect(await playbackClassifier.calls.isEmpty)
+        #expect(player.narrationSkippedIndices == Set([0, 1]))
+        #expect(player.narrationPlayer.currentItem == nil)
+        player.pauseCurrent()
+    }
+
+    @Test func credentialKeyChangeAutomaticallyRetriggersSkipClassificationDuringPlayback() async throws {
+        let root = try Self.makeTempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "WSM49-CredKey-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let audioURL = root.appendingPathComponent("08.mp3")
+        try FileManager.default.copyItem(at: TestFixtures.silenceMP3URL, to: audioURL)
+        let track = try Self.makeLocalTrack(title: "08.mp3", url: audioURL)
+        let workID = UUID()
+
+        let classifier = StubSkipClassifier()
+        await classifier.enqueue(.success(Set([0])))
+        let endpointState = MutableEndpointState()
+        let skipStore = NarrationSkipStore(
+            localWorksDirectory: root.appendingPathComponent("LocalWorks", isDirectory: true),
+            cachesDirectory: root.appendingPathComponent("Caches", isDirectory: true),
+            classifier: classifier,
+            endpointProvider: { try await endpointState.resolve() }
+        )
+        let edge = SpeechStub()
+        var credentialKey = "openRouter|0"
+        let player = Self.makePlayer(
+            root: root,
+            defaults: defaults,
+            edge: edge,
+            skipStore: skipStore,
+            narrationSkipCredentialKeyProvider: { credentialKey }
+        )
+        player.applyRestoredPlayback(
+            context: (queue: [track], siblings: [track], index: 0),
+            work: Self.makeWork(id: workID),
+            coverURL: nil,
+            resumePosition: 0
+        )
+        await player.loadTask?.value
+        player.player.replaceCurrentItem(with: nil)
+
+        player.setSubtitleState(lines: [SubtitleLine(start: 0, end: 5, text: "嗯啊")], sources: [.original], active: .original)
+        player.narrationSettings.isEnabled = true
+        player.updatePlaybackProgress(position: 1.0, duration: 30, state: .playing)
+        player.updateSubtitle()
+        player.syncNarration()
+
+        try await waitUntilMainActor { await endpointState.resolveCount == 1 }
+        try await waitUntil {
+            player.narrationSkipTask == nil
+                && edge.requests.map(\.text) == ["嗯啊"]
+                && player.narrationPlayer.currentItem != nil
+        }
+        #expect(await classifier.calls.isEmpty)
+        #expect(player.narrationSkippedIndices.isEmpty)
+
+        player.syncNarration()
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(await endpointState.resolveCount == 1)
+
+        credentialKey = "openRouter|1"
+        await endpointState.setEndpoint(try Self.makeEndpoint())
+        player.syncNarration()
+
+        try await waitUntil { player.narrationSkippedIndices == Set([0]) && player.narrationPlayer.currentItem == nil }
+        #expect(await endpointState.resolveCount == 2)
+        #expect(await classifier.calls.count == 1)
+        #expect(player.isSubtitleSkippedByAIFilter(at: 0))
+
+        player.syncNarration()
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(await classifier.calls.count == 1)
+        player.pauseCurrent()
+    }
+}
+
+@MainActor
+private final class MidLoadSyncRecorder {
+    weak var player: WorkAudioPlayer?
+    private(set) var midLoadSyncRan = false
+    private(set) var subtitlesAtMidLoadSync: Int?
+
+    func triggerMidLoadSync() {
+        midLoadSyncRan = true
+        subtitlesAtMidLoadSync = player?.subtitles.count
+        player?.syncProgress(flushingWorkProgress: false)
     }
 }
 

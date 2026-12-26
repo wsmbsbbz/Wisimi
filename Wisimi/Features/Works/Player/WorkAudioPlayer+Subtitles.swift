@@ -18,18 +18,60 @@ extension WorkAudioPlayer {
         guard !Task.isCancelled,
               subtitleLoadGeneration == expectedGeneration,
               currentTrack?.id == track.id else { return }
+
+        let willDisplayActivePreview = subtitleController.activeSource == .aiGenerated
+            && subtitleController.previewSnapshot.map { !$0.lines.isEmpty } == true
+        var preloadedSkip: (
+            modelID: String,
+            credentialKey: String,
+            fingerprint: String,
+            skippedIndices: Set<Int>
+        )?
+        if narrationSettings.isAIFilterEnabled, !willDisplayActivePreview, !lines.isEmpty {
+            let modelID = narrationSkipModelProvider()
+            let credentialKey = narrationSkipCredentialKeyProvider()
+            let narrationLines = NarrationSkipFingerprint.narrationLines(for: lines)
+            let fingerprint = NarrationSkipFingerprint.compute(
+                narrationLines: narrationLines,
+                modelID: modelID
+            )
+            if let cached = await narrationSkipStore.cachedMap(
+                fingerprint: fingerprint,
+                localWorkID: localWorkID,
+                modelID: modelID
+            ) {
+                preloadedSkip = (modelID, credentialKey, fingerprint, cached.skippedIndices)
+            }
+            guard !Task.isCancelled,
+                  subtitleLoadGeneration == expectedGeneration,
+                  currentTrack?.id == track.id else { return }
+        }
+
         setSubtitleState(
-            lines: lines,
+            lines: subtitleController.activeLines,
             sources: subtitleController.availableSources,
             active: subtitleController.activeSource,
             preview: subtitleController.previewSnapshot,
             header: subtitleController.activeHeader
         )
         updateSubtitle()
-        await loadCachedNarrationSkipIfAvailable()
-        guard !Task.isCancelled,
-              subtitleLoadGeneration == expectedGeneration,
-              currentTrack?.id == track.id else { return }
+        if let preloadedSkip,
+           narrationSettings.isAIFilterEnabled,
+           !isDisplayingActivePreview,
+           subtitles == lines,
+           narrationSkipModelProvider() == preloadedSkip.modelID,
+           narrationSkipCredentialKeyProvider() == preloadedSkip.credentialKey {
+            narrationSkipInputKey = NarrationSkipInputKey(
+                localWorkID: localWorkID,
+                trackID: track.id,
+                source: activeSubtitleSource,
+                subtitleRevision: subtitleRevision,
+                modelID: preloadedSkip.modelID,
+                credentialKey: preloadedSkip.credentialKey
+            )
+            narrationSkipFingerprint = preloadedSkip.fingerprint
+            narrationSkippedIndices = preloadedSkip.skippedIndices
+        }
         syncNarration()
         prefetchUpcomingNarration()
     }

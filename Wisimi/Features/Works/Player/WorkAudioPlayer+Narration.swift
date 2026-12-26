@@ -17,6 +17,7 @@ extension WorkAudioPlayer {
         let source: SubtitleSourceKind
         let subtitleRevision: UInt64
         let modelID: String
+        let credentialKey: String
     }
 
     func observePlayerAndSettings() {
@@ -98,42 +99,6 @@ extension WorkAudioPlayer {
         }
     }
 
-    func loadCachedNarrationSkipIfAvailable() async {
-        guard narrationSettings.isAIFilterEnabled,
-              !isDisplayingActivePreview,
-              !subtitles.isEmpty,
-              let track = currentTrack else { return }
-        let modelID = narrationSkipModelProvider()
-        let localWorkID = workReference?.localID
-        let expectedRevision = subtitleRevision
-        let inputKey = NarrationSkipInputKey(
-            localWorkID: localWorkID,
-            trackID: track.id,
-            source: activeSubtitleSource,
-            subtitleRevision: expectedRevision,
-            modelID: modelID
-        )
-        let narrationLines = NarrationSkipFingerprint.narrationLines(for: subtitles)
-        let fingerprint = NarrationSkipFingerprint.compute(
-            narrationLines: narrationLines,
-            modelID: modelID
-        )
-        let cached = await narrationSkipStore.cachedMap(
-            fingerprint: fingerprint,
-            localWorkID: localWorkID,
-            modelID: modelID
-        )
-        guard !Task.isCancelled,
-              let cached,
-              narrationSettings.isAIFilterEnabled,
-              !isDisplayingActivePreview,
-              currentTrack?.id == track.id,
-              subtitleRevision == expectedRevision else { return }
-        narrationSkipInputKey = inputKey
-        narrationSkipFingerprint = fingerprint
-        narrationSkippedIndices = cached.skippedIndices
-    }
-
     func scheduleNarrationSkipIfNeeded() {
         guard narrationSettings.isEnabled,
               narrationSettings.isAIFilterEnabled,
@@ -142,13 +107,15 @@ extension WorkAudioPlayer {
               let currentTrack else { return }
 
         let modelID = narrationSkipModelProvider()
+        let credentialKey = narrationSkipCredentialKeyProvider()
         let localWorkID = workReference?.localID
         let inputKey = NarrationSkipInputKey(
             localWorkID: localWorkID,
             trackID: currentTrack.id,
             source: activeSubtitleSource,
             subtitleRevision: subtitleRevision,
-            modelID: modelID
+            modelID: modelID,
+            credentialKey: credentialKey
         )
         guard narrationSkipInputKey != inputKey else { return }
 

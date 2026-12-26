@@ -115,13 +115,17 @@ nonisolated struct CloudNarrationSkipClassifier: NarrationSkipClassifying, Senda
         do {
             decoded = try JSONDecoder().decode(ChatCompletionResponse.self, from: data)
         } catch {
-            throw NarrationSkipBatchError.batchFailOpen(reason: "invalidEnvelope")
+            throw NarrationSkipBatchError.abortTrack(reason: "invalidEnvelope")
         }
 
         guard let choice = decoded.choices.first else {
             throw NarrationSkipBatchError.batchFailOpen(reason: "emptyChoices")
         }
-        if choice.finishReason == "content_filter" {
+        let finishReason = choice.finishReason?.lowercased()
+        if finishReason == "error" {
+            throw NarrationSkipBatchError.abortTrack(reason: "finishReasonError")
+        }
+        if finishReason == "content_filter" {
             throw NarrationSkipBatchError.batchFailOpen(reason: "contentFilter")
         }
         guard let content = choice.message.content,

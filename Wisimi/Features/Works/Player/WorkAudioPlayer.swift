@@ -82,6 +82,7 @@ final class WorkAudioPlayer {
     @ObservationIgnored let synthesis: TTSCoordinator
     @ObservationIgnored let narrationSkipStore: NarrationSkipStore
     @ObservationIgnored let narrationSkipModelProvider: @MainActor () -> String
+    @ObservationIgnored let narrationSkipCredentialKeyProvider: @MainActor () -> String
     @ObservationIgnored let player = AVPlayer()
     @ObservationIgnored let narrationPlayer = AVPlayer()
 
@@ -158,7 +159,8 @@ final class WorkAudioPlayer {
         synthesis: TTSCoordinator = TTSCoordinator(),
         subtitlePreviewProvider: SubtitleTrackController.PreviewLoader? = nil,
         narrationSkipStore: NarrationSkipStore = .shared,
-        narrationSkipModelProvider: (@MainActor () -> String)? = nil
+        narrationSkipModelProvider: (@MainActor () -> String)? = nil,
+        narrationSkipCredentialKeyProvider: (@MainActor () -> String)? = nil
     ) {
         self.source = source
         self.narrationSettings = narrationSettings
@@ -176,6 +178,9 @@ final class WorkAudioPlayer {
             AISubtitlePreferences.shared.effectiveTranslationModelID(
                 for: AIProviderAccountStore.shared.activeProviderID
             )
+        }
+        self.narrationSkipCredentialKeyProvider = narrationSkipCredentialKeyProvider ?? {
+            "\(AIProviderAccountStore.shared.activeProviderID.rawValue)|\(AIProviderAccountStore.shared.credentialRevision)"
         }
         self.subtitleDisplayMode = controller.displayMode
         self.repeatMode = snapshotStore.loadRepeatMode()
@@ -433,12 +438,16 @@ final class WorkAudioPlayer {
         preview: AISubtitlePreviewSnapshot? = nil,
         header: AISubtitleVTTHeader? = nil
     ) {
+        let wasDisplayingPreview = isDisplayingActivePreview
+        let linesOrSourceChanged = subtitles != lines || activeSubtitleSource != active
         subtitles = lines
         availableSubtitleSources = sources
         activeSubtitleSource = active
         activeSubtitlePreview = preview
         activeSubtitleHeader = header
-        subtitleRevision &+= 1
+        if linesOrSourceChanged || wasDisplayingPreview != isDisplayingActivePreview {
+            subtitleRevision &+= 1
+        }
     }
 
     #if DEBUG
