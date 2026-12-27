@@ -10,6 +10,7 @@ struct WorkDetailView: View {
     let onOpenWork: (WorkReference) -> Void
     var onOpenLocalLibrary: (() -> Void)?
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var downloads = DownloadStore.shared
     @State private var paletteStore = AmbientArtworkPaletteStore()
     @State private var pageState: WorkDetailPageState
@@ -53,8 +54,8 @@ struct WorkDetailView: View {
                         localWorkID: localSavedWork?.localWorkID
                     )
                     let currentItems = pageState.currentPath.last?.children ?? pageState.tracks
-                    VStack(alignment: .leading, spacing: 18) {
-                        VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 12) {
                             DetailHero(
                                 work: work.presentation,
                                 metrics: heroMetrics,
@@ -92,22 +93,31 @@ struct WorkDetailView: View {
 
                         if let saved = localSavedWork,
                            let summary = downloads.summary(forLocalWork: saved.localWorkID) {
-                            InfoCard {
-                                ViewThatFits(in: .horizontal) {
-                                    HStack(spacing: 12) {
-                                        localCopyStatus(summary: summary)
-                                        Spacer(minLength: 8)
-                                        openLocalCopyButton(localWorkID: saved.localWorkID)
-                                    }
-                                    VStack(alignment: .leading, spacing: 10) {
-                                        localCopyStatus(summary: summary)
-                                        openLocalCopyButton(localWorkID: saved.localWorkID)
-                                    }
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 12) {
+                                    localCopyStatus(summary: summary)
+                                    Spacer(minLength: 8)
+                                    openLocalCopyButton(localWorkID: saved.localWorkID)
+                                }
+                                VStack(alignment: .leading, spacing: 10) {
+                                    localCopyStatus(summary: summary)
+                                    openLocalCopyButton(localWorkID: saved.localWorkID)
                                 }
                             }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                DetailBannerStyle.flatStripBackground(for: colorScheme),
+                                in: RoundedRectangle(cornerRadius: DetailBannerStyle.flatStripCornerRadius, style: .continuous)
+                            )
                         }
 
-                        InfoCard {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Rectangle()
+                                .fill(DetailBannerStyle.hairlineColor)
+                                .frame(height: 0.5)
+
                             TrackBrowserView(
                                 work: work.presentation,
                                 onlineWork: work,
@@ -133,7 +143,7 @@ struct WorkDetailView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 8)
+                    .padding(.top, 4)
                     .padding(.bottom, 16)
                     .scrollTargetLayout()
                 }
@@ -214,11 +224,22 @@ struct WorkDetailView: View {
     }
 
     private func openLocalCopyButton(localWorkID: UUID) -> some View {
-        Button("打开本地作品") {
+        Button {
             onOpenWork(.local(localWorkID))
+        } label: {
+            Text("打开本地作品")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(
+                    DetailBannerStyle.flatStripActionFill(for: colorScheme),
+                    in: .capsule
+                )
+                .frame(minHeight: 44)
+                .contentShape(.rect)
         }
-        .buttonStyle(.bordered)
-        .frame(minHeight: 44)
+        .buttonStyle(PressFeedbackButtonStyle())
     }
 
     private func mark(_ status: ReviewStatus?) {

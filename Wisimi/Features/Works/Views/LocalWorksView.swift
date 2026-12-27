@@ -268,8 +268,8 @@ struct LocalWorkDetailView: View {
                     let subtitleActionTitle: String? = candidates.isEmpty
                         ? nil
                         : (incompleteCount > 0 ? "AI 字幕" : "管理字幕")
-                    VStack(alignment: .leading, spacing: 18) {
-                        VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 12) {
                             DetailHero(
                                 work: loaded.work,
                                 metrics: heroMetrics,
@@ -306,17 +306,21 @@ struct LocalWorkDetailView: View {
                             Text(warning).font(.footnote).foregroundStyle(.secondary)
                         }
                         if let summary = downloads.summary(forLocalWork: id), summary.hasUnfinished {
-                            LocalDownloadStatusCard(summary: summary, downloads: downloads, localWorkID: id)
+                            LocalDownloadStatusCard(summary: summary, downloads: downloads, localWorkID: id, style: .flatStrip)
                         }
                         let aiSummary = aiSubtitles.summary(forLocalWork: id)
                         let visibleIDs = Set(currentItems.map(\.id))
                         if aiSummary.shouldShowWorkDetailBanner(visibleTrackIDs: visibleIDs) {
-                            AISubtitleCompactBanner(summary: aiSummary, localWorkID: id, store: aiSubtitles) {
+                            AISubtitleCompactBanner(summary: aiSummary, localWorkID: id, store: aiSubtitles, style: .flatStrip) {
                                 isShowingAIQueueSheet = true
                             }
                         }
 
-                        InfoCard {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Rectangle()
+                                .fill(DetailBannerStyle.hairlineColor)
+                                .frame(height: 0.5)
+
                             TrackBrowserView(
                                 work: loaded.work,
                                 tracks: loaded.tracks,
@@ -335,7 +339,7 @@ struct LocalWorkDetailView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 8)
+                    .padding(.top, 4)
                     .padding(.bottom, 16)
                 }
                 .background {

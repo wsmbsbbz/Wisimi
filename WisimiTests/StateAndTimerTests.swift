@@ -743,8 +743,10 @@ struct StateAndTimerTests {
             relativePath: "01.mp3",
             state: .completed
         )
-        #expect(TrackTransferAction(entry: failedEntry, downloads: downloads)?.shortTitle == "重试")
-        #expect(TrackTransferAction(entry: missingCompletedEntry, downloads: downloads)?.shortTitle == "重试")
+        let failedAction = TrackTransferAction(entry: failedEntry, downloads: downloads)
+        let missingAction = TrackTransferAction(entry: missingCompletedEntry, downloads: downloads)
+        #expect(failedAction?.shortTitle == "重试" && failedAction?.kind == .retry)
+        #expect(missingAction?.shortTitle == "重试" && missingAction?.kind == .retry)
 
         let downloadedDir = directory.appendingPathComponent(workID.uuidString).appendingPathComponent("files")
         try FileManager.default.createDirectory(at: downloadedDir, withIntermediateDirectories: true)
@@ -892,12 +894,12 @@ struct StateAndTimerTests {
 
         #expect(TrackTransferAction(entry: completedEntry, downloads: downloads) == nil)
         let pauseAction = try #require(TrackTransferAction(entry: downloadingEntry, downloads: downloads))
-        #expect(pauseAction.shortTitle == "暂停" && pauseAction.symbol == "pause")
+        #expect(pauseAction.kind == .pause && pauseAction.shortTitle == "暂停" && pauseAction.symbol == "pause")
         pauseAction.perform()
         #expect(downloads.entries[1].state == .paused)
 
         let resumeAction = try #require(TrackTransferAction(entry: pausedEntry, downloads: downloads))
-        #expect(resumeAction.shortTitle == "继续" && resumeAction.symbol == "play")
+        #expect(resumeAction.kind == .resume && resumeAction.shortTitle == "继续" && resumeAction.symbol == "play")
         resumeAction.perform()
         #expect(downloads.entries[2].state == .downloading)
 
