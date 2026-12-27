@@ -314,4 +314,29 @@ struct PlaybackQueueTests {
 
         player.pauseCurrent()
     }
+
+    @Test func moveQueueItemsIgnoresOutOfBoundsOffsetsSafely() throws {
+        let (player, defaults, suite) = Self.makeIsolatedPlayer()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let work = Self.makeWork(id: 702, title: "越界测试作品", circle: "测试社团")
+        let t1 = try Self.makeTrack(id: "m1", title: "01.mp3")
+        let t2 = try Self.makeTrack(id: "m2", title: "02.mp3")
+        let t3 = try Self.makeTrack(id: "m3", title: "03.mp3")
+
+        player.play(queue: [t1, t2, t3], start: t1, siblings: [t1, t2, t3], work: work)
+        let originalIDs = player.queueItems.map(\.id)
+
+        // All stale out-of-range offsets must no-op without trapping
+        player.moveQueueItems(fromOffsets: IndexSet(integer: 3), toOffset: 1)
+        #expect(player.queueItems.map(\.id) == originalIDs)
+        #expect(player.currentIndex == 0)
+
+        // Mixed valid + stale offsets move only valid items safely
+        player.moveQueueItems(fromOffsets: IndexSet([2, 99]), toOffset: 1)
+        #expect(player.queueItems.map(\.track.id) == [t1.id, t3.id, t2.id])
+        #expect(player.currentIndex == 0)
+
+        player.pauseCurrent()
+    }
 }

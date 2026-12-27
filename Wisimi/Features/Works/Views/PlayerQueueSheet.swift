@@ -128,7 +128,9 @@ struct PlayerQueueSheet: View {
     }
 
     private var queueList: some View {
-        List {
+        let upcoming = upcomingItems
+        let history = historyItems
+        return List {
             if let currentItem {
                 Section {
                     nowPlayingCard(for: currentItem)
@@ -147,7 +149,7 @@ struct PlayerQueueSheet: View {
             }
 
             Section {
-                if upcomingItems.isEmpty {
+                if upcoming.isEmpty {
                     Text("暂无待播曲目")
                         .font(.subheadline)
                         .foregroundStyle(Color.white.opacity(0.45))
@@ -159,38 +161,38 @@ struct PlayerQueueSheet: View {
                         .deleteDisabled(true)
                         .moveDisabled(true)
                 } else {
-                    ForEach(upcomingItems) { item in
+                    ForEach(upcoming) { item in
                         queueTrackRow(item: item, isHistory: false)
                             .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 20))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                     }
                     .onMove { offsets, destination in
-                        moveUpcomingItems(fromOffsets: offsets, toOffset: destination)
+                        moveUpcomingItems(fromOffsets: offsets, toOffset: destination, in: upcoming)
                     }
                     .onDelete { offsets in
-                        deleteItems(at: offsets, from: upcomingItems)
+                        deleteItems(at: offsets, from: upcoming)
                     }
                 }
             } header: {
-                upcomingSectionHeader
+                upcomingSectionHeader(count: upcoming.count)
                     .textCase(nil)
                     .listRowInsets(EdgeInsets(top: 8, leading: 20, bottom: 6, trailing: 20))
             }
 
-            if !historyItems.isEmpty {
+            if !history.isEmpty {
                 Section {
-                    ForEach(historyItems) { item in
+                    ForEach(history) { item in
                         queueTrackRow(item: item, isHistory: true)
                             .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 6, trailing: 20))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                     }
                     .onDelete { offsets in
-                        deleteItems(at: offsets, from: historyItems)
+                        deleteItems(at: offsets, from: history)
                     }
                 } header: {
-                    Text("已播过（\(historyItems.count)）")
+                    Text("已播过（\(history.count)）")
                         .font(.caption.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(Color.white.opacity(0.5))
@@ -245,9 +247,9 @@ struct PlayerQueueSheet: View {
         .accessibilityLabel("正在播放：\(item.track.title)")
     }
 
-    private var upcomingSectionHeader: some View {
+    private func upcomingSectionHeader(count: Int) -> some View {
         HStack(alignment: .center, spacing: 8) {
-            Text("接下来播放（\(upcomingItems.count)）")
+            Text("接下来播放（\(count)）")
                 .font(.caption.weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(Color.white.opacity(0.68))
@@ -397,10 +399,33 @@ struct PlayerQueueSheet: View {
             .joined(separator: " · ")
     }
 
-    private func moveUpcomingItems(fromOffsets offsets: IndexSet, toOffset destination: Int) {
+    private func moveUpcomingItems(
+        fromOffsets offsets: IndexSet,
+        toOffset destination: Int,
+        in snapshot: [PlaybackQueueItem]
+    ) {
         let base = upcomingStartIndex
-        let mappedOffsets = IndexSet(offsets.map { base + $0 })
-        player.moveQueueItems(fromOffsets: mappedOffsets, toOffset: base + destination)
+        let queue = player.queueItems
+        guard base < queue.count else { return }
+
+        let movedIDs = offsets.compactMap { snapshot.indices.contains($0) ? snapshot[$0].id : nil }
+        guard !movedIDs.isEmpty else { return }
+
+        let liveOffsets = IndexSet(movedIDs.compactMap { id in
+            guard let index = queue.firstIndex(where: { $0.id == id }), index >= base else { return nil }
+            return index
+        })
+        guard !liveOffsets.isEmpty else { return }
+
+        let liveDestination: Int
+        if destination < snapshot.count,
+           let anchorIndex = queue.firstIndex(where: { $0.id == snapshot[destination].id }),
+           anchorIndex >= base {
+            liveDestination = anchorIndex
+        } else {
+            liveDestination = queue.count
+        }
+        player.moveQueueItems(fromOffsets: liveOffsets, toOffset: liveDestination)
     }
 
     private func deleteItems(at offsets: IndexSet, from items: [PlaybackQueueItem]) {

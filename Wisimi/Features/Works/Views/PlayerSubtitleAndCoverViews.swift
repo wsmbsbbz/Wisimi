@@ -187,7 +187,7 @@ struct SubtitleListView: View {
                         emptySubtitleContent
                     } else {
                         ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 20) {
+                            LazyVStack(alignment: .leading, spacing: 4) {
                                 ForEach(Array(player.subtitles.enumerated()), id: \.element.id) { index, subtitle in
                                     SubtitleRow(
                                         subtitle: subtitle,
@@ -568,7 +568,7 @@ struct SubtitleRow: View {
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 6)
-            .padding(.vertical, 2)
+            .padding(.vertical, 10)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
