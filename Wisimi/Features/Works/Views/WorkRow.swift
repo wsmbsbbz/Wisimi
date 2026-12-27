@@ -1,107 +1,239 @@
 import SwiftUI
+import WisimiCore
 
-private let maxCardTags = 4
+private let maxCardTags = 3
 
 struct WorkRow: View {
     let work: WorkPresentation
     let width: CGFloat
     @State private var downloads = DownloadStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var coverSize: CGSize {
+        CGSize(width: width, height: width * 3 / 4)
+    }
+
+    private var downloadBadge: (text: String, symbol: String)? {
+        guard let localID = work.id.localID,
+              let summary = downloads.summary(forLocalWork: localID),
+              let text = summary.cardBadgeText else {
+            return nil
+        }
+        return (text, summary.cardBadgeSymbol)
+    }
+
+    private var firstVoiceActor: String? {
+        work.voiceActors
+            .lazy
+            .map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
+    }
+
+    private var circleName: String? {
+        guard let circle = work.circle?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !circle.isEmpty else {
+            return nil
+        }
+        return circle
+    }
+
+    private var tagNames: [String] {
+        work.tags
+            .map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private var tagLineText: String? {
+        guard !tagNames.isEmpty else { return nil }
+        var parts = Array(tagNames.prefix(maxCardTags))
+        let remaining = tagNames.count - parts.count
+        if remaining > 0 {
+            parts.append("+\(remaining)")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var voiceActorTint: Color {
+        Color.green.mix(with: .primary, by: colorScheme == .dark ? 0.12 : 0.24)
+    }
+
+    private var accessibilitySummary: String {
+        var parts = [work.title]
+        if let firstVoiceActor {
+            parts.append("声优 \(firstVoiceActor)")
+        }
+        if let circleName {
+            parts.append("社团 \(circleName)")
+        }
+        if let duration = work.duration {
+            parts.append("时长 \(PlayerTimelineIndex.formatPlaybackTime(duration))")
+        }
+        if work.hasSubtitle {
+            parts.append("含字幕")
+        }
+        if let downloadBadge {
+            parts.append("下载状态：\(downloadBadge.text)")
+        }
+        if !tagNames.isEmpty {
+            let preview = tagNames.prefix(maxCardTags).joined(separator: "、")
+            if tagNames.count > maxCardTags {
+                parts.append("标签 \(preview) 等 \(tagNames.count) 项")
+            } else {
+                parts.append("标签 \(preview)")
+            }
+        }
+        return parts.joined(separator: "，")
+    }
 
     var body: some View {
-        let contentWidth = max(width - 20, 0)
-
         VStack(alignment: .leading, spacing: 0) {
-            CoverImage(
-                url: work.coverURL,
-                cornerRadius: 0,
-                size: CGSize(width: width, height: width * 3 / 4),
-                contentMode: .fit
-            )
-            .overlay(alignment: .bottomLeading) {
-                if let localID = work.id.localID,
-                   let summary = downloads.summary(forLocalWork: localID),
-                   let badgeText = summary.cardBadgeText {
-                    Label(badgeText, systemImage: summary.cardBadgeSymbol)
-                        .font(.caption2.weight(.semibold))
+            coverView
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(work.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if firstVoiceActor != nil || circleName != nil {
+                    metaLine
+                }
+
+                if let tagLineText {
+                    Text(tagLineText)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.tertiary)
                         .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(.ultraThinMaterial, in: .capsule)
-                        .padding(8)
-                        .animation(reduceMotion ? nil : .default, value: badgeText)
-                        .accessibilityLabel("下载状态：\(badgeText)")
                 }
             }
-
-            VStack(alignment: .leading, spacing: 12) {
-                TitleBlock(work: work)
-
-                WorkChipsFlow(work: work, maxWidth: contentWidth)
-            }
-            .padding(10)
+            .padding(.horizontal, 1)
+            .padding(.top, 6)
         }
         .frame(width: width, alignment: .leading)
-        .background(.thinMaterial, in: .rect(cornerRadius: 16))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(.quaternary, lineWidth: 1)
-        }
-        .clipShape(.rect(cornerRadius: 16))
+        .contentShape(.rect)
         .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilitySummary)
     }
-}
 
-private struct TitleBlock: View {
-    let work: WorkPresentation
+    private var coverView: some View {
+        let coverShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
 
-    var body: some View {
-        Text(work.title)
-            .font(.subheadline.weight(.semibold))
-            .lineLimit(3)
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private struct WorkChipsFlow: View {
-    let work: WorkPresentation
-    let maxWidth: CGFloat
-
-    var body: some View {
-        ChipFlowLayout(spacing: 6) {
-            if let rating = work.rating, rating > 0 {
-                MetricPill(text: String(format: "%.1f", rating), systemImage: "star.fill")
-            }
-
-            if work.duration != nil || work.id.onlineID != nil {
-                MetricPill(text: work.duration.formattedDuration, systemImage: "clock")
-            }
-
-            if work.hasSubtitle {
-                MetricPill(text: "字幕", systemImage: "captions.bubble")
-            }
-
-            ForEach(work.voiceActors.prefix(2)) { actor in
-                VoiceActorChip(text: actor.name)
-            }
-            if work.voiceActors.count > 2 {
-                VoiceActorChip(text: "+\(work.voiceActors.count - 2)")
-            }
-
-            if let circle = work.circle {
-                CircleChip(text: circle)
-            }
-
-            ForEach(work.tags.prefix(maxCardTags)) { tag in
-                TagChip(text: tag.name)
-            }
-            if work.tags.count > maxCardTags {
-                TagChip(text: "+\(work.tags.count - maxCardTags)")
+        return Group {
+            if let coverURL = work.coverURL {
+                CoverImage(
+                    url: coverURL,
+                    cornerRadius: 0,
+                    size: coverSize,
+                    contentMode: .fill
+                )
+            } else {
+                noCoverPlaceholder
             }
         }
-        .frame(width: maxWidth, alignment: .leading)
+        .frame(width: coverSize.width, height: coverSize.height)
+        .overlay(alignment: .topLeading) {
+            if work.hasSubtitle {
+                CoverCornerBadge(text: "字幕", systemImage: "captions.bubble")
+                    .padding(7)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if downloadBadge != nil || work.duration != nil {
+                HStack(spacing: 6) {
+                    if let downloadBadge {
+                        CoverCornerBadge(text: downloadBadge.text, systemImage: downloadBadge.symbol)
+                            .animation(reduceMotion ? nil : .default, value: downloadBadge.text)
+                            .accessibilityLabel("下载状态：\(downloadBadge.text)")
+                    }
+                    Spacer(minLength: 4)
+                    if let duration = work.duration {
+                        CoverCornerBadge(text: PlayerTimelineIndex.formatPlaybackTime(duration))
+                            .monospacedDigit()
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+                .padding(7)
+            }
+        }
+        .clipShape(coverShape)
+        .overlay {
+            coverShape
+                .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
+        }
+        .background {
+            coverShape
+                .fill(Color(.systemBackground))
+                .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
+        }
+    }
+
+    private var noCoverPlaceholder: some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color.secondary.opacity(colorScheme == .dark ? 0.22 : 0.14),
+                    Color.secondary.opacity(colorScheme == .dark ? 0.08 : 0.04)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+
+            Image(systemName: "music.note")
+                .font(.title2.weight(.medium))
+                .foregroundStyle(.secondary.opacity(0.65))
+                .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    private var metaLine: some View {
+        if let firstVoiceActor, let circleName {
+            Text("\(Text(firstVoiceActor).foregroundStyle(voiceActorTint)) · \(Text(circleName))")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        } else if let firstVoiceActor {
+            Text(firstVoiceActor)
+                .font(.caption)
+                .foregroundStyle(voiceActorTint)
+                .lineLimit(1)
+        } else if let circleName {
+            Text(circleName)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+    }
+}
+
+private struct CoverCornerBadge: View {
+    let text: String
+    var systemImage: String?
+
+    var body: some View {
+        HStack(spacing: 3) {
+            if let systemImage {
+                Image(systemName: systemImage)
+            }
+            Text(text)
+        }
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(.white)
+        .lineLimit(1)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background {
+            ZStack {
+                Capsule()
+                    .fill(.ultraThinMaterial)
+                Capsule()
+                    .fill(Color.black.opacity(0.68))
+            }
+        }
     }
 }
 

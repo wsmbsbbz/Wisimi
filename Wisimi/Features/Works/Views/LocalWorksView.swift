@@ -29,7 +29,7 @@ struct LocalWorksView: View {
         let globalSummary = DownloadSummary(entries: downloads.entries)
         let aiSummary = aiSubtitles.summary()
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
                 storageSummary
 
                 if let importStatus {
@@ -141,11 +141,13 @@ struct LocalWorksView: View {
     @ViewBuilder
     private var storageSummary: some View {
         if let pagination = pageState.pagination, pagination.totalCount > 0 {
-            let sizeText = totalBytes.formattedFileSize
-            Text("共 \(pagination.totalCount) 部 · 占用 \(sizeText)")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+            HStack(spacing: 8) {
+                Text("共 \(pagination.totalCount) 部 · 占用 \(totalBytes.formattedFileSize)")
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary).monospacedDigit()
+                Spacer(minLength: 8)
+                Text("离线可播").font(.caption).foregroundStyle(.tertiary)
+            }
+            .lineLimit(1)
         }
     }
 
