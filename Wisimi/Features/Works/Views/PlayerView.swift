@@ -26,6 +26,10 @@ struct PlayerView: View {
                     PlayerMainContent(
                         player: player,
                         isShowingSubtitles: $isShowingSubtitles,
+                        palette: paletteStore.currentPalette,
+                        onImageLoaded: { url, image in
+                            paletteStore.ingestImage(image, for: url)
+                        },
                         openWorkDetail: openWorkDetail,
                         openSubtitleSheet: { mode in
                             openSubtitleSheet(forcedMode: mode, enableNarrationAfterSubmit: false)
@@ -41,6 +45,7 @@ struct PlayerView: View {
 
             PlayerTransport(
                 player: player,
+                palette: paletteStore.currentPalette,
                 onNarrationTap: handleNarrationButtonTap,
                 openAISettings: { isAISettingsPresented = true },
                 openSubtitleSheet: player.canGenerateSubtitles ? {
@@ -63,6 +68,7 @@ struct PlayerView: View {
         .fullScreenCover(isPresented: $isShowingVideoFullscreen) {
             VideoFullscreenView(
                 player: player,
+                palette: paletteStore.currentPalette,
                 onNarrationTap: {
                     if !player.subtitles.isEmpty || player.isNarrationEnabled {
                         player.toggleNarration()
@@ -129,6 +135,18 @@ struct PlayerView: View {
             #endif
         }
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text("正在播放")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.55))
+                    Text(player.circleName.isEmpty ? "播放器" : player.circleName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color(RGBColor.foregroundLight))
+                        .lineLimit(1)
+                }
+                .accessibilityElement(children: .combine)
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     isShowingSubtitles.toggle()
