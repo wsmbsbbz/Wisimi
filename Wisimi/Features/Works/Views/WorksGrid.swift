@@ -1,8 +1,8 @@
 import SwiftUI
 
 struct MasonryGrid: View {
-    private let columnSpacing: CGFloat = 12
-    private let rowSpacing: CGFloat = 12
+    private let columnSpacing: CGFloat = 11
+    private let rowSpacing: CGFloat = 14
 
     let works: [WorkPresentation]
     let onSelect: (WorkReference) -> Void
@@ -40,7 +40,6 @@ struct MasonryGrid: View {
                     column(rightColumn)
                 }
                 .frame(width: availableWidth, alignment: .leading)
-                .clipped()
             }
         }
     }
@@ -56,10 +55,8 @@ struct MasonryGrid: View {
                 .buttonStyle(.plain)
                 .copyContextMenu(work.title, label: "作品标题")
                 .frame(width: columnWidth)
-                .clipped()
             }
         }
         .frame(width: columnWidth, alignment: .top)
-        .clipped()
     }
 }
