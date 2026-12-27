@@ -40,6 +40,7 @@ REQUIRED_CORE_PACKAGE_MODULES = (
     "AISubtitleModels.swift",
     "AISubtitleQueueState.swift",
     "AcousticChunker.swift",
+    "AmbientPalette.swift",
     "DiagnosticLog.swift",
     "DownloadQueueCore.swift",
     "HybridSubtitleAligner.swift",
