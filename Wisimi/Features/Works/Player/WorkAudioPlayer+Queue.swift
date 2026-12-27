@@ -80,13 +80,15 @@ extension WorkAudioPlayer {
 
     func moveQueueItems(fromOffsets: IndexSet, toOffset: Int) {
         guard !queueItems.isEmpty else { return }
+        let validOffsets = IndexSet(fromOffsets.filter { queueItems.indices.contains($0) })
+        guard !validOffsets.isEmpty else { return }
         let currentItemID = currentQueueItem?.id
         var updated = queueItems
-        let moving = fromOffsets.sorted().map { updated[$0] }
-        for index in fromOffsets.sorted(by: >) {
+        let moving = validOffsets.sorted().map { updated[$0] }
+        for index in validOffsets.sorted(by: >) {
             updated.remove(at: index)
         }
-        let removedBeforeDestination = fromOffsets.filter { $0 < toOffset }.count
+        let removedBeforeDestination = validOffsets.filter { $0 < toOffset }.count
         let destination = max(0, min(toOffset - removedBeforeDestination, updated.count))
         updated.insert(contentsOf: moving, at: destination)
         let nextIndex = currentItemID.flatMap { id in updated.firstIndex(where: { $0.id == id }) } ?? currentIndex
@@ -114,6 +116,13 @@ extension WorkAudioPlayer {
         updated.remove(at: removeIndex)
         let nextIndex = currentItemID.flatMap { id in updated.firstIndex(where: { $0.id == id }) } ?? currentIndex
         replaceQueue(updated, currentIndex: nextIndex)
+    }
+
+    func clearUpcomingQueueItems() {
+        guard !queueItems.isEmpty, queueItems.indices.contains(currentIndex), currentIndex + 1 < queueItems.count else {
+            return
+        }
+        replaceQueue(Array(queueItems.prefix(currentIndex + 1)), currentIndex: currentIndex)
     }
 
     func previous() {

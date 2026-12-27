@@ -1,8 +1,15 @@
 import SwiftUI
 import WisimiCore
 
+private enum TransportPalette {
+    static let coral = Color(RGBColor(r: 1, g: 142.0 / 255.0, b: 130.0 / 255.0))
+    static let coralButtonText = Color(RGBColor(r: 18.0 / 255.0, g: 32.0 / 255.0, b: 42.0 / 255.0))
+    static let warmWhite = Color(RGBColor.foregroundLight)
+}
+
 struct PlayerTransport: View {
     let player: WorkAudioPlayer
+    var palette: AmbientPalette = .duskFallback
     let onNarrationTap: () -> Void
     let openAISettings: () -> Void
     let openSubtitleSheet: (() -> Void)?
@@ -20,12 +27,16 @@ struct PlayerTransport: View {
             } else if player.playbackState == .preparing {
                 HStack(spacing: 8) {
                     ProgressView()
-                    Text("正在准备播放…").font(.caption).foregroundStyle(.secondary)
+                        .tint(Color(palette.accent))
+                    Text("正在准备播放…")
+                        .font(.caption)
+                        .foregroundStyle(Color.white.opacity(0.72))
                 }
                 .accessibilityElement(children: .combine)
             }
             NarrationStatusStrip(
                 state: player.narrationState,
+                palette: palette,
                 retry: player.retryNarration,
                 openSettings: openAISettings
             )
@@ -37,12 +48,12 @@ struct PlayerTransport: View {
                         } label: {
                             Label("单曲循环", systemImage: "repeat.1")
                                 .font(.caption.weight(.medium))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
-                                .background(.quaternary.opacity(0.6), in: Capsule())
+                                .foregroundStyle(Color(palette.accent))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color.white.opacity(0.10), in: Capsule())
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(Color.accentColor)
                         .sensoryFeedback(.selection, trigger: player.repeatMode)
                     }
 
@@ -55,6 +66,7 @@ struct PlayerTransport: View {
             PlayerProgress(player: player)
             PlayerControls(
                 player: player,
+                palette: palette,
                 onNarrationTap: onNarrationTap,
                 openAISettings: openAISettings,
                 openSubtitleSheet: openSubtitleSheet,
@@ -83,10 +95,10 @@ struct PlayerTransport: View {
         case .endOfTrack:
             Label("本曲结束时停止", systemImage: "moon.zzz.fill")
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.quaternary.opacity(0.6), in: Capsule())
+                .foregroundStyle(Color(palette.accent))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.white.opacity(0.10), in: Capsule())
         case .deadline(let deadline):
             HStack(spacing: 4) {
                 Image(systemName: "moon.zzz.fill")
@@ -95,10 +107,10 @@ struct PlayerTransport: View {
                 Text("后停止")
             }
             .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(.quaternary.opacity(0.6), in: Capsule())
+            .foregroundStyle(Color(palette.accent))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.10), in: Capsule())
             .accessibilityElement(children: .combine)
         }
     }
@@ -106,9 +118,23 @@ struct PlayerTransport: View {
 
 struct PlayerProgress: View {
     let player: WorkAudioPlayer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dragPosition: TimeInterval?
     @State private var lockedSeekPosition: TimeInterval = 0
     @State private var seekLockUntil = Date.distantPast
+    @GestureState private var isDraggingGesture = false
+
+    private static let trackHeight: CGFloat = 5
+    private static let restThumbDiameter: CGFloat = 14
+    private static let activeThumbDiameter: CGFloat = 17
+
+    private var safeDuration: TimeInterval {
+        player.duration.isFinite && player.duration > 0 ? player.duration : 0
+    }
+
+    private var canScrub: Bool {
+        player.currentTrack != nil && safeDuration > 0
+    }
 
     private var displayedPosition: TimeInterval {
         if let dragPosition { return dragPosition }
@@ -116,56 +142,137 @@ struct PlayerProgress: View {
         return player.position
     }
 
-    private var value: Binding<Double> {
-        Binding {
-            displayedPosition
-        } set: { newValue in
-            dragPosition = newValue
-        }
+    private var progressFraction: Double {
+        guard safeDuration > 0, displayedPosition.isFinite else { return 0 }
+        return min(max(displayedPosition / safeDuration, 0), 1)
+    }
+
+    private var isDragging: Bool {
+        dragPosition != nil
     }
 
     var body: some View {
-        VStack(spacing: 6) {
-            Slider(value: value, in: 0...max(player.duration, 1)) { editing in
-                if editing {
-                    if dragPosition == nil {
-                        dragPosition = displayedPosition
-                    }
+        VStack(spacing: 0) {
+            GeometryReader { proxy in
+                let width = max(proxy.size.width, 1)
+                let restRadius = Self.restThumbDiameter / 2
+                let travel = max(width - Self.restThumbDiameter, 0)
+                let thumbCenterX = restRadius + travel * CGFloat(progressFraction)
+                let fillWidth: CGFloat = if progressFraction <= 0 {
+                    0
+                } else if progressFraction >= 1 {
+                    width
                 } else {
-                    let target = dragPosition ?? player.position
-                    lockedSeekPosition = target
-                    seekLockUntil = Date().addingTimeInterval(0.25)
-                    dragPosition = nil
-                    player.seek(to: target)
+                    thumbCenterX
                 }
+                let thumbDiameter = isDragging ? Self.activeThumbDiameter : Self.restThumbDiameter
+
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.white.opacity(0.20))
+                        .frame(height: Self.trackHeight)
+
+                    Capsule()
+                        .fill(Color.white.opacity(0.92))
+                        .frame(width: fillWidth, height: Self.trackHeight)
+
+                    Circle()
+                        .fill(TransportPalette.warmWhite)
+                        .frame(width: thumbDiameter, height: thumbDiameter)
+                        .shadow(color: .black.opacity(0.32), radius: isDragging ? 8 : 5, y: 2)
+                        .position(x: thumbCenterX, y: proxy.size.height / 2)
+                        .animation(
+                            reduceMotion ? nil : .spring(duration: 0.2, bounce: 0.15),
+                            value: isDragging
+                        )
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(.rect)
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($isDraggingGesture) { _, state, _ in
+                            state = true
+                        }
+                        .onChanged { value in
+                            guard canScrub else { return }
+                            dragPosition = seekPosition(for: value.location.x, width: width)
+                        }
+                        .onEnded { value in
+                            guard canScrub else {
+                                dragPosition = nil
+                                return
+                            }
+                            let target = seekPosition(for: value.location.x, width: width)
+                            commitSeek(to: target)
+                        }
+                )
+            }
+            .frame(height: 44)
+            .onChange(of: isDraggingGesture) { wasDragging, nowDragging in
+                if wasDragging, !nowDragging, dragPosition != nil {
+                    dragPosition = nil
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("播放进度")
+            .accessibilityValue(
+                "\(PlayerTimelineIndex.formatPlaybackTime(displayedPosition)) / \(PlayerTimelineIndex.formatPlaybackTime(player.duration))"
+            )
+            .accessibilityAdjustableAction { direction in
+                guard canScrub else { return }
+                let step = max(5, min(30, safeDuration * 0.05))
+                let delta = direction == .increment ? step : -step
+                let target = PlayerTimelineIndex.skipTarget(
+                    from: displayedPosition,
+                    delta: delta,
+                    duration: safeDuration
+                )
+                commitSeek(to: target)
             }
 
             HStack {
-                Text(displayedPosition.formattedDuration)
+                Text(PlayerTimelineIndex.formatPlaybackTime(displayedPosition))
                 Spacer()
-                Text(player.duration.formattedDuration)
+                Text(PlayerTimelineIndex.formatPlaybackTime(player.duration))
             }
             .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Color.white.opacity(0.62))
         }
+    }
+
+    private func seekPosition(for x: CGFloat, width: CGFloat) -> TimeInterval {
+        let restRadius = Self.restThumbDiameter / 2
+        let travel = max(width - Self.restThumbDiameter, 1)
+        let clampedX = min(max(x - restRadius, 0), travel)
+        let fraction = Double(clampedX / travel)
+        return PlayerTimelineIndex.clampedSeekTarget(fraction * safeDuration, duration: safeDuration)
+    }
+
+    private func commitSeek(to target: TimeInterval) {
+        lockedSeekPosition = target
+        seekLockUntil = Date().addingTimeInterval(0.25)
+        dragPosition = nil
+        player.seek(to: target)
     }
 }
 
 struct PlayerControls: View {
     let player: WorkAudioPlayer
+    var palette: AmbientPalette = .duskFallback
     let onNarrationTap: () -> Void
     let openAISettings: () -> Void
     let openSubtitleSheet: (() -> Void)?
     let openQueueSheet: () -> Void
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 16) {
             HStack(spacing: 16) {
                 Button {
                     player.previous()
                 } label: {
                     Image(systemName: "backward.fill")
                         .font(.title3)
+                        .foregroundStyle(Color.white.opacity(player.currentTrack == nil ? 0.30 : 0.72))
                         .frame(width: 44, height: 44)
                         .contentShape(.rect)
                 }
@@ -176,7 +283,8 @@ struct PlayerControls: View {
                     player.skipBackward(seconds: 15)
                 } label: {
                     Image(systemName: "gobackward.15")
-                        .font(.title3)
+                        .font(.title2)
+                        .foregroundStyle(Color.white.opacity(player.currentTrack == nil ? 0.35 : 0.92))
                         .frame(width: 44, height: 44)
                         .contentShape(.rect)
                 }
@@ -185,12 +293,14 @@ struct PlayerControls: View {
 
                 PlaybackToggleButton(state: player.playbackState, action: player.togglePlayback)
                     .disabled(player.currentTrack == nil)
+                    .opacity(player.currentTrack == nil ? 0.45 : 1)
 
                 Button {
                     player.skipForward(seconds: 15)
                 } label: {
                     Image(systemName: "goforward.15")
-                        .font(.title3)
+                        .font(.title2)
+                        .foregroundStyle(Color.white.opacity(player.currentTrack == nil ? 0.35 : 0.92))
                         .frame(width: 44, height: 44)
                         .contentShape(.rect)
                 }
@@ -202,6 +312,7 @@ struct PlayerControls: View {
                 } label: {
                     Image(systemName: "forward.fill")
                         .font(.title3)
+                        .foregroundStyle(Color.white.opacity(player.currentTrack == nil ? 0.30 : 0.72))
                         .frame(width: 44, height: 44)
                         .contentShape(.rect)
                 }
@@ -209,19 +320,15 @@ struct PlayerControls: View {
                 .accessibilityLabel("下一曲")
             }
 
-            HStack(spacing: 0) {
+            HStack(spacing: 12) {
                 if player.currentTrack != nil {
                     Button(action: onNarrationTap) {
-                        VStack(spacing: 2) {
-                            Image(systemName: narrationIconName)
-                                .font(.callout.weight(.semibold))
-                            Text("旁白")
-                                .font(.caption2.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(narrationTint)
-                        .frame(width: 64, height: 44)
-                        .contentShape(.rect)
+                        dockCapsule(
+                            icon: narrationIconName,
+                            title: "旁白",
+                            foreground: narrationTint,
+                            background: narrationPillBackground
+                        )
                     }
                     .accessibilityLabel("AI 语音旁白")
                     .accessibilityValue(narrationAccessibilityValue)
@@ -240,54 +347,59 @@ struct PlayerControls: View {
                         }
                         Button("AI 设置", systemImage: "sparkles", action: openAISettings)
                     }
-                } else {
-                    Color.clear
-                        .frame(width: 64, height: 44)
                 }
 
-                Spacer(minLength: 4)
-
                 Button(action: openQueueSheet) {
-                    VStack(spacing: 2) {
-                        Image(systemName: "list.bullet")
-                            .font(.callout.weight(.semibold))
-                        Text(player.queueItems.isEmpty ? "列表" : "列表 \(player.queueItems.count)")
-                            .font(.caption2.weight(.semibold))
-                            .monospacedDigit()
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(.secondary)
-                    .frame(width: 64, height: 44)
-                    .contentShape(.rect)
+                    dockCapsule(
+                        icon: "list.bullet",
+                        title: player.queueItems.isEmpty ? "列表" : "列表 \(player.queueItems.count)",
+                        foreground: Color.white.opacity(0.65),
+                        background: Color.white.opacity(0.08)
+                    )
                 }
                 .accessibilityLabel("播放列表")
                 .accessibilityIdentifier("player-queue-button")
-
-                Spacer(minLength: 4)
 
                 if player.hasBilingualSubtitles {
                     Button {
                         player.cycleSubtitleDisplayMode()
                     } label: {
-                        VStack(spacing: 2) {
-                            Image(systemName: "captions.bubble")
-                                .font(.callout.weight(.semibold))
-                            Text(player.subtitleDisplayMode.shortLabel)
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .frame(width: 64, height: 44)
-                        .contentShape(.rect)
+                        dockCapsule(
+                            icon: "captions.bubble",
+                            title: player.subtitleDisplayMode.shortLabel,
+                            foreground: Color.white.opacity(0.65),
+                            background: Color.white.opacity(0.08)
+                        )
                     }
                     .accessibilityLabel("切换字幕语言，当前\(player.subtitleDisplayMode.displayName)")
                     .accessibilityIdentifier("player-subtitle-cycle")
                     .sensoryFeedback(.selection, trigger: player.subtitleDisplayMode)
-                } else {
-                    Color.clear
-                        .frame(width: 64, height: 44)
                 }
             }
+            .frame(maxWidth: .infinity)
         }
         .buttonStyle(PressFeedbackButtonStyle())
+    }
+
+    private func dockCapsule(
+        icon: String,
+        title: String,
+        foreground: Color,
+        background: Color
+    ) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: icon)
+                .font(.callout.weight(.semibold))
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+        .foregroundStyle(foreground)
+        .padding(.horizontal, 12)
+        .frame(minWidth: 72, minHeight: 48)
+        .background(background, in: .rect(cornerRadius: 14))
+        .contentShape(.rect(cornerRadius: 14))
     }
 
     private var narrationIconName: String {
@@ -299,12 +411,20 @@ struct PlayerControls: View {
 
     private var narrationTint: Color {
         if player.subtitles.isEmpty && !player.isNarrationEnabled {
-            return .secondary
+            return Color.white.opacity(0.45)
         }
         switch player.narrationState {
-        case .off: return .primary
-        case .enabled, .preparing: return .accentColor
-        case .failed: return .red
+        case .off: return Color.white.opacity(0.65)
+        case .enabled, .preparing: return Color(palette.accent)
+        case .failed: return TransportPalette.coral
+        }
+    }
+
+    private var narrationPillBackground: Color {
+        switch player.narrationState {
+        case .off: return Color.white.opacity(0.08)
+        case .enabled, .preparing: return Color(palette.accent).opacity(0.18)
+        case .failed: return TransportPalette.coral.opacity(0.20)
         }
     }
 
@@ -323,6 +443,7 @@ struct PlayerControls: View {
 
 struct NarrationStatusStrip: View {
     let state: NarrationState
+    var palette: AmbientPalette = .duskFallback
     let retry: () -> Void
     let openSettings: () -> Void
     @State private var showPreparing = false
@@ -335,22 +456,55 @@ struct NarrationStatusStrip: View {
             case .preparing:
                 if showPreparing {
                     HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(Color(palette.accent))
                         Text("正在准备旁白…")
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.white.opacity(0.72))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.08), in: Capsule())
                     .transition(.opacity)
                 }
             case .failed(let message):
                 HStack(spacing: 10) {
                     Label("旁白暂不可用", systemImage: "exclamationmark.circle")
-                        .foregroundStyle(.red)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(TransportPalette.coral)
+                        .lineLimit(1)
                         .accessibilityLabel("旁白暂不可用：\(message)")
-                    Button("重试", action: retry)
-                    Button("设置", action: openSettings)
-                        .foregroundStyle(.secondary)
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 6) {
+                        Button(action: retry) {
+                            Text("重试")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(TransportPalette.coralButtonText)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(TransportPalette.coral, in: Capsule())
+                        }
+
+                        Button(action: openSettings) {
+                            Text("设置")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(TransportPalette.warmWhite)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color.white.opacity(0.14), in: Capsule())
+                        }
+                    }
+                    .buttonStyle(PressFeedbackButtonStyle())
                 }
-                .buttonStyle(.borderless)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(TransportPalette.coral.opacity(0.20), in: .rect(cornerRadius: 14))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14)
+                        .stroke(TransportPalette.coral.opacity(0.28), lineWidth: 1)
+                }
                 .transition(.opacity)
             }
         }

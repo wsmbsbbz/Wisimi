@@ -172,4 +172,30 @@ struct PlayerTimelineIndexTests {
             isSubtitleListEmpty: true
         ))
     }
+
+    @Test func formatPlaybackTimeHandlesStandardAndEdgeValues() {
+        #expect(PlayerTimelineIndex.formatPlaybackTime(0) == "00:00")
+        #expect(PlayerTimelineIndex.formatPlaybackTime(0.9) == "00:00")
+        #expect(PlayerTimelineIndex.formatPlaybackTime(84.8) == "01:24")
+        #expect(PlayerTimelineIndex.formatPlaybackTime(3600) == "1:00:00")
+        #expect(PlayerTimelineIndex.formatPlaybackTime(3665) == "1:01:05")
+        #expect(PlayerTimelineIndex.formatPlaybackTime(-5) == "00:00")
+        #expect(PlayerTimelineIndex.formatPlaybackTime(.nan) == "00:00")
+        #expect(PlayerTimelineIndex.formatPlaybackTime(.infinity) == "00:00")
+        #expect(PlayerTimelineIndex.formatPlaybackTime(-.infinity) == "00:00")
+
+        let maxDoubleResult = PlayerTimelineIndex.formatPlaybackTime(Double(Int.max))
+        let hugeResult = PlayerTimelineIndex.formatPlaybackTime(.greatestFiniteMagnitude)
+        #expect(!maxDoubleResult.isEmpty)
+        #expect(maxDoubleResult == hugeResult)
+        #expect(maxDoubleResult.split(separator: ":").count == 3)
+        #expect(!maxDoubleResult.hasPrefix("-"))
+
+        // SubtitleFrontierFormatter delegates directly without trapping on non-finite/negative input.
+        #expect(SubtitleFrontierFormatter.formatTimestamp(-5) == "00:00")
+        #expect(SubtitleFrontierFormatter.formatTimestamp(.nan) == "00:00")
+        #expect(SubtitleFrontierFormatter.formatTimestamp(.infinity) == "00:00")
+        #expect(SubtitleFrontierFormatter.formatTimestamp(84.8) == "01:24")
+        #expect(SubtitleFrontierFormatter.formatTimestamp(3665) == "1:01:05")
+    }
 }

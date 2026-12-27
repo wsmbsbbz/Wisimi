@@ -12,6 +12,7 @@ struct PlayerView: View {
     @State private var subtitleSheetContext: AISubtitleSheetContext?
     @State private var enableNarrationOnSubtitleSubmit = false
     @State private var aiSubtitles = AISubtitleStore.shared
+    @State private var paletteStore = AmbientArtworkPaletteStore()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -25,6 +26,10 @@ struct PlayerView: View {
                     PlayerMainContent(
                         player: player,
                         isShowingSubtitles: $isShowingSubtitles,
+                        palette: paletteStore.currentPalette,
+                        onImageLoaded: { url, image in
+                            paletteStore.ingestImage(image, for: url)
+                        },
                         openWorkDetail: openWorkDetail,
                         openSubtitleSheet: { mode in
                             openSubtitleSheet(forcedMode: mode, enableNarrationAfterSubmit: false)
@@ -40,6 +45,7 @@ struct PlayerView: View {
 
             PlayerTransport(
                 player: player,
+                palette: paletteStore.currentPalette,
                 onNarrationTap: handleNarrationButtonTap,
                 openAISettings: { isAISettingsPresented = true },
                 openSubtitleSheet: player.canGenerateSubtitles ? {
@@ -50,12 +56,19 @@ struct PlayerView: View {
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
         }
+        .background {
+            AmbientArtworkBackdrop(palette: paletteStore.currentPalette)
+        }
+        .task(id: player.coverURL) {
+            paletteStore.loadPalette(for: player.coverURL)
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { player.stopIfSleepTimerExpired() }
         }
         .fullScreenCover(isPresented: $isShowingVideoFullscreen) {
             VideoFullscreenView(
                 player: player,
+                palette: paletteStore.currentPalette,
                 onNarrationTap: {
                     if !player.subtitles.isEmpty || player.isNarrationEnabled {
                         player.toggleNarration()
@@ -92,7 +105,7 @@ struct PlayerView: View {
                 .presentationDetents([.large])
         }
         .sheet(isPresented: $isQueueSheetPresented) {
-            PlayerQueueSheet(player: player)
+            PlayerQueueSheet(player: player, palette: paletteStore.currentPalette)
         }
         .alert("当前音轨暂无字幕", isPresented: $isMissingSubtitleAlertPresented) {
             if player.canGenerateSubtitles {
@@ -122,6 +135,18 @@ struct PlayerView: View {
             #endif
         }
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text("正在播放")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Color.white.opacity(0.55))
+                    Text(player.circleName.isEmpty ? "播放器" : player.circleName)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color(RGBColor.foregroundLight))
+                        .lineLimit(1)
+                }
+                .accessibilityElement(children: .combine)
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     isShowingSubtitles.toggle()
@@ -139,6 +164,7 @@ struct PlayerView: View {
                 }
             }
         }
+        .preferredColorScheme(.dark)
     }
 
     private func handleNarrationButtonTap() {

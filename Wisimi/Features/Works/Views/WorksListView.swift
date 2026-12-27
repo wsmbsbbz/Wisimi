@@ -28,6 +28,7 @@ struct WorksListView: View {
     @State private var isAboutPresented = false
     @State private var pendingMode: WorksMode?
     @State private var miniPlayerHeight: CGFloat = 0
+    @State private var miniPlayerPaletteStore = AmbientArtworkPaletteStore()
     @State private var onlineScrollPosition = ScrollPosition()
     @FocusState private var isSearchFocused: Bool
     @Environment(\.scenePhase) private var scenePhase
@@ -114,13 +115,33 @@ struct WorksListView: View {
         .overlay(alignment: .bottom) {
             Group {
                 if shouldShowMiniPlayer {
-                    VStack(spacing: 0) {
-                        Divider()
-                        MiniPlayerBar(player: player) {
+                    ZStack(alignment: .bottom) {
+                        LinearGradient(
+                            stops: [
+                                .init(color: Color(.systemBackground).opacity(0), location: 0),
+                                .init(color: Color(.systemBackground).opacity(0.68), location: 0.44),
+                                .init(color: Color(.systemBackground).opacity(0.96), location: 1)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: max(miniPlayerHeight, 64) + 64)
+                        .allowsHitTesting(false)
+                        .ignoresSafeArea(edges: .bottom)
+
+                        MiniPlayerBar(
+                            player: player,
+                            palette: miniPlayerPaletteStore.currentPalette
+                        ) {
                             openPlayer()
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 6)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { miniPlayerHeight = $0 }
+                        .task(id: player.coverURL) {
+                            miniPlayerPaletteStore.loadPalette(for: player.coverURL)
+                        }
                     }
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { miniPlayerHeight = $0 }
                 }
             }
             .transaction { $0.animation = nil }
