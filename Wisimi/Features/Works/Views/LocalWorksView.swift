@@ -237,7 +237,6 @@ struct LocalWorkDetailView: View {
     let onDeleted: () -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var downloads = DownloadStore.shared
     @State private var aiSubtitles = AISubtitleStore.shared
     @State private var paletteStore = AmbientArtworkPaletteStore()
@@ -261,8 +260,16 @@ struct LocalWorkDetailView: View {
             if let loaded {
                 ScrollView {
                     let heroMetrics = DetailHeroMetrics(work: loaded.work, onlineWorkID: onlineWorkID)
+                    let currentItems = currentPath.last?.children ?? loaded.tracks
+                    let localResumeProgress = player.savedWorkProgress(onlineWorkID: onlineWorkID, localWorkID: id)
+                    let isActiveResumeWork = player.isActiveWork(onlineWorkID: onlineWorkID, localWorkID: id)
+                    let candidates = playableCandidates(in: loaded.tracks)
+                    let incompleteCount = candidates.filter(\.needsCompletion).count
+                    let subtitleActionTitle: String? = candidates.isEmpty
+                        ? nil
+                        : (incompleteCount > 0 ? "AI 字幕" : "管理字幕")
                     VStack(alignment: .leading, spacing: 18) {
-                        VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 14) {
                             DetailHero(
                                 work: loaded.work,
                                 metrics: heroMetrics,
@@ -275,6 +282,24 @@ struct LocalWorkDetailView: View {
                                 }
                             )
 
+                            WorkDetailPlayerActionBar(
+                                player: player,
+                                work: loaded.work,
+                                onlineWorkID: onlineWorkID,
+                                localWorkID: id,
+                                tracks: loaded.tracks,
+                                currentItems: currentItems
+                            ) {
+                                if let subtitleActionTitle {
+                                    WorkDetailSecondaryPillButton(
+                                        title: subtitleActionTitle,
+                                        systemImage: "sparkles"
+                                    ) {
+                                        openSubtitleSheet(for: loaded, selectedTracks: nil, forcedMode: nil)
+                                    }
+                                }
+                            }
+
                             DetailTagsFlow(tagNames: heroMetrics.tagNames)
                         }
                         if let warning = loaded.metadataWarning {
@@ -284,34 +309,12 @@ struct LocalWorkDetailView: View {
                             LocalDownloadStatusCard(summary: summary, downloads: downloads, localWorkID: id)
                         }
                         let aiSummary = aiSubtitles.summary(forLocalWork: id)
-                        let visibleIDs = Set((currentPath.last?.children ?? loaded.tracks).map(\.id))
+                        let visibleIDs = Set(currentItems.map(\.id))
                         if aiSummary.shouldShowWorkDetailBanner(visibleTrackIDs: visibleIDs) {
                             AISubtitleCompactBanner(summary: aiSummary, localWorkID: id, store: aiSubtitles) {
                                 isShowingAIQueueSheet = true
                             }
                         }
-                        let localResumeProgress = player.savedWorkProgress(onlineWorkID: onlineWorkID, localWorkID: id)
-                        let isActiveResumeWork = player.isActiveWork(onlineWorkID: onlineWorkID, localWorkID: id)
-                        let candidates = playableCandidates(in: loaded.tracks)
-                        let incompleteCount = candidates.filter(\.needsCompletion).count
-                        let subtitleActionTitle: String? = candidates.isEmpty
-                            ? nil
-                            : (incompleteCount > 0 ? "AI 字幕" : "管理字幕")
-                        WorkResumeSection(
-                            progress: localResumeProgress,
-                            isActiveWork: isActiveResumeWork,
-                            onResume: { progress in
-                                player.resumeWork(
-                                    tracks: loaded.tracks,
-                                    work: loaded.work,
-                                    onlineWorkID: onlineWorkID,
-                                    progress: progress
-                                )
-                            },
-                            onClear: {
-                                player.clearWorkProgress(onlineWorkID: onlineWorkID, localWorkID: id)
-                            }
-                        )
 
                         InfoCard {
                             TrackBrowserView(
@@ -327,10 +330,6 @@ struct LocalWorkDetailView: View {
                                 onDeleteEntries: { entries in pendingEntriesDeletion = entries },
                                 onRequestAISubtitle: { track, forcedMode in
                                     openSubtitleSheet(for: loaded, selectedTracks: [track], forcedMode: forcedMode)
-                                },
-                                batchSubtitleActionTitle: subtitleActionTitle,
-                                onOpenBatchAISubtitle: subtitleActionTitle == nil ? nil : {
-                                    openSubtitleSheet(for: loaded, selectedTracks: nil, forcedMode: nil)
                                 }
                             )
                         }
@@ -338,11 +337,6 @@ struct LocalWorkDetailView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
                     .padding(.bottom, 16)
-                    .animation(
-                        WorkResumeSection.containerAnimation(reduceMotion: reduceMotion),
-                        value: !player.isActiveWork(onlineWorkID: onlineWorkID, localWorkID: id)
-                            && player.savedWorkProgress(onlineWorkID: onlineWorkID, localWorkID: id) != nil
-                    )
                 }
                 .background {
                     DetailAmbientBackdrop(palette: paletteStore.currentPalette)

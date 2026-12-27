@@ -10,7 +10,6 @@ struct WorkDetailView: View {
     let onOpenWork: (WorkReference) -> Void
     var onOpenLocalLibrary: (() -> Void)?
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var downloads = DownloadStore.shared
     @State private var paletteStore = AmbientArtworkPaletteStore()
     @State private var pageState: WorkDetailPageState
@@ -44,8 +43,18 @@ struct WorkDetailView: View {
             } else if let work = pageState.work {
                 ScrollView {
                     let heroMetrics = DetailHeroMetrics(work: work.presentation)
+                    let localSavedWork = downloads.savedWork(id: work.id)
+                    let isActiveResumeWork = player.isActiveWork(
+                        onlineWorkID: work.id,
+                        localWorkID: localSavedWork?.localWorkID
+                    )
+                    let workResumeProgress = player.savedWorkProgress(
+                        onlineWorkID: work.id,
+                        localWorkID: localSavedWork?.localWorkID
+                    )
+                    let currentItems = pageState.currentPath.last?.children ?? pageState.tracks
                     VStack(alignment: .leading, spacing: 18) {
-                        VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 14) {
                             DetailHero(
                                 work: work.presentation,
                                 metrics: heroMetrics,
@@ -55,33 +64,32 @@ struct WorkDetailView: View {
                                 }
                             )
 
+                            VStack(alignment: .leading, spacing: 6) {
+                                WorkDetailPlayerActionBar(
+                                    player: player,
+                                    work: work.presentation,
+                                    onlineWorkID: work.id,
+                                    localWorkID: localSavedWork?.localWorkID,
+                                    tracks: pageState.tracks,
+                                    currentItems: currentItems
+                                ) {
+                                    reviewAction(for: work)
+                                    playlistAction(for: work)
+                                }
+
+                                if let markMessage = pageState.markMessage {
+                                    Text(markMessage)
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                }
+                            }
+
                             DetailTagsFlow(
                                 tagNames: heroMetrics.tagNames,
                                 onSearch: onSearch
                             )
                         }
 
-                        ViewThatFits(in: .horizontal) {
-                            HStack(alignment: .top, spacing: 10) {
-                                reviewAction(for: work)
-                                playlistAction(for: work)
-                            }
-
-                            VStack(alignment: .leading, spacing: 10) {
-                                reviewAction(for: work)
-                                playlistAction(for: work)
-                            }
-                        }
-
-                        let localSavedWork = downloads.savedWork(id: work.id)
-                        let isActiveResumeWork = player.isActiveWork(
-                            onlineWorkID: work.id,
-                            localWorkID: localSavedWork?.localWorkID
-                        )
-                        let workResumeProgress = player.savedWorkProgress(
-                            onlineWorkID: work.id,
-                            localWorkID: localSavedWork?.localWorkID
-                        )
                         if let saved = localSavedWork,
                            let summary = downloads.summary(forLocalWork: saved.localWorkID) {
                             InfoCard {
@@ -98,25 +106,6 @@ struct WorkDetailView: View {
                                 }
                             }
                         }
-
-                        WorkResumeSection(
-                            progress: workResumeProgress,
-                            isActiveWork: isActiveResumeWork,
-                            onResume: { progress in
-                                player.resumeWork(
-                                    tracks: pageState.tracks,
-                                    work: work.presentation,
-                                    onlineWorkID: work.id,
-                                    progress: progress
-                                )
-                            },
-                            onClear: {
-                                player.clearWorkProgress(
-                                    onlineWorkID: work.id,
-                                    localWorkID: localSavedWork?.localWorkID
-                                )
-                            }
-                        )
 
                         InfoCard {
                             TrackBrowserView(
@@ -147,16 +136,6 @@ struct WorkDetailView: View {
                     .padding(.top, 8)
                     .padding(.bottom, 16)
                     .scrollTargetLayout()
-                    .animation(
-                        WorkResumeSection.containerAnimation(reduceMotion: reduceMotion),
-                        value: !player.isActiveWork(
-                            onlineWorkID: pageState.work?.id ?? workID,
-                            localWorkID: downloads.savedWork(id: pageState.work?.id ?? workID)?.localWorkID
-                        ) && player.savedWorkProgress(
-                            onlineWorkID: pageState.work?.id ?? workID,
-                            localWorkID: downloads.savedWork(id: pageState.work?.id ?? workID)?.localWorkID
-                        ) != nil
-                    )
                 }
                 .background {
                     DetailAmbientBackdrop(palette: paletteStore.currentPalette)
@@ -174,16 +153,23 @@ struct WorkDetailView: View {
         .toolbar {
             let resolvedID = pageState.work?.id ?? workID
             let localWorkID = downloads.savedWork(id: resolvedID)?.localWorkID
-            if !player.isActiveWork(onlineWorkID: resolvedID, localWorkID: localWorkID),
-               player.savedWorkProgress(onlineWorkID: resolvedID, localWorkID: localWorkID) != nil {
+            let canClearResume = !player.isActiveWork(onlineWorkID: resolvedID, localWorkID: localWorkID)
+                && player.savedWorkProgress(onlineWorkID: resolvedID, localWorkID: localWorkID) != nil
+            if canClearResume || localWorkID != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button("清除收听记录", systemImage: "xmark.circle", role: .destructive) {
-                            player.clearWorkProgress(onlineWorkID: resolvedID, localWorkID: localWorkID)
+                        if let localWorkID {
+                            Button("打开本地副本", systemImage: "folder") {
+                                onOpenWork(.local(localWorkID))
+                            }
+                        }
+                        if canClearResume {
+                            Button("清除收听记录", systemImage: "xmark.circle", role: .destructive) {
+                                player.clearWorkProgress(onlineWorkID: resolvedID, localWorkID: localWorkID)
+                            }
                         }
                     } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .accessibilityLabel("更多操作")
+                        Label("作品操作", systemImage: "ellipsis.circle")
                     }
                 }
             }
@@ -245,7 +231,8 @@ struct WorkDetailView: View {
             currentStatus: work.progress,
             isLoggedIn: auth.token != nil,
             isLoading: pageState.isUpdatingMark,
-            message: pageState.markMessage,
+            message: nil,
+            style: .compactCircle,
             onLoginRequired: onLoginRequired,
             onStatusSelected: mark
         )
@@ -256,6 +243,7 @@ struct WorkDetailView: View {
             workID: work.id,
             client: client,
             token: auth.token,
+            style: .compactCircle,
             onLoginRequired: onLoginRequired
         )
     }
