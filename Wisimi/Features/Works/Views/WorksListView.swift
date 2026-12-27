@@ -65,29 +65,21 @@ struct WorksListView: View {
 
     private var browserContent: some View {
         NavigationStack(path: $path) {
-            VStack(spacing: 0) {
-                Picker("作品来源", selection: $showsLocalLibrary) {
-                    Text("在线").tag(false)
-                    Text("本地").tag(true)
+            ZStack {
+                onlineBrowser
+                    .opacity(showsLocalLibrary ? 0 : 1)
+                    .allowsHitTesting(!showsLocalLibrary)
+                    .accessibilityHidden(showsLocalLibrary)
+                LocalWorksView(library: source.library,
+                               refreshID: showsLocalLibrary ? localRevision : nil,
+                               importTrigger: localImportTrigger) { reference in
+                    path.append(.detail(reference))
                 }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-
-                ZStack {
-                    onlineBrowser
-                        .opacity(showsLocalLibrary ? 0 : 1)
-                        .allowsHitTesting(!showsLocalLibrary)
-                        .accessibilityHidden(showsLocalLibrary)
-                    LocalWorksView(library: source.library,
-                                   refreshID: showsLocalLibrary ? localRevision : nil,
-                                   importTrigger: localImportTrigger) { reference in
-                        path.append(.detail(reference))
-                    }
-                    .opacity(showsLocalLibrary ? 1 : 0)
-                    .allowsHitTesting(showsLocalLibrary)
-                    .accessibilityHidden(!showsLocalLibrary)
-                }
+                .opacity(showsLocalLibrary ? 1 : 0)
+                .allowsHitTesting(showsLocalLibrary)
+                .accessibilityHidden(!showsLocalLibrary)
             }
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar { browserToolbar }
             .navigationDestination(for: WorksRoute.self, destination: destination)
             .sheet(isPresented: $isFilterPresented) { filterSheet }
@@ -155,14 +147,20 @@ struct WorksListView: View {
         .task { await loadInitialContent() }
     }
 
+    private var pageIndicatorText: String? {
+        guard let pagination, pagination.totalPages > 1 else { return nil }
+        return "第 \(currentPage) / \(pagination.totalPages) 页"
+    }
+
     private var onlineBrowser: some View {
         ScrollView {
-            VStack(spacing: 18) {
+            VStack(spacing: 14) {
                 WorksSearchHeader(
                     searchText: $searchText,
                     activeSearchText: browser.keyword,
                     selectedMode: browser.mode,
                     summaryText: browser.summaryText,
+                    trailingSummaryText: pageIndicatorText,
                     isSearchFocused: $isSearchFocused,
                     onSearch: runSearch,
                     onClearSearch: clearSearch,
@@ -195,7 +193,8 @@ struct WorksListView: View {
                 )
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.top, 4)
+            .padding(.bottom, 12)
         }
         .miniPlayerScrollInset()
         .scrollPosition($onlineScrollPosition)
@@ -245,6 +244,15 @@ struct WorksListView: View {
             } label: {
                 Label(auth.username ?? "菜单", systemImage: auth.isLoggedIn ? "person.crop.circle.fill" : "ellipsis.circle")
             }
+        }
+
+        ToolbarItem(placement: .principal) {
+            Picker("作品来源", selection: $showsLocalLibrary) {
+                Text("在线").tag(false)
+                Text("本地").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityLabel("作品来源")
         }
 
         ToolbarItem(placement: .topBarTrailing) {
