@@ -4,6 +4,8 @@ import WisimiCore
 struct PlayerMainContent: View {
     let player: WorkAudioPlayer
     @Binding var isShowingSubtitles: Bool
+    var palette: AmbientPalette = .duskFallback
+    var onImageLoaded: ((URL, UIImage) -> Void)?
     let openWorkDetail: () -> Void
     let openSubtitleSheet: (AISubtitleTaskMode) -> Void
 
@@ -21,7 +23,12 @@ struct PlayerMainContent: View {
                     openSubtitleSheet: openSubtitleSheet
                 )
             } else {
-                PlayerCoverContent(player: player, isShowingSubtitles: $isShowingSubtitles)
+                PlayerCoverContent(
+                    player: player,
+                    isShowingSubtitles: $isShowingSubtitles,
+                    palette: palette,
+                    onImageLoaded: onImageLoaded
+                )
             }
         }
     }
@@ -30,41 +37,77 @@ struct PlayerMainContent: View {
 struct PlayerCoverContent: View {
     let player: WorkAudioPlayer
     @Binding var isShowingSubtitles: Bool
+    var palette: AmbientPalette = .duskFallback
+    var onImageLoaded: ((URL, UIImage) -> Void)?
+
+    private var subtitleChipLabel: String? {
+        guard !player.subtitles.isEmpty else { return nil }
+        if player.activeSubtitleSource == .aiGenerated {
+            return player.hasBilingualSubtitles ? "AI 双语字幕" : "AI 字幕"
+        }
+        return player.hasBilingualSubtitles ? "双语字幕" : "内嵌字幕"
+    }
 
     var body: some View {
         GeometryReader { proxy in
-            let coverWidth = min(max(proxy.size.width - 32, 0), max(proxy.size.height - 112, 0) * 4 / 3, 420)
+            let inset: CGFloat = 8
+            let coverWidth = min(max(proxy.size.width - inset * 2, 0), max(proxy.size.height - 136, 0) * 4 / 3, 420)
             let coverSize = CGSize(width: coverWidth, height: coverWidth * 3 / 4)
 
-            VStack(spacing: 18) {
+            VStack(spacing: 20) {
                 Spacer(minLength: 0)
 
                 Button {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        isShowingSubtitles = true
-                    }
+                    withAnimation(.easeOut(duration: 0.2)) { isShowingSubtitles = true }
                 } label: {
-                    CoverImage(
-                        url: player.coverURL,
-                        cornerRadius: 20,
-                        size: coverSize
-                    )
-                    .shadow(color: .black.opacity(0.14), radius: 18, y: 8)
+                    CoverImage(url: player.coverURL, cornerRadius: 22, size: coverSize, onImageLoaded: onImageLoaded)
+                        .shadow(color: .black.opacity(0.45), radius: 28, y: 14)
                 }
                 .buttonStyle(.plain)
 
-                VStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text(player.currentTrack?.title ?? "未播放")
-                        .font(.title3.weight(.semibold))
-                        .multilineTextAlignment(.center)
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(Color(RGBColor.foregroundLight))
+                        .multilineTextAlignment(.leading)
                         .lineLimit(3)
                         .copyContextMenu(player.currentTrack?.title ?? "未播放", label: "文件名")
-                    Text(player.circleName)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .copyContextMenu(player.circleName, label: "社团名称")
+                    if !player.circleName.isEmpty {
+                        Text(player.circleName)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Color.white.opacity(0.62))
+                            .lineLimit(1)
+                            .copyContextMenu(player.circleName, label: "社团名称")
+                    }
+                    if subtitleChipLabel != nil || player.queueItems.count > 1 {
+                        HStack(spacing: 8) {
+                            if let label = subtitleChipLabel {
+                                Button {
+                                    withAnimation(.easeOut(duration: 0.2)) { isShowingSubtitles = true }
+                                } label: {
+                                    Label(label, systemImage: "captions.bubble")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Color(palette.accent))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Color(palette.accent).opacity(0.14), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            if player.queueItems.count > 1 {
+                                Text("第 \(player.currentIndex + 1)/\(player.queueItems.count) 轨")
+                                    .font(.caption2.weight(.medium)).monospacedDigit()
+                                    .foregroundStyle(Color.white.opacity(0.68))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.white.opacity(0.08), in: Capsule())
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, inset)
 
                 Spacer(minLength: 0)
             }

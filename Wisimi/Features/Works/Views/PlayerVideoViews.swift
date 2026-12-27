@@ -24,6 +24,7 @@ struct PlayerVideoContent: View {
             .overlay(alignment: .bottomTrailing) {
                 Button(action: openFullscreen) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .foregroundStyle(Color(RGBColor.foregroundLight))
                         .padding(12)
                         .background(.ultraThinMaterial, in: .circle)
                 }
@@ -36,6 +37,7 @@ struct PlayerVideoContent: View {
 
             Text(player.currentTrack?.title ?? "")
                 .font(.headline)
+                .foregroundStyle(Color(RGBColor.foregroundLight))
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
                 .copyContextMenu(player.currentTrack?.title ?? "", label: "文件名")
@@ -45,6 +47,7 @@ struct PlayerVideoContent: View {
 
 struct VideoFullscreenView: View {
     let player: WorkAudioPlayer
+    var palette: AmbientPalette = .duskFallback
     let onNarrationTap: () -> Void
     let openAISettings: () -> Void
     let openSubtitleSheet: (() -> Void)?
@@ -71,26 +74,41 @@ struct VideoFullscreenView: View {
                     if isShowingControls {
                         Text(player.currentTrack?.title ?? "视频")
                             .font(.headline)
+                            .foregroundStyle(Color(RGBColor.foregroundLight))
                             .lineLimit(1)
                     }
                     Spacer()
                     if isShowingControls {
                         PlaybackOptionsMenu(player: player)
+                            .foregroundStyle(Color(RGBColor.foregroundLight))
                             .frame(width: 44, height: 44)
                     }
                     Button("完成", systemImage: "xmark") { dismiss() }
                         .labelStyle(.iconOnly)
+                        .foregroundStyle(Color(RGBColor.foregroundLight))
                         .frame(width: 44, height: 44)
                         .accessibilityIdentifier("video-close-fullscreen")
                 }
                 .padding(.horizontal, 16)
-                .background(isShowingControls ? .black.opacity(0.65) : .clear)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
+                .background {
+                    if isShowingControls {
+                        LinearGradient(
+                            colors: [.black.opacity(0.72), .black.opacity(0.32), .clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .ignoresSafeArea(edges: .top)
+                    }
+                }
                 Spacer(minLength: 0)
                 VStack(spacing: 12) {
                     VideoSubtitleOverlay(player: player)
                     if isShowingControls {
                         PlayerTransport(
                             player: player,
+                            palette: palette,
                             onNarrationTap: onNarrationTap,
                             openAISettings: openAISettings,
                             openSubtitleSheet: openSubtitleSheet,
@@ -99,8 +117,18 @@ struct VideoFullscreenView: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-                .background(isShowingControls ? .black.opacity(0.65) : .clear)
+                .padding(.top, 24)
+                .padding(.bottom, 12)
+                .background {
+                    if isShowingControls {
+                        LinearGradient(
+                            colors: [.clear, .black.opacity(0.45), .black.opacity(0.82)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .ignoresSafeArea(edges: .bottom)
+                    }
+                }
             }
         }
         .background(.black)
