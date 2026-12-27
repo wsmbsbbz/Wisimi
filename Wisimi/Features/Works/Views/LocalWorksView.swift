@@ -240,6 +240,7 @@ struct LocalWorkDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var downloads = DownloadStore.shared
     @State private var aiSubtitles = AISubtitleStore.shared
+    @State private var paletteStore = AmbientArtworkPaletteStore()
     @State private var loaded: SourceWork?
     @State private var currentPath: [TrackNode] = []
     @State private var isPathMenuExpanded = false
@@ -259,21 +260,22 @@ struct LocalWorkDetailView: View {
         Group {
             if let loaded {
                 ScrollView {
+                    let heroMetrics = DetailHeroMetrics(work: loaded.work, onlineWorkID: onlineWorkID)
                     VStack(alignment: .leading, spacing: 18) {
-                        DetailHero(work: loaded.work)
-                        if let onlineID = onlineWorkID {
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 12) {
-                                    onlineSourceLabel(onlineID)
-                                    Spacer(minLength: 8)
-                                    onlineDetailButton(onlineID)
+                        VStack(alignment: .leading, spacing: 12) {
+                            DetailHero(
+                                work: loaded.work,
+                                metrics: heroMetrics,
+                                onlineActionTitle: "在线",
+                                onOpenOnlineWork: onlineWorkID.flatMap { onlineID in
+                                    onOpenOnlineWork.map { open in { open(onlineID) } }
+                                },
+                                onImageLoaded: { url, image in
+                                    paletteStore.ingestImage(image, for: url)
                                 }
-                                VStack(alignment: .leading, spacing: 8) {
-                                    onlineSourceLabel(onlineID)
-                                    onlineDetailButton(onlineID)
-                                }
-                            }
-                            .padding(.horizontal, 4)
+                            )
+
+                            DetailTagsFlow(tagNames: heroMetrics.tagNames)
                         }
                         if let warning = loaded.metadataWarning {
                             Text(warning).font(.footnote).foregroundStyle(.secondary)
@@ -333,12 +335,17 @@ struct LocalWorkDetailView: View {
                             )
                         }
                     }
-                    .padding()
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 16)
                     .animation(
                         WorkResumeSection.containerAnimation(reduceMotion: reduceMotion),
                         value: !player.isActiveWork(onlineWorkID: onlineWorkID, localWorkID: id)
                             && player.savedWorkProgress(onlineWorkID: onlineWorkID, localWorkID: id) != nil
                     )
+                }
+                .background {
+                    DetailAmbientBackdrop(palette: paletteStore.currentPalette)
                 }
                 .miniPlayerScrollInset()
             } else if let loadError {
@@ -406,6 +413,9 @@ struct LocalWorkDetailView: View {
             }
             #endif
         }
+        .task(id: loaded?.work.coverURL) {
+            paletteStore.loadPalette(for: loaded?.work.coverURL)
+        }
         .onChange(of: downloads.catalogRevision) {
             guard loaded != nil, !isRemoving else { return }
             Task { await reloadPreservingPath() }
@@ -423,22 +433,6 @@ struct LocalWorkDetailView: View {
         }
         .sheet(isPresented: $isShowingAIQueueSheet) {
             AISubtitleQueueSheet(localWorkID: id, store: aiSubtitles, library: source.library)
-        }
-    }
-
-    private func onlineSourceLabel(_ onlineID: Int) -> some View {
-        Label("来自 asmr.one · RJ\(String(onlineID))", systemImage: "arrow.down.circle")
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    @ViewBuilder
-    private func onlineDetailButton(_ onlineID: Int) -> some View {
-        if let onOpenOnlineWork {
-            Button("查看在线详情") { onOpenOnlineWork(onlineID) }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
         }
     }
 

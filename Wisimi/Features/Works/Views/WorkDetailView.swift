@@ -12,6 +12,7 @@ struct WorkDetailView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var downloads = DownloadStore.shared
+    @State private var paletteStore = AmbientArtworkPaletteStore()
     @State private var pageState: WorkDetailPageState
     @State private var similarWorks: SimilarWorksState
     @State private var scrollPosition = ScrollPosition()
@@ -42,8 +43,23 @@ struct WorkDetailView: View {
                 }
             } else if let work = pageState.work {
                 ScrollView {
+                    let heroMetrics = DetailHeroMetrics(work: work.presentation)
                     VStack(alignment: .leading, spacing: 18) {
-                        DetailHero(work: work.presentation, onSearch: onSearch)
+                        VStack(alignment: .leading, spacing: 12) {
+                            DetailHero(
+                                work: work.presentation,
+                                metrics: heroMetrics,
+                                onSearch: onSearch,
+                                onImageLoaded: { url, image in
+                                    paletteStore.ingestImage(image, for: url)
+                                }
+                            )
+
+                            DetailTagsFlow(
+                                tagNames: heroMetrics.tagNames,
+                                onSearch: onSearch
+                            )
+                        }
 
                         ViewThatFits(in: .horizontal) {
                             HStack(alignment: .top, spacing: 10) {
@@ -127,7 +143,9 @@ struct WorkDetailView: View {
                             .id("similar-works")
                         }
                     }
-                    .padding()
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 16)
                     .scrollTargetLayout()
                     .animation(
                         WorkResumeSection.containerAnimation(reduceMotion: reduceMotion),
@@ -139,6 +157,9 @@ struct WorkDetailView: View {
                             localWorkID: downloads.savedWork(id: pageState.work?.id ?? workID)?.localWorkID
                         ) != nil
                     )
+                }
+                .background {
+                    DetailAmbientBackdrop(palette: paletteStore.currentPalette)
                 }
                 .miniPlayerScrollInset()
                 .scrollPosition($scrollPosition)
@@ -173,6 +194,9 @@ struct WorkDetailView: View {
         .task(id: pageState.work?.id) {
             guard pageState.work?.id == workID else { return }
             await similarWorks.loadIfNeeded()
+        }
+        .task(id: pageState.work?.mainCoverURL) {
+            paletteStore.loadPalette(for: pageState.work?.mainCoverURL)
         }
         #if DEBUG
         .onChange(of: similarWorks.shouldShowSection) {
@@ -234,103 +258,5 @@ struct WorkDetailView: View {
             token: auth.token,
             onLoginRequired: onLoginRequired
         )
-    }
-}
-
-struct DetailHero: View {
-    let work: WorkPresentation
-    var onSearch: ((String, String) -> Void)?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Color.clear
-                .aspectRatio(4 / 3, contentMode: .fit)
-                .overlay {
-                    CoverImage(
-                        url: work.coverURL,
-                        cornerRadius: 18
-                    )
-                    .accessibilityHidden(true)
-                }
-                .overlay(alignment: .bottomLeading) {
-                    if let code = work.catalogCode {
-                        Text(code)
-                            .font(.caption.weight(.bold))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(.ultraThinMaterial, in: .capsule)
-                            .padding(10)
-                            .copyContextMenu(code, label: work.reference.onlineID == nil ? "作品编号" : "RJ 号")
-                    }
-                }
-
-            VStack(alignment: .leading, spacing: 12) {
-                Text(work.title)
-                    .font(.title3.weight(.semibold))
-                    .lineLimit(10)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-
-                ChipFlowLayout(spacing: 6) {
-                    if let rating = work.rating, rating > 0 {
-                        MetricPill(text: String(format: "%.1f", rating), systemImage: "star.fill", prominence: .strong)
-                    }
-
-                    if work.duration != nil || work.reference.onlineID != nil {
-                        MetricPill(text: work.duration.formattedDuration, systemImage: "clock", prominence: .strong)
-                    }
-                    if let sales = work.sales {
-                        MetricPill(text: "\(sales)", systemImage: "cart", prominence: .strong)
-                    }
-
-                    if work.hasSubtitle {
-                        MetricPill(text: "字幕", systemImage: "captions.bubble", prominence: .strong)
-                    }
-
-                    ForEach(work.voiceActors) { actor in
-                        metadataChip(kind: "va", name: actor.name, label: "声优名称") {
-                            VoiceActorChip(text: actor.name)
-                        }
-                    }
-
-                    if let circle = work.circle {
-                        metadataChip(kind: "circle", name: circle, label: "社团名称") {
-                            CircleChip(text: circle)
-                        }
-                    }
-
-                    ForEach(work.tags) { tag in
-                        metadataChip(kind: "tag", name: tag.name, label: "标签") {
-                            TagChip(text: tag.name)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(12)
-        }
-        .frame(maxWidth: .infinity)
-        .background(.thinMaterial, in: .rect(cornerRadius: 18))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18)
-                .stroke(.quaternary, lineWidth: 1)
-        }
-        .clipShape(.rect(cornerRadius: 18))
-    }
-
-    private func metadataChip<Content: View>(kind: String, name: String, label: String,
-                                             @ViewBuilder content: () -> Content) -> some View {
-        Group {
-            if let onSearch {
-                Button { onSearch(kind, name) } label: { content() }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(label)：\(name)")
-            } else {
-                content()
-            }
-        }
-        .copyContextMenu(name, label: label)
     }
 }
