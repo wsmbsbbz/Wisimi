@@ -28,6 +28,7 @@ struct WorksListView: View {
     @State private var isAboutPresented = false
     @State private var pendingMode: WorksMode?
     @State private var miniPlayerHeight: CGFloat = 0
+    @State private var miniPlayerPaletteStore = AmbientArtworkPaletteStore()
     @State private var onlineScrollPosition = ScrollPosition()
     @FocusState private var isSearchFocused: Bool
     @Environment(\.scenePhase) private var scenePhase
@@ -114,13 +115,18 @@ struct WorksListView: View {
         .overlay(alignment: .bottom) {
             Group {
                 if shouldShowMiniPlayer {
-                    VStack(spacing: 0) {
-                        Divider()
-                        MiniPlayerBar(player: player) {
-                            openPlayer()
-                        }
+                    MiniPlayerBar(
+                        player: player,
+                        palette: miniPlayerPaletteStore.currentPalette
+                    ) {
+                        openPlayer()
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 8)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { miniPlayerHeight = $0 }
+                    .task(id: player.coverURL) {
+                        miniPlayerPaletteStore.loadPalette(for: player.coverURL)
+                    }
                 }
             }
             .transaction { $0.animation = nil }

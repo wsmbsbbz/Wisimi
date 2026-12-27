@@ -255,4 +255,63 @@ struct PlaybackQueueTests {
         player.trackDidEnd()
         #expect(player.savedWorkProgress(onlineWorkID: 601, localWorkID: nil) == nil)
     }
+
+    @Test func clearUpcomingQueueItemsHandlesEmptySingleMiddleAndEndStates() throws {
+        let (player, defaults, suite) = Self.makeIsolatedPlayer()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        // 1. Empty queue is a safe no-op
+        #expect(player.queueItems.isEmpty)
+        player.clearUpcomingQueueItems()
+        #expect(player.queueItems.isEmpty)
+        #expect(player.currentIndex == 0)
+        #expect(player.currentTrack == nil)
+
+        let work = Self.makeWork(id: 701, title: "待播测试作品", circle: "测试社团")
+        let t1 = try Self.makeTrack(id: "q1", title: "01_序章.mp3")
+        let t2 = try Self.makeTrack(id: "q2", title: "02_本篇.mp3")
+        let t3 = try Self.makeTrack(id: "q3", title: "03_尾声.mp3")
+        let t4 = try Self.makeTrack(id: "q4", title: "04_特典.mp3")
+
+        // 2. Single-item queue keeps current item untouched
+        player.play(queue: [t1], start: t1, siblings: [t1], work: work)
+        player.updatePlaybackProgress(position: 33, duration: 120, state: .playing)
+        let singleID = player.queueItems[0].id
+        player.clearUpcomingQueueItems()
+        #expect(player.queueItems.map(\.id) == [singleID])
+        #expect(player.currentIndex == 0)
+        #expect(player.currentTrack?.id == t1.id)
+        #expect(player.position == 33)
+        #expect(player.playbackState == .playing)
+
+        // 3. Multi-item queue with current item in middle keeps history + current, drops upcoming, preserves state
+        player.play(queue: [t1, t2, t3, t4], start: t2, siblings: [t1, t2, t3, t4], work: work)
+        player.updatePlaybackProgress(position: 48, duration: 120, state: .playing)
+        player.setNarrationState(.enabled)
+        let expectedKeptIDs = [player.queueItems[0].id, player.queueItems[1].id]
+
+        player.clearUpcomingQueueItems()
+        #expect(player.queueItems.map(\.id) == expectedKeptIDs)
+        #expect(player.queueItems.map(\.track.id) == [t1.id, t2.id])
+        #expect(player.currentIndex == 1)
+        #expect(player.currentTrack?.id == t2.id)
+        #expect(player.position == 48)
+        #expect(player.playbackState == .playing)
+        #expect(player.narrationState == .enabled)
+
+        // 4. Current item at end is a safe no-op
+        player.clearUpcomingQueueItems()
+        #expect(player.queueItems.map(\.id) == expectedKeptIDs)
+        #expect(player.currentIndex == 1)
+        #expect(player.currentTrack?.id == t2.id)
+
+        player.play(queue: [t1, t2, t3], start: t3, siblings: [t1, t2, t3], work: work)
+        let endQueueIDs = player.queueItems.map(\.id)
+        player.clearUpcomingQueueItems()
+        #expect(player.queueItems.map(\.id) == endQueueIDs)
+        #expect(player.currentIndex == 2)
+        #expect(player.currentTrack?.id == t3.id)
+
+        player.pauseCurrent()
+    }
 }
