@@ -1,5 +1,21 @@
 # 更新记录
 
+## 1.16.0
+
+- 播放器、字幕、播放列表与迷你播放栏重塑（`#70`）：
+  - 新增 `AmbientPalette`（`WisimiCore`，满足 WCAG 对比度下限）与 `AmbientArtworkPaletteStore`（64 条 LRU 缓存、12 MB 读取上限与取消/代次防竞态），为播放器提供基于封面的沉浸暗夜渐变底色（无封面回退深暮蓝灰）。
+  - 统一 `PlayerTimelineIndex.formatPlaybackTime` 输出 `mm:ss` / `h:mm:ss`（修复 `SubtitleFrontierFormatter` 在非有限/负数输入下的边界陷阱）。
+  - 重构封面态、暖白圆形主控按钮、自定义细透亮进度条（支持 VoiceOver 调节）、对称底栏（消除右侧空洞）、珊瑚红异常态胶囊、左对齐层次化双语字幕与单行生成胶囊。
+  - 新增 `clearUpcomingQueueItems()` 并重塑 `PlayerQueueSheet` 为「正在播放 + 接下来播放」双分区深色毛玻璃 Sheet（修复自动切曲并发拖拽的旧偏移量越界风险）。
+  - 将 `MiniPlayerBar` 升级为随宿主明暗自适应的 iOS 27 Liquid Glass 全胶囊（圆形进度环、`4:3` 柔和占位与底部 Scroll Edge 渐隐缓冲）。
+- 作品库首页 B+ 视觉升级（`#71`）：
+  - 将 `在线 / 本地` 分段移至导航栏，搜索栏升级为 Liquid Glass 胶囊 + 圆形筛选按钮，5 个浏览模式（`最新 / 热门 / 收藏 / 播放列表 / 推荐`）全铺开为下划线 Tab，彻底消除横滚硬裁切。
+  - 重塑 `WorkRow` 为无框 `4:3` 图集卡片（封面角标承载 `字幕` / 时长 / 下载进度，正文收敛为 2 行标题 + `声优 · 社团` + 单行无框微排印标签），首屏可见作品数提升至 6 部，保留 `WorkDetailView` 共享芯片组件不变。
+  - 新增卡片长按原生 `.contextMenu` 富预览（限制标题与标签渲染上限防止不可滚动预览溢出）及 `$va:` / `$circle:` / `$tag:` 快捷筛选菜单。
+  - 将 `LocalDownloadStatusCard` 压缩为单行紧凑玻璃条（保留 `downloads.isReady` 禁用、无障碍标签与 `44pt` 点击热区），补齐不定进度条的 VoiceOver 标签并对齐本地摘要栏。
+
+GitHub Release 提供未签名 IPA，需自行签名后侧载。
+
 ## 1.15.0
 
 - AI 语音旁白跳过拟声词（`WSM-49`）：
