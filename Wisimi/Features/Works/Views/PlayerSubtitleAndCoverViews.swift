@@ -14,11 +14,8 @@ struct PlayerMainContent: View {
             if isShowingSubtitles {
                 SubtitleListView(
                     player: player,
-                    hideSubtitles: {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            isShowingSubtitles = false
-                        }
-                    },
+                    palette: palette,
+                    hideSubtitles: { withAnimation(.easeOut(duration: 0.2)) { isShowingSubtitles = false } },
                     openWorkDetail: openWorkDetail,
                     openSubtitleSheet: openSubtitleSheet
                 )
@@ -118,6 +115,7 @@ struct PlayerCoverContent: View {
 
 struct SubtitleListView: View {
     let player: WorkAudioPlayer
+    var palette: AmbientPalette = .duskFallback
     let hideSubtitles: () -> Void
     let openWorkDetail: () -> Void
     let openSubtitleSheet: (AISubtitleTaskMode) -> Void
@@ -158,27 +156,23 @@ struct SubtitleListView: View {
                     availableSources: player.availableSubtitleSources,
                     activeSource: player.activeSubtitleSource,
                     header: player.activeSubtitleHeader,
+                    palette: palette,
                     canTranslateOriginal: !player.hasBilingualSubtitles
                         && player.activeSubtitleSource == .original
                         && localTrackJob == nil,
                     isVisible: showsToolbar,
-                    onSelectSource: { source in
-                        player.selectSubtitleSource(source)
-                    },
-                    onTranslate: {
-                        openSubtitleSheet(.translateExistingSubtitle)
-                    }
+                    onSelectSource: { player.selectSubtitleSource($0) },
+                    onTranslate: { openSubtitleSheet(.translateExistingSubtitle) }
                 )
 
                 if let job = localTrackJob, showsGenerationStrip {
-                    let matchingPreview = player.activeSubtitlePreview?.jobID == job.id
-                        ? player.activeSubtitlePreview
-                        : nil
+                    let matchingPreview = player.activeSubtitlePreview?.jobID == job.id ? player.activeSubtitlePreview : nil
                     SubtitleGenerationStrip(
                         job: job,
                         preview: matchingPreview,
                         isDisplayingPreview: player.isDisplayingActivePreview && matchingPreview != nil,
                         position: player.position,
+                        palette: palette,
                         onPause: { aiSubtitles.pause(jobID: job.id) },
                         onResume: { aiSubtitles.resume(jobID: job.id) },
                         onSkip: { aiSubtitles.skipFailedSegmentAndResume(jobID: job.id) },
@@ -193,12 +187,13 @@ struct SubtitleListView: View {
                         emptySubtitleContent
                     } else {
                         ScrollView {
-                            LazyVStack(spacing: 10) {
+                            LazyVStack(alignment: .leading, spacing: 20) {
                                 ForEach(Array(player.subtitles.enumerated()), id: \.element.id) { index, subtitle in
                                     SubtitleRow(
                                         subtitle: subtitle,
                                         displayMode: player.subtitleDisplayMode,
                                         isCurrent: index == player.currentSubtitleIndex,
+                                        distanceFromCurrent: player.currentSubtitleIndex.map { index - $0 },
                                         frameChanged: { frame in
                                             subtitleFrames[subtitle.id] = frame.isNull ? nil : frame
                                         }
@@ -211,39 +206,25 @@ struct SubtitleListView: View {
                                    player.isDisplayingActivePreview,
                                    let preview = player.activeSubtitlePreview,
                                    preview.jobID == job.id {
-                                    SubtitleFrontierFooterRow(
-                                        job: job,
-                                        preview: preview,
-                                        position: player.position
-                                    )
+                                    SubtitleFrontierFooterRow(job: job, preview: preview, position: player.position)
                                 }
                             }
-                            .padding(.top, 18)
-                            .padding(.bottom, showsReturnToCurrentButton ? 52 : 18)
+                            .padding(.top, 24)
+                            .padding(.bottom, showsReturnToCurrentButton ? 64 : 32)
                         }
                         .id(player.activeSubtitleSource)
                         .transition(.opacity)
                         .mask {
                             VStack(spacing: 0) {
-                                if showsToolbar || showsGenerationStrip {
-                                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                                        .frame(height: 12)
-                                }
+                                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 24)
                                 Color.black
-                                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
-                                    .frame(height: 12)
+                                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 32)
                             }
                         }
                         .onScrollPhaseChange { oldPhase, newPhase in
                             let phase = Self.mapScrollPhase(newPhase)
-                            isUserScrolling = SubtitleScrollPolicy.nextIsUserScrolling(
-                                wasUserScrolling: isUserScrolling,
-                                newPhase: phase
-                            )
-                            isFollowingCurrentSubtitle = SubtitleScrollPolicy.nextIsFollowing(
-                                isFollowing: isFollowingCurrentSubtitle,
-                                newPhase: phase
-                            )
+                            isUserScrolling = SubtitleScrollPolicy.nextIsUserScrolling(wasUserScrolling: isUserScrolling, newPhase: phase)
+                            isFollowingCurrentSubtitle = SubtitleScrollPolicy.nextIsFollowing(isFollowing: isFollowingCurrentSubtitle, newPhase: phase)
                             if oldPhase != .idle && newPhase == .idle {
                                 lastScrollEndedAt = Date()
                             }
@@ -274,16 +255,18 @@ struct SubtitleListView: View {
                         } label: {
                             Label("回到当前句", systemImage: "scope")
                                 .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(.regularMaterial, in: Capsule())
-                                .overlay {
+                                .foregroundStyle(Color(RGBColor.foregroundLight))
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 8)
+                                .background {
                                     Capsule()
-                                        .stroke(.quaternary, lineWidth: 1)
+                                        .fill(.ultraThinMaterial)
+                                        .overlay { Capsule().fill(Color.white.opacity(0.14)) }
                                 }
-                                .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                                .overlay { Capsule().stroke(Color.white.opacity(0.22), lineWidth: 1) }
+                                .shadow(color: .black.opacity(0.28), radius: 12, y: 4)
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PressFeedbackButtonStyle())
                         .accessibilityIdentifier("player-return-to-current")
                         .padding(.bottom, 14)
                         .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
@@ -293,42 +276,16 @@ struct SubtitleListView: View {
             }
             .animation(reduceMotion ? .easeOut(duration: 0.15) : .spring(response: 0.35, dampingFraction: 1.0), value: showsReturnToCurrentButton)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: player.activeSubtitleSource)
-            .background(.thinMaterial, in: .rect(cornerRadius: 20))
-            .overlay {
-                RoundedRectangle(cornerRadius: 20)
-                    .stroke(.quaternary, lineWidth: 1)
-            }
-            .clipShape(.rect(cornerRadius: 20))
             .task {
                 isFollowingCurrentSubtitle = true
                 await Task.yield()
                 scrollToCurrentSubtitle(with: proxy, animated: false)
             }
-            .onChange(of: player.currentTrack?.id) {
-                isFollowingCurrentSubtitle = true
-                subtitleFrames.removeAll()
-                isUserScrolling = false
-                Task { @MainActor in
-                    await Task.yield()
-                    scrollToCurrentSubtitle(with: proxy, animated: false)
-                }
-            }
-            .onChange(of: player.activeSubtitleSource) {
-                isFollowingCurrentSubtitle = true
-                subtitleFrames.removeAll()
-                isUserScrolling = false
-                Task { @MainActor in
-                    await Task.yield()
-                    scrollToCurrentSubtitle(with: proxy, animated: false)
-                }
-            }
+            .onChange(of: player.currentTrack?.id) { resetAndScrollToCurrent(with: proxy) }
+            .onChange(of: player.activeSubtitleSource) { resetAndScrollToCurrent(with: proxy) }
             .onChange(of: player.subtitles.isEmpty) { wasEmpty, isEmpty in
                 guard wasEmpty, !isEmpty else { return }
-                isFollowingCurrentSubtitle = true
-                Task { @MainActor in
-                    await Task.yield()
-                    scrollToCurrentSubtitle(with: proxy, animated: false)
-                }
+                resetAndScrollToCurrent(with: proxy, clearFrames: false)
             }
             .onChange(of: player.currentSubtitleIndex) {
                 guard isFollowingCurrentSubtitle else { return }
@@ -337,85 +294,106 @@ struct SubtitleListView: View {
         }
     }
 
+    private func resetAndScrollToCurrent(with proxy: ScrollViewProxy, clearFrames: Bool = true) {
+        isFollowingCurrentSubtitle = true
+        if clearFrames {
+            subtitleFrames.removeAll()
+            isUserScrolling = false
+        }
+        Task { @MainActor in
+            await Task.yield()
+            scrollToCurrentSubtitle(with: proxy, animated: false)
+        }
+    }
+
     @ViewBuilder
     private var emptySubtitleContent: some View {
-        if player.workReference?.localID != nil,
-           let track = player.currentTrack,
-           track.playbackURL != nil {
-            VStack(spacing: 12) {
+        let errorColor = Color(RGBColor(r: 1, g: 142.0 / 255.0, b: 130.0 / 255.0))
+        VStack(spacing: 14) {
+            if player.workReference?.localID != nil,
+               let track = player.currentTrack,
+               track.playbackURL != nil {
                 if let job = localTrackJob {
                     let display = job.displayState
                     Label(display.shortStatusText, systemImage: "captions.bubble")
-                        .font(.subheadline.weight(.medium))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color(RGBColor.foregroundLight))
                     if job.status.isActive {
                         ProgressView(value: job.progress)
+                            .tint(Color(palette.accent))
                             .frame(maxWidth: 220)
                     }
                     if let stageDetail = job.activeStageDetail {
                         Text(stageDetail)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.white.opacity(0.62))
                             .monospacedDigit()
                             .multilineTextAlignment(.center)
                     }
                     if let error = display.detailMessage {
                         Text(error)
                             .font(.caption)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(errorColor)
                             .multilineTextAlignment(.center)
                     }
                     HStack(spacing: 10) {
                         if job.status.isActive {
-                            Button("暂停") { aiSubtitles.pause(jobID: job.id) }
-                                .buttonStyle(.bordered)
-                                .frame(minHeight: 44)
+                            emptyPillButton("暂停", tint: Color(RGBColor.foregroundLight)) { aiSubtitles.pause(jobID: job.id) }
                         } else if job.status == .paused || job.status == .failed {
-                            Button(job.status == .failed ? "重试" : "继续") {
+                            emptyPillButton(job.status == .failed ? "重试" : "继续", tint: Color(palette.accent), emphasized: true) {
                                 aiSubtitles.resume(jobID: job.id)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .frame(minHeight: 44)
                         }
                         if job.status == .failed, job.canSkipFailedUnit {
-                            Button(job.skipFailedUnitTitle) {
+                            emptyPillButton(job.skipFailedUnitTitle, tint: Color(RGBColor.foregroundLight)) {
                                 aiSubtitles.skipFailedSegmentAndResume(jobID: job.id)
                             }
-                            .buttonStyle(.bordered)
-                            .frame(minHeight: 44)
                         }
-                        Button("取消", role: .destructive) { aiSubtitles.cancel(jobID: job.id) }
-                            .buttonStyle(.bordered)
-                            .frame(minHeight: 44)
+                        emptyPillButton("取消", tint: errorColor, role: .destructive) { aiSubtitles.cancel(jobID: job.id) }
                     }
                 } else {
                     Text(player.isNarrationEnabled ? "暂无字幕，生成后将自动开启 AI 语音旁白" : "暂无字幕")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.white.opacity(0.68))
                         .multilineTextAlignment(.center)
-                    Button("AI 生成字幕", systemImage: "captions.bubble") {
+                    emptyPillButton("AI 生成字幕", systemImage: "captions.bubble", tint: Color(palette.accent), emphasized: true) {
                         openSubtitleSheet(.transcribeAudio)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .frame(minHeight: 44)
                 }
-            }
-            .padding(20)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("subtitle-list")) } action: { emptyActionFrame = $0 }
-            .onDisappear { emptyActionFrame = .null }
-        } else {
-            VStack(spacing: 12) {
+            } else {
                 Text(player.isNarrationEnabled ? "暂无字幕，下载至本地后可生成 AI 字幕与旁白" : "暂无字幕")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.white.opacity(0.68))
                     .multilineTextAlignment(.center)
-                Button("前往作品详情", systemImage: "arrow.down.circle", action: openWorkDetail)
-                    .buttonStyle(.bordered)
-                    .frame(minHeight: 44)
+                emptyPillButton("前往作品详情", systemImage: "arrow.down.circle", tint: Color(palette.accent), action: openWorkDetail)
             }
-            .padding(20)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("subtitle-list")) } action: { emptyActionFrame = $0 }
-            .onDisappear { emptyActionFrame = .null }
         }
+        .padding(20)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("subtitle-list")) } action: { emptyActionFrame = $0 }
+        .onDisappear { emptyActionFrame = .null }
+    }
+
+    private func emptyPillButton(
+        _ title: String,
+        systemImage: String? = nil,
+        tint: Color,
+        emphasized: Bool = false,
+        role: ButtonRole? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(role: role, action: action) {
+            Group {
+                if let systemImage { Label(title, systemImage: systemImage) } else { Text(title) }
+            }
+            .font(.subheadline.weight(emphasized ? .semibold : .medium))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 16)
+            .frame(minHeight: 44)
+            .background(tint.opacity(emphasized ? 0.16 : 0.10), in: Capsule())
+            .overlay { Capsule().stroke(tint.opacity(emphasized ? 0.34 : 0.22), lineWidth: 1) }
+            .contentShape(.capsule)
+        }
+        .buttonStyle(PressFeedbackButtonStyle())
     }
 
     private static func mapScrollPhase(_ phase: ScrollPhase) -> SubtitleScrollPhaseKind {
@@ -445,6 +423,7 @@ struct SubtitleToolbarView: View {
     let availableSources: [SubtitleSourceKind]
     let activeSource: SubtitleSourceKind
     let header: AISubtitleVTTHeader?
+    var palette: AmbientPalette = .duskFallback
     let canTranslateOriginal: Bool
     let isVisible: Bool
     let onSelectSource: (SubtitleSourceKind) -> Void
@@ -468,16 +447,16 @@ struct SubtitleToolbarView: View {
                 if let header {
                     Text(header.badgeSummary)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.white.opacity(0.55))
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .accessibilityIdentifier("subtitle-vtt-metadata")
                 }
                 modeOrTranslateControls
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 10)
-            .padding(.bottom, 6)
+            .padding(.horizontal, 6)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
             .frame(maxWidth: .infinity)
         }
     }
@@ -495,14 +474,13 @@ struct SubtitleToolbarView: View {
                     } label: {
                         Text(source.displayName)
                             .font(.caption.weight(isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? .primary : .secondary)
+                            .foregroundStyle(isSelected ? Color(RGBColor.foregroundLight) : Color.white.opacity(0.62))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background {
                                 if isSelected {
                                     Capsule()
-                                        .fill(.background)
-                                        .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
+                                        .fill(Color.white.opacity(0.24))
                                         .matchedGeometryEffect(id: "subtitle-source-pill", in: sourceIndicatorNamespace)
                                 }
                             }
@@ -513,23 +491,30 @@ struct SubtitleToolbarView: View {
                 }
             }
             .padding(3)
-            .background(.quaternary.opacity(0.6), in: Capsule())
+            .background(Color.white.opacity(0.10), in: Capsule())
             .sensoryFeedback(.selection, trigger: activeSource)
         } else {
             Text("原配字幕")
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.white.opacity(0.62))
         }
     }
 
     @ViewBuilder
     private var modeOrTranslateControls: some View {
         if canTranslateOriginal {
-            Button("译为中文", systemImage: "character.bubble", action: onTranslate)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-                .buttonStyle(.bordered)
-                .frame(minHeight: 32)
+            Button(action: onTranslate) {
+                Label("译为中文", systemImage: "character.bubble")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Color(palette.accent))
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 32)
+                    .background(Color(palette.accent).opacity(0.15), in: Capsule())
+                    .overlay { Capsule().stroke(Color(palette.accent).opacity(0.30), lineWidth: 1) }
+                    .contentShape(.capsule)
+            }
+            .buttonStyle(PressFeedbackButtonStyle())
         }
     }
 }
@@ -538,31 +523,52 @@ struct SubtitleRow: View {
     let subtitle: SubtitleLine
     let displayMode: SubtitleDisplayMode
     let isCurrent: Bool
+    let distanceFromCurrent: Int?
     let frameChanged: (CGRect) -> Void
     let seek: () -> Void
+
+    private var isNeighbor: Bool {
+        guard !isCurrent, let distanceFromCurrent else { return false }
+        return abs(distanceFromCurrent) == 1
+    }
+
+    private var primaryFont: Font {
+        isCurrent ? .title3.weight(.bold) : .headline.weight(.semibold)
+    }
+
+    private var primaryColor: Color {
+        isCurrent ? Color(RGBColor.foregroundLight) : Color.white.opacity(isNeighbor ? 0.46 : 0.28)
+    }
+
+    private var originalColor: Color {
+        isCurrent ? Color.white.opacity(0.76) : Color.white.opacity(isNeighbor ? 0.32 : 0.20)
+    }
 
     var body: some View {
         Button(action: seek) {
             Group {
                 if displayMode == .bilingual, let translated = subtitle.translatedText, !translated.isEmpty {
-                    VStack(spacing: 4) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(translated)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isCurrent ? .primary : .secondary)
+                            .font(primaryFont)
+                            .foregroundStyle(primaryColor)
+                            .shadow(color: isCurrent ? .black.opacity(0.25) : .clear, radius: isCurrent ? 12 : 0, y: isCurrent ? 2 : 0)
                         Text(subtitle.originalText)
-                            .font(.footnote)
-                            .foregroundStyle(isCurrent ? .secondary : .tertiary)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(originalColor)
                     }
                 } else {
                     Text(subtitle.displayText(for: displayMode))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(isCurrent ? .primary : .secondary)
+                        .font(primaryFont)
+                        .foregroundStyle(primaryColor)
+                        .shadow(color: isCurrent ? .black.opacity(0.25) : .clear, radius: isCurrent ? 12 : 0, y: isCurrent ? 2 : 0)
                 }
             }
-            .multilineTextAlignment(.center)
+            .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -570,6 +576,6 @@ struct SubtitleRow: View {
         .accessibilityValue(isCurrent ? "当前字幕" : "")
         .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("subtitle-list")) } action: { frameChanged($0) }
         .onDisappear { frameChanged(.null) }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
