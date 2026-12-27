@@ -198,7 +198,9 @@ struct WorkDetailView: View {
         .onChange(of: similarWorks.shouldShowSection) {
             if similarWorks.shouldShowSection, ProcessInfo.processInfo.environment["WISIMI_DEBUG_SCREEN"]?.hasPrefix("similar") == true {
                 similarWorks.isExpanded = ProcessInfo.processInfo.environment["WISIMI_DEBUG_SIMILAR_EXPANDED"] == "1"
-                scrollPosition.scrollTo(id: "similar-works", anchor: .top)
+                if ProcessInfo.processInfo.environment["WISIMI_DEBUG_SIMILAR_TOP"] != "1" {
+                    scrollPosition.scrollTo(id: "similar-works", anchor: .top)
+                }
             }
         }
         #endif

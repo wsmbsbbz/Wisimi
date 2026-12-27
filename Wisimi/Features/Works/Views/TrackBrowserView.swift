@@ -15,8 +15,6 @@ struct TrackBrowserView: View {
     var onOpenLocalLibrary: (() -> Void)?
     var onDeleteEntries: (([DownloadEntry]) -> Void)?
     var onRequestAISubtitle: ((TrackNode, AISubtitleTaskMode?) -> Void)?
-    var batchSubtitleActionTitle: String?
-    var onOpenBatchAISubtitle: (() -> Void)?
 
     @State private var activePreview: TrackPreview?
     @State private var downloads = DownloadStore.shared
@@ -242,13 +240,6 @@ struct TrackBrowserView: View {
             .copyContextMenu(support.currentTitle, label: "文件夹名称")
 
             Spacer(minLength: 8)
-
-            if !isSelecting, let batchSubtitleActionTitle, let onOpenBatchAISubtitle {
-                Button(batchSubtitleActionTitle, systemImage: "captions.bubble", action: onOpenBatchAISubtitle)
-                    .font(.subheadline)
-                    .labelStyle(.titleAndIcon)
-                    .frame(minHeight: 44)
-            }
 
             if onlineWork != nil || (downloadManagedWorkID != nil && onDeleteEntries != nil) {
                 Button(isSelecting ? "完成" : "选择") {

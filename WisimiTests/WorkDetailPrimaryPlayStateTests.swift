@@ -224,18 +224,15 @@ struct WorkDetailPrimaryPlayStateTests {
         let bonusFolder = Self.makeFolder(title: "Images", children: [image, note])
         let tracks = [bonusFolder, discFolder]
 
-        // At root (currentItems == tracks), finds first deeply nested playable folder
         let fromRoot = try #require(WorkDetailPlayTarget.resolve(currentItems: tracks, tracks: tracks))
         #expect(fromRoot.start.id == "a-1")
         #expect(fromRoot.queue.map(\.id) == ["a-1", "v-2"])
         #expect(fromRoot.siblings.map(\.id) == ["broken", "sub-1", "a-1", "v-2"])
 
-        // When user navigated into an Images-only folder, falls back to tracks root tree
         let fromImages = try #require(WorkDetailPlayTarget.resolve(currentItems: [image, note], tracks: tracks))
         #expect(fromImages.start.id == "a-1")
         #expect(fromImages.queue.map(\.id) == ["a-1", "v-2"])
 
-        // When user navigated into Disc2 which has its own nested WAV folder, prefers Disc2 over Disc1
         let wavTrack = Self.makeNode(title: "01.wav", hash: "wav-1", downloadURL: "https://example.com/01.wav")
         let wavFolder = Self.makeFolder(title: "WAV", children: [wavTrack])
         let disc2 = Self.makeFolder(title: "Disc2", children: [wavFolder])
