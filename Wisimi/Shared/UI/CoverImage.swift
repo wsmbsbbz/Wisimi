@@ -10,6 +10,7 @@ struct CoverImage: View {
     let cornerRadius: CGFloat
     var size: CGSize?
     var contentMode: ContentMode = .fill
+    var onImageLoaded: ((URL, UIImage) -> Void)?
     @State private var localImage: UIImage?
     @State private var loadedURL: URL?
 
@@ -43,8 +44,12 @@ struct CoverImage: View {
             }
             let data = try? await Data.load(from: url)
             guard !Task.isCancelled else { return }
-            localImage = data.flatMap { UIImage(data: $0) }
+            let image = data.flatMap { UIImage(data: $0) }
+            localImage = image
             loadedURL = url
+            if let image {
+                onImageLoaded?(url, image)
+            }
         }
         .frame(width: size?.width, height: size?.height)
         .frame(maxWidth: size == nil ? .infinity : nil, maxHeight: size == nil ? .infinity : nil)

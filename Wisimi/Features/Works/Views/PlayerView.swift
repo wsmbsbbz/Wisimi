@@ -12,6 +12,7 @@ struct PlayerView: View {
     @State private var subtitleSheetContext: AISubtitleSheetContext?
     @State private var enableNarrationOnSubtitleSubmit = false
     @State private var aiSubtitles = AISubtitleStore.shared
+    @State private var paletteStore = AmbientArtworkPaletteStore()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -49,6 +50,12 @@ struct PlayerView: View {
             )
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
+        }
+        .background {
+            AmbientArtworkBackdrop(palette: paletteStore.currentPalette)
+        }
+        .task(id: player.coverURL) {
+            paletteStore.loadPalette(for: player.coverURL)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { player.stopIfSleepTimerExpired() }
@@ -139,6 +146,7 @@ struct PlayerView: View {
                 }
             }
         }
+        .preferredColorScheme(.dark)
     }
 
     private func handleNarrationButtonTap() {
