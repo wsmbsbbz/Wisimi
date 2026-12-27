@@ -9,6 +9,7 @@ struct WorksSearchHeader: View {
     var isSearchFocused: FocusState<Bool>.Binding
     let onSearch: () -> Void
     let onClearSearch: () -> Void
+    let onClearTagFilter: () -> Void
     let onModeSelected: (WorksMode) -> Void
     let onFilter: () -> Void
 
@@ -26,7 +27,7 @@ struct WorksSearchHeader: View {
             searchRow
             modeTabBar
 
-            if let activeTag = ParsedSearchTag(keyword: activeSearchText) {
+            if let activeTag = WorksBrowserState.parsedStructuredKeyword(activeSearchText) {
                 activeTagChip(activeTag)
             }
 
@@ -37,7 +38,7 @@ struct WorksSearchHeader: View {
     }
 
     private var searchRow: some View {
-        GlassEffectContainer(spacing: 10) {
+        GlassEffectContainer(spacing: 0) {
             HStack(spacing: 10) {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
@@ -59,18 +60,19 @@ struct WorksSearchHeader: View {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
-                                .frame(width: 28, height: 28)
-                                .contentShape(.circle)
+                                .frame(width: 44, height: 44)
+                                .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("清空搜索")
                     }
                 }
                 .padding(.leading, 14)
-                .padding(.trailing, searchText.isEmpty ? 14 : 6)
-                .frame(height: 42)
+                .padding(.trailing, searchText.isEmpty ? 14 : 0)
+                .frame(minHeight: 44)
                 .modifier(HeaderGlassSurface(
                     shape: Capsule(),
+                    isInteractive: false,
                     colorScheme: colorScheme,
                     reduceTransparency: reduceTransparency
                 ))
@@ -79,12 +81,13 @@ struct WorksSearchHeader: View {
                     Image(systemName: "slider.horizontal.3")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
-                        .frame(width: 42, height: 42)
+                        .frame(width: 44, height: 44)
                         .contentShape(.circle)
                 }
                 .buttonStyle(.plain)
                 .modifier(HeaderGlassSurface(
                     shape: Circle(),
+                    isInteractive: true,
                     colorScheme: colorScheme,
                     reduceTransparency: reduceTransparency
                 ))
@@ -121,6 +124,7 @@ struct WorksSearchHeader: View {
                 .foregroundStyle(isSelected ? .primary : .secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.9)
+                .transaction { $0.animation = nil }
                 .padding(.horizontal, 2)
                 .padding(.top, 6)
                 .padding(.bottom, 9)
@@ -132,7 +136,7 @@ struct WorksSearchHeader: View {
                             .matchedGeometryEffect(id: "works-mode-underline", in: modeTabNamespace)
                     }
                 }
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .bottom)
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -140,8 +144,8 @@ struct WorksSearchHeader: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private func activeTagChip(_ activeTag: ParsedSearchTag) -> some View {
-        Button(action: onClearSearch) {
+    private func activeTagChip(_ activeTag: (prefixLabel: String, value: String)) -> some View {
+        Button(action: onClearTagFilter) {
             HStack(spacing: 6) {
                 Text("\(activeTag.prefixLabel)：\(activeTag.value)")
                     .lineLimit(1)
@@ -157,7 +161,8 @@ struct WorksSearchHeader: View {
                 colorScheme: colorScheme,
                 reduceTransparency: reduceTransparency
             ))
-            .contentShape(.capsule)
+            .frame(minHeight: 44)
+            .contentShape(.rect)
         }
         .buttonStyle(PressFeedbackButtonStyle())
         .accessibilityLabel("\(activeTag.prefixLabel)：\(activeTag.value)")
@@ -186,7 +191,7 @@ struct WorksSearchHeader: View {
 
     private var displaySummaryText: String? {
         guard let summaryText else { return nil }
-        guard ParsedSearchTag(keyword: activeSearchText) != nil else { return summaryText }
+        guard WorksBrowserState.isStructuredKeyword(activeSearchText) else { return summaryText }
         let prefix = "搜索：\(activeSearchText)"
         if summaryText.hasPrefix("\(prefix) · ") {
             return String(summaryText.dropFirst(prefix.count + 3))
@@ -209,6 +214,7 @@ private extension WorksMode {
 
 private struct HeaderGlassSurface<S: Shape>: ViewModifier {
     let shape: S
+    let isInteractive: Bool
     let colorScheme: ColorScheme
     let reduceTransparency: Bool
 
@@ -223,17 +229,9 @@ private struct HeaderGlassSurface<S: Shape>: ViewModifier {
                     shape
                         .stroke(Color.primary.opacity(0.14), lineWidth: 1)
                 }
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.30 : 0.08), radius: 8, y: 2)
         } else {
             content
-                .background {
-                    ZStack {
-                        shape.fill(.regularMaterial)
-                        shape.fill(Color(.systemBackground).opacity(colorScheme == .dark ? 0.34 : 0.56))
-                    }
-                }
-                .glassEffect(.regular.interactive(), in: shape)
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.28 : 0.08), radius: 10, y: 3)
+                .glassEffect(isInteractive ? .regular.interactive() : .regular, in: shape)
         }
     }
 }
@@ -261,26 +259,5 @@ private struct TagChipSurface: ViewModifier {
                         )
                 }
         }
-    }
-}
-
-private struct ParsedSearchTag {
-    let prefixLabel: String
-    let value: String
-
-    init?(keyword: String) {
-        guard keyword.hasPrefix("$"), keyword.hasSuffix("$"), keyword.count > 3 else { return nil }
-        let inner = keyword.dropFirst().dropLast()
-        guard let colon = inner.firstIndex(of: ":") else { return nil }
-        let prefix = String(inner[..<colon])
-        let value = String(inner[inner.index(after: colon)...])
-        guard !value.isEmpty else { return nil }
-        switch prefix {
-        case "tag": prefixLabel = "标签"
-        case "va": prefixLabel = "声优"
-        case "circle": prefixLabel = "社团"
-        default: return nil
-        }
-        self.value = value
     }
 }
