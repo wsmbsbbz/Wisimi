@@ -103,6 +103,7 @@ struct LocalDownloadStatusCard: View {
         } else if isDownloading {
             IndeterminateMiniProgressBar()
                 .padding(.top, 2)
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel(isWorkScoped ? "作品下载中" : "后台下载中")
         }
     }

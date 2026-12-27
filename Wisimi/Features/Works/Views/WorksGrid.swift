@@ -183,6 +183,7 @@ private struct WorkContextPreviewCard: View {
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.leading)
+                .lineLimit(4)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -192,16 +193,22 @@ private struct WorkContextPreviewCard: View {
 
             if hasChips {
                 ChipFlowLayout(spacing: 6) {
-                    ForEach(voiceActors) { actor in
+                    ForEach(voiceActors.prefix(4)) { actor in
                         VoiceActorChip(text: actor.name)
+                    }
+                    if voiceActors.count > 4 {
+                        VoiceActorChip(text: "+\(voiceActors.count - 4)")
                     }
 
                     if let circleName {
                         CircleChip(text: circleName)
                     }
 
-                    ForEach(tags) { tag in
+                    ForEach(tags.prefix(10)) { tag in
                         TagChip(text: tag.name)
+                    }
+                    if tags.count > 10 {
+                        TagChip(text: "+\(tags.count - 10)")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
