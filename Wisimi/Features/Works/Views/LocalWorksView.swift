@@ -5,7 +5,7 @@ import WisimiCore
 struct LocalWorksView: View {
     let library: LocalWorkLibrary
     let refreshID: Int?
-    var importTrigger: Int = 0
+    var isScrollToTopActive: Bool = true
     let openWork: (WorkReference) -> Void
 
     @State private var downloads = DownloadStore.shared
@@ -92,6 +92,9 @@ struct LocalWorksView: View {
                 .id(pageState.currentPage)
             }
             .padding(16)
+            .background {
+                ScrollsToTopConfigurator(isEnabled: isScrollToTopActive)
+            }
         }
         .miniPlayerScrollInset()
         .scrollPosition($scrollPosition)
@@ -106,11 +109,6 @@ struct LocalWorksView: View {
         }
         .onChange(of: aiSubtitles.revision) {
             Task { await load(pageState.currentPage, refresh: true) }
-        }
-        .onChange(of: importTrigger) {
-            if importTask == nil {
-                showsPicker = true
-            }
         }
         .refreshable {
             await load(pageState.currentPage, refresh: true)
@@ -138,16 +136,37 @@ struct LocalWorksView: View {
         }
     }
 
-    @ViewBuilder
     private var storageSummary: some View {
-        if let pagination = pageState.pagination, pagination.totalCount > 0 {
-            HStack(spacing: 8) {
+        HStack(spacing: 8) {
+            if let pagination = pageState.pagination, pagination.totalCount > 0 {
                 Text("共 \(pagination.totalCount) 部 · 占用 \(totalBytes.formattedFileSize)")
-                    .font(.caption.weight(.medium)).foregroundStyle(.secondary).monospacedDigit()
-                Spacer(minLength: 8)
-                Text("离线可播").font(.caption).foregroundStyle(.tertiary)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            } else {
+                Text("离线可播")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            .lineLimit(1)
+            Spacer(minLength: 8)
+            Button {
+                if importTask == nil {
+                    showsPicker = true
+                }
+            } label: {
+                Label("导入作品", systemImage: "folder.badge.plus")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(.quaternary, in: .capsule)
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .disabled(importTask != nil)
+            .accessibilityLabel("导入作品")
         }
     }
 

@@ -30,6 +30,7 @@ struct PagedWorksContent<EmptyContent: View>: View {
                     }
                 }
                 MasonryGrid(works: works, onSelect: onSelect, onSearchQuery: onSearchQuery)
+                    .opacity(isLoading ? 0.65 : 1)
                 PaginationControls(
                     currentPage: currentPage,
                     totalPages: pagination?.totalPages,

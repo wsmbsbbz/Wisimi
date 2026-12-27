@@ -12,7 +12,6 @@ struct WorksListView: View {
     @State private var path: [WorksRoute] = []
     @State private var showsLocalLibrary = false
     @State private var localRevision = 0
-    @State private var localImportTrigger = 0
     private var pageState: WorksPageState { browser.page }
 
     private var works: [WorkSummary] { pageState.works }
@@ -69,15 +68,19 @@ struct WorksListView: View {
                 onlineBrowser
                     .opacity(showsLocalLibrary ? 0 : 1)
                     .allowsHitTesting(!showsLocalLibrary)
+                    .disabled(showsLocalLibrary)
                     .accessibilityHidden(showsLocalLibrary)
+                    .scrollEdgeEffectHidden(showsLocalLibrary, for: .top)
                 LocalWorksView(library: source.library,
                                refreshID: showsLocalLibrary ? localRevision : nil,
-                               importTrigger: localImportTrigger) { reference in
+                               isScrollToTopActive: showsLocalLibrary) { reference in
                     path.append(.detail(reference))
                 }
                 .opacity(showsLocalLibrary ? 1 : 0)
                 .allowsHitTesting(showsLocalLibrary)
+                .disabled(!showsLocalLibrary)
                 .accessibilityHidden(!showsLocalLibrary)
+                .scrollEdgeEffectHidden(!showsLocalLibrary, for: .top)
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { browserToolbar }
@@ -139,6 +142,16 @@ struct WorksListView: View {
             .transaction { $0.animation = nil }
         }
         .onChange(of: auth.token) { catalog.reset() }
+        .onChange(of: showsLocalLibrary) { _, isLocal in
+            if isLocal {
+                isSearchFocused = false
+            }
+        }
+        .onChange(of: isAnySheetPresented) { _, presented in
+            if presented {
+                isSearchFocused = false
+            }
+        }
         .onChange(of: scenePhase, initial: true) { _, newPhase in
             if newPhase == .active {
                 AISubtitleStore.shared.handleAppDidBecomeActive()
@@ -163,9 +176,13 @@ struct WorksListView: View {
                     trailingSummaryText: pageIndicatorText,
                     isSearchFocused: $isSearchFocused,
                     onSearch: runSearch,
-                    onClearSearch: clearSearch,
+                    onClearSearch: clearSearchDraft,
+                    onClearTagFilter: clearActiveSearchFilter,
                     onModeSelected: selectMode,
-                    onFilter: { isFilterPresented = true }
+                    onFilter: {
+                        isSearchFocused = false
+                        isFilterPresented = true
+                    }
                 )
 
                 PagedWorksContent(
@@ -196,7 +213,11 @@ struct WorksListView: View {
             .padding(.horizontal, 16)
             .padding(.top, 4)
             .padding(.bottom, 12)
+            .background {
+                ScrollsToTopConfigurator(isEnabled: !showsLocalLibrary)
+            }
         }
+        .scrollDismissesKeyboard(.interactively)
         .miniPlayerScrollInset()
         .scrollPosition($onlineScrollPosition)
         .background(.background)
@@ -254,18 +275,6 @@ struct WorksListView: View {
             }
             .pickerStyle(.segmented)
             .accessibilityLabel("作品来源")
-        }
-
-        ToolbarItem(placement: .topBarTrailing) {
-            if showsLocalLibrary {
-                Button {
-                    localImportTrigger += 1
-                } label: {
-                    Label("导入作品", systemImage: "folder.badge.plus")
-                }
-            } else if isLoading && !works.isEmpty {
-                ProgressView()
-            }
         }
     }
 
@@ -351,21 +360,15 @@ struct WorksListView: View {
     }
 
     private func runSearch() {
-        let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !keyword.isEmpty else {
-            clearSearch()
-            return
-        }
-
-        browser.keyword = keyword
-        isSearchFocused = false
-        Task { await reloadFromFirstPage() }
+        applySearchUpdate(browser.submitSearchDraft(searchText), dismissKeyboard: true)
     }
 
-    private func clearSearch() {
-        searchText = ""
-        browser.keyword = ""
-        Task { await reloadFromFirstPage() }
+    private func clearSearchDraft() {
+        applySearchUpdate(browser.clearSearchDraft(), dismissKeyboard: false)
+    }
+
+    private func clearActiveSearchFilter() {
+        applySearchUpdate(browser.clearActiveKeyword(), dismissKeyboard: false)
     }
 
     private func search(prefix: String, name: String) {
@@ -374,34 +377,41 @@ struct WorksListView: View {
     }
 
     private func applySearchQuery(_ query: String) {
-        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !keyword.isEmpty else {
-            clearSearch()
-            return
-        }
-
         showsLocalLibrary = false
-        searchText = isStructuredSearchQuery(keyword) ? "" : keyword
-        browser.keyword = keyword
-        isSearchFocused = false
-        Task {
-            await reloadFromFirstPage()
-            withAnimation {
-                onlineScrollPosition.scrollTo(edge: .top)
+        let update = browser.applySearchQuery(query)
+        applySearchUpdate(update, dismissKeyboard: true, scrollToTop: true)
+    }
+
+    private func applySearchUpdate(
+        _ update: WorksBrowserState.SearchUpdate,
+        dismissKeyboard: Bool,
+        scrollToTop: Bool = false
+    ) {
+        if dismissKeyboard {
+            isSearchFocused = false
+        }
+        switch update {
+        case .unchanged(let nextText):
+            searchText = nextText
+        case .reload(let nextText):
+            searchText = nextText
+            Task {
+                await reloadFromFirstPage()
+                if scrollToTop {
+                    withAnimation {
+                        onlineScrollPosition.scrollTo(edge: .top)
+                    }
+                }
             }
         }
     }
 
-    private func isStructuredSearchQuery(_ keyword: String) -> Bool {
-        guard keyword.hasPrefix("$"), keyword.hasSuffix("$"), keyword.count > 3 else { return false }
-        let inner = keyword.dropFirst().dropLast()
-        guard let colon = inner.firstIndex(of: ":") else { return false }
-        let prefix = inner[..<colon]
-        let value = inner[inner.index(after: colon)...]
-        return !value.isEmpty && (prefix == "tag" || prefix == "va" || prefix == "circle")
+    private var isAnySheetPresented: Bool {
+        isFilterPresented || isLoginPresented || isAISettingsPresented || isAboutPresented
     }
 
     private func selectMode(_ mode: WorksMode) {
+        isSearchFocused = false
         guard !mode.requiresLogin || auth.isLoggedIn else {
             pendingMode = mode
             isLoginPresented = true
@@ -411,7 +421,6 @@ struct WorksListView: View {
         browser.mode = mode
         browser.keyword = ""
         searchText = ""
-        isSearchFocused = false
         Task { await reloadFromFirstPage() }
     }
 
@@ -462,4 +471,44 @@ private struct LoginSheet: View {
 
 #Preview {
     WorksListView(runtime: WisimiAppRuntime())
+}
+
+struct ScrollsToTopConfigurator: UIViewRepresentable {
+    let isEnabled: Bool
+
+    func makeUIView(context: Context) -> ObserverView {
+        ObserverView()
+    }
+
+    func updateUIView(_ uiView: ObserverView, context: Context) {
+        uiView.isScrollToTopEnabled = isEnabled
+        uiView.applyIfNeeded()
+    }
+
+    final class ObserverView: UIView {
+        var isScrollToTopEnabled = true
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            applyIfNeeded()
+        }
+
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            applyIfNeeded()
+        }
+
+        func applyIfNeeded() {
+            var current = superview
+            while let view = current {
+                if let scrollView = view as? UIScrollView {
+                    if scrollView.scrollsToTop != isScrollToTopEnabled {
+                        scrollView.scrollsToTop = isScrollToTopEnabled
+                    }
+                    return
+                }
+                current = view.superview
+            }
+        }
+    }
 }

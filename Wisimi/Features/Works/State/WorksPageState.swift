@@ -40,7 +40,11 @@ final class PagedState<Item> {
     }
 
     @discardableResult
-    func load(page: Int, operation: @escaping @MainActor () async throws -> PagedResponse<Item>) async -> Bool {
+    func load(
+        page: Int,
+        clearItemsOnFailure: Bool = false,
+        operation: @escaping @MainActor () async throws -> PagedResponse<Item>
+    ) async -> Bool {
         loadTask?.cancel()
         let id = UUID()
         requestID = id
@@ -64,6 +68,11 @@ final class PagedState<Item> {
                 didApply = true
             } catch {
                 guard requestID == id, !Task.isCancelled, !(error is CancellationError) else { return }
+                if clearItemsOnFailure {
+                    items = []
+                    pagination = nil
+                    currentPage = 1
+                }
                 errorMessage = error.userFacingMessage
             }
         }
@@ -80,8 +89,13 @@ final class PagedState<Item> {
 extension PagedState where Item == WorkSummary {
     var works: [WorkSummary] { items }
 
-    func loadWorks(page: Int, operation: @escaping @MainActor () async throws -> WorksResponse) async {
-        await load(page: page) {
+    @discardableResult
+    func loadWorks(
+        page: Int,
+        clearItemsOnFailure: Bool = false,
+        operation: @escaping @MainActor () async throws -> WorksResponse
+    ) async -> Bool {
+        await load(page: page, clearItemsOnFailure: clearItemsOnFailure) {
             let response = try await operation()
             return PagedResponse(items: response.works, pagination: response.pagination)
         }

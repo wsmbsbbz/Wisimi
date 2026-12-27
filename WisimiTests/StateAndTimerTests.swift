@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 @testable import Wisimi
@@ -208,6 +209,161 @@ struct StateAndTimerTests {
         try await catalog.loadMore(token: "test")
         #expect(catalog.playlists.map(\.id) == ["p1", "p2"])
         #expect(!catalog.hasMore)
+    }
+
+    @Test func worksBrowserReloadPreservesContentUntilResponseOrFailure() async throws {
+        defer { HTTPStub.reset() }
+        let catalog = PlaylistCatalog(client: makeStubClient())
+        let browser = WorksBrowserState(client: makeStubClient(), catalog: catalog)
+
+        HTTPStub.respond = { _ in (200, Self.worksJSON) }
+        await browser.load(page: 1, token: nil, recommenderUUID: nil)
+        #expect(browser.page.works.map(\.id) == [1])
+
+        let gate = RequestGate()
+        HTTPStub.hold = { gate.hold($0) }
+        browser.mode = .popular
+        let reloadTask = Task {
+            await browser.reload(token: nil, recommenderUUID: nil)
+        }
+        try await waitUntil { gate.count == 1 }
+
+        // While the mode reload is in flight, existing items must remain visible to avoid frame-1 collapse
+        #expect(browser.page.isLoading)
+        #expect(browser.page.works.map(\.id) == [1])
+
+        gate.finish { _ in
+            #"{"works":[{"id":2,"title":"热门","name":"Wisimi","has_subtitle":true,"tags":[],"vas":[]}],"pagination":{"currentPage":1,"pageSize":12,"totalCount":1}}"#
+        }
+        await reloadTask.value
+        HTTPStub.hold = nil
+        #expect(!browser.page.isLoading)
+        #expect(browser.page.works.map(\.id) == [2])
+
+        // When a mode switch reload fails (e.g. loginRequired or network error), stale items from the prior mode must clear
+        browser.mode = .favorites
+        await browser.reload(token: nil, recommenderUUID: nil)
+        #expect(browser.page.errorMessage != nil)
+        #expect(browser.page.works.isEmpty)
+        #expect(browser.page.pagination == nil)
+
+        // When pull-to-refresh (load page 1) interrupts an in-flight mode switch and fails, stale items still clear
+        HTTPStub.respond = { _ in (200, Self.worksJSON) }
+        browser.mode = .latest
+        await browser.reload(token: nil, recommenderUUID: nil)
+        #expect(browser.page.works.map(\.id) == [1])
+
+        let gate2 = RequestGate()
+        HTTPStub.hold = { gate2.hold($0) }
+        browser.mode = .popular
+        let switchedTask = Task { await browser.reload(token: nil, recommenderUUID: nil) }
+        try await waitUntil { gate2.count == 1 }
+        HTTPStub.hold = nil
+        HTTPStub.respond = { _ in (500, "") }
+        await browser.load(page: 1, token: nil, recommenderUUID: nil)
+        await switchedTask.value
+        #expect(browser.page.errorMessage != nil)
+        #expect(browser.page.works.isEmpty)
+        #expect(browser.page.pagination == nil)
+    }
+
+    @Test func worksBrowserSearchClearAndSubmitPreservesPageAndTagFilter() async throws {
+        defer { HTTPStub.reset() }
+        let catalog = PlaylistCatalog(client: makeStubClient())
+        let browser = WorksBrowserState(client: makeStubClient(), catalog: catalog)
+
+        var requests: [(path: String, page: String?)] = []
+        HTTPStub.respond = { request in
+            let url = request.url!
+            let page = Self.queryItems(in: url)["page"]
+            requests.append((path: url.path, page: page))
+            let current = Int(page ?? "1") ?? 1
+            let json = #"{"works":[{"id":\#(current),"title":"w\#(current)","name":"c","has_subtitle":true,"tags":[],"vas":[]}],"pagination":{"currentPage":\#(current),"pageSize":12,"totalCount":36}}"#
+            return (200, json)
+        }
+
+        // Load page 2 with no active keyword
+        await browser.load(page: 2, token: nil, recommenderUUID: nil)
+        #expect(browser.page.currentPage == 2 && browser.keyword.isEmpty)
+        let requestCountAtPage2 = requests.count
+
+        // Clearing an uncommitted draft on page 2 must NOT reset page or hit network
+        #expect(browser.clearSearchDraft() == .unchanged(searchText: ""))
+        #expect(browser.submitSearchDraft("   ") == .unchanged(searchText: ""))
+        #expect(browser.page.currentPage == 2 && requests.count == requestCountAtPage2)
+
+        // Activate a structured tag filter, then clear an uncommitted draft -> tag filter survives
+        #expect(browser.applySearchQuery("$tag:ASMR$") == .reload(searchText: ""))
+        #expect(browser.keyword == "$tag:ASMR$")
+        let parsedTag = try #require(WorksBrowserState.parsedStructuredKeyword(browser.keyword))
+        #expect(parsedTag.prefixLabel == "标签" && parsedTag.value == "ASMR")
+        #expect(browser.clearSearchDraft() == .unchanged(searchText: ""))
+        #expect(browser.submitSearchDraft("  ") == .unchanged(searchText: ""))
+        #expect(browser.keyword == "$tag:ASMR$")
+
+        // Tapping the tag chip explicitly clears the active tag filter and requests reload
+        #expect(browser.clearActiveKeyword() == .reload(searchText: ""))
+        #expect(browser.keyword.isEmpty)
+
+        // Active plain-text search clears and reloads when cleared or submitted empty
+        #expect(browser.submitSearchDraft(" 雨声 ") == .reload(searchText: "雨声"))
+        #expect(browser.keyword == "雨声")
+        #expect(browser.clearSearchDraft() == .reload(searchText: ""))
+        #expect(browser.keyword.isEmpty)
+
+        #expect(browser.submitSearchDraft("耳语") == .reload(searchText: "耳语"))
+        #expect(browser.submitSearchDraft("   ") == .reload(searchText: ""))
+        #expect(browser.keyword.isEmpty)
+    }
+
+    @Test func scrollsToTopConfiguratorIsolatesActiveScrollView() async throws {
+        struct DualScrollHarness: View {
+            var isSecondActive: Bool
+            var body: some View {
+                ZStack {
+                    ScrollView {
+                        VStack {
+                            Color.clear.frame(height: 1200)
+                        }
+                        .background { ScrollsToTopConfigurator(isEnabled: !isSecondActive) }
+                    }
+                    .opacity(isSecondActive ? 0 : 1)
+
+                    ScrollView {
+                        VStack {
+                            Color.clear.frame(height: 1200)
+                        }
+                        .background { ScrollsToTopConfigurator(isEnabled: isSecondActive) }
+                    }
+                    .opacity(isSecondActive ? 1 : 0)
+                }
+            }
+        }
+
+        func collectScrollViews(in root: UIView) -> [UIScrollView] {
+            var result: [UIScrollView] = []
+            if let sv = root as? UIScrollView { result.append(sv) }
+            for child in root.subviews { result.append(contentsOf: collectScrollViews(in: child)) }
+            return result
+        }
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let host = UIHostingController(rootView: DualScrollHarness(isSecondActive: false))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        try await waitUntil { collectScrollViews(in: host.view).count == 2 }
+
+        let scrollViews = collectScrollViews(in: host.view)
+        #expect(scrollViews[0].scrollsToTop == true)
+        #expect(scrollViews[1].scrollsToTop == false)
+
+        host.rootView = DualScrollHarness(isSecondActive: true)
+        host.view.layoutIfNeeded()
+        try await waitUntil { scrollViews[0].scrollsToTop == false && scrollViews[1].scrollsToTop == true }
+        #expect(scrollViews[0].scrollsToTop == false)
+        #expect(scrollViews[1].scrollsToTop == true)
+        window.isHidden = true
     }
 
     @Test func workDetailPageState() async {
