@@ -105,7 +105,7 @@ struct PlayerView: View {
                 .presentationDetents([.large])
         }
         .sheet(isPresented: $isQueueSheetPresented) {
-            PlayerQueueSheet(player: player)
+            PlayerQueueSheet(player: player, palette: paletteStore.currentPalette)
         }
         .alert("当前音轨暂无字幕", isPresented: $isMissingSubtitleAlertPresented) {
             if player.canGenerateSubtitles {

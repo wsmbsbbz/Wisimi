@@ -59,9 +59,6 @@ struct MiniPlayerBar: View {
 
             HStack(spacing: 10) {
                 PlaybackToggleButton(state: player.playbackState, isCompact: true, action: player.togglePlayback)
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Color.white.opacity(0.18), in: Circle())
 
                 Button {
                     player.next()

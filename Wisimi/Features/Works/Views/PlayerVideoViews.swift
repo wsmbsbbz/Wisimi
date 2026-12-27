@@ -137,7 +137,7 @@ struct VideoFullscreenView: View {
             if phase == .active { player.stopIfSleepTimerExpired() }
         }
         .sheet(isPresented: $isQueueSheetPresented) {
-            PlayerQueueSheet(player: player)
+            PlayerQueueSheet(player: player, palette: palette)
         }
     }
 }
