@@ -185,6 +185,7 @@ struct WorksListView: View {
                     onSelect: { reference in
                         path.append(.detail(reference))
                     },
+                    onSearchQuery: applySearchQuery,
                     emptyContent: {
                         EmptyStateView {
                             await loadWorks(page: 1)
@@ -368,12 +369,36 @@ struct WorksListView: View {
     }
 
     private func search(prefix: String, name: String) {
-        showsLocalLibrary = false
-        searchText = ""
-        browser.keyword = "$\(prefix):\(name)$"
-        isSearchFocused = false
         path = []
-        Task { await reloadFromFirstPage() }
+        applySearchQuery("$\(prefix):\(name)$")
+    }
+
+    private func applySearchQuery(_ query: String) {
+        let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else {
+            clearSearch()
+            return
+        }
+
+        showsLocalLibrary = false
+        searchText = isStructuredSearchQuery(keyword) ? "" : keyword
+        browser.keyword = keyword
+        isSearchFocused = false
+        Task {
+            await reloadFromFirstPage()
+            withAnimation {
+                onlineScrollPosition.scrollTo(edge: .top)
+            }
+        }
+    }
+
+    private func isStructuredSearchQuery(_ keyword: String) -> Bool {
+        guard keyword.hasPrefix("$"), keyword.hasSuffix("$"), keyword.count > 3 else { return false }
+        let inner = keyword.dropFirst().dropLast()
+        guard let colon = inner.firstIndex(of: ":") else { return false }
+        let prefix = inner[..<colon]
+        let value = inner[inner.index(after: colon)...]
+        return !value.isEmpty && (prefix == "tag" || prefix == "va" || prefix == "circle")
     }
 
     private func selectMode(_ mode: WorksMode) {

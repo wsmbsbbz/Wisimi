@@ -10,6 +10,7 @@ struct PagedWorksContent<EmptyContent: View>: View {
     let onRetry: () async -> Void
     let onPageChanged: (Int) async -> Void
     let onSelect: (WorkReference) -> Void
+    var onSearchQuery: ((String) -> Void)?
     @ViewBuilder let emptyContent: () -> EmptyContent
 
     var body: some View {
@@ -28,7 +29,7 @@ struct PagedWorksContent<EmptyContent: View>: View {
                         Task { await onRetry() }
                     }
                 }
-                MasonryGrid(works: works, onSelect: onSelect)
+                MasonryGrid(works: works, onSelect: onSelect, onSearchQuery: onSearchQuery)
                 PaginationControls(
                     currentPage: currentPage,
                     totalPages: pagination?.totalPages,
