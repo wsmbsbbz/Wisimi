@@ -207,7 +207,14 @@ final class LocalCoverImageLoader {
             return downsampleImage(from: data, maxPixelSize: maxPixelSize, scale: normalizedScale)
         }
         return try await withTaskCancellationHandler {
-            try await task.value
+            do {
+                let image = try await task.value
+                try Task.checkCancellation()
+                return image
+            } catch {
+                try Task.checkCancellation()
+                throw error
+            }
         } onCancel: {
             task.cancel()
         }

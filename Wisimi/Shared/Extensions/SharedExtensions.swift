@@ -23,6 +23,7 @@ extension Data {
         maxBytes: Int? = nil
     ) async throws -> Data {
         if url.isFileURL {
+            try Task.checkCancellation()
             let task = Task.detached(priority: .userInitiated) {
                 try Task.checkCancellation()
                 if let maxBytes {
@@ -47,7 +48,14 @@ extension Data {
                 return try Data(contentsOf: url, options: .mappedIfSafe)
             }
             return try await withTaskCancellationHandler {
-                try await task.value
+                do {
+                    let data = try await task.value
+                    try Task.checkCancellation()
+                    return data
+                } catch {
+                    try Task.checkCancellation()
+                    throw error
+                }
             } onCancel: {
                 task.cancel()
             }
