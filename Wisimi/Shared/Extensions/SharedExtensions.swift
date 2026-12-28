@@ -23,23 +23,42 @@ extension Data {
         maxBytes: Int? = nil
     ) async throws -> Data {
         if url.isFileURL {
-            return try await Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let task = Task.detached(priority: .userInitiated) {
+                try Task.checkCancellation()
                 if let maxBytes {
+                    guard maxBytes >= 0 else {
+                        throw DataLoadError.fileTooLarge(limitBytes: maxBytes)
+                    }
                     let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
                     if let size, size > maxBytes {
                         throw DataLoadError.fileTooLarge(limitBytes: maxBytes)
                     }
+                    try Task.checkCancellation()
                     let handle = try FileHandle(forReadingFrom: url)
                     defer { try? handle.close() }
                     let readLimit = maxBytes == Int.max ? Int.max : maxBytes + 1
                     let data = try handle.read(upToCount: readLimit) ?? Data()
+                    try Task.checkCancellation()
                     guard data.count <= maxBytes else {
                         throw DataLoadError.fileTooLarge(limitBytes: maxBytes)
                     }
                     return data
                 }
                 return try Data(contentsOf: url, options: .mappedIfSafe)
-            }.value
+            }
+            return try await withTaskCancellationHandler {
+                do {
+                    let data = try await task.value
+                    try Task.checkCancellation()
+                    return data
+                } catch {
+                    try Task.checkCancellation()
+                    throw error
+                }
+            } onCancel: {
+                task.cancel()
+            }
         }
         return try await loadRemote(from: url, session: session, maxBytes: maxBytes) { status in
             URLError(status == 401 ? .userAuthenticationRequired : .badServerResponse)
