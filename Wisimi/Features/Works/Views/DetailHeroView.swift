@@ -155,8 +155,7 @@ struct DetailHero: View {
         let coverShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
         return Color.clear
-            .frame(maxWidth: .infinity)
-            .frame(height: 184)
+            .aspectRatio(4 / 3, contentMode: .fit)
             .overlay {
                 if let coverURL = work.coverURL {
                     CoverImage(
