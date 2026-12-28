@@ -237,9 +237,9 @@ struct LocalWorkDetailView: View {
     let onDeleted: () -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var downloads = DownloadStore.shared
     @State private var aiSubtitles = AISubtitleStore.shared
+    @State private var paletteStore = AmbientArtworkPaletteStore()
     @State private var loaded: SourceWork?
     @State private var currentPath: [TrackNode] = []
     @State private var isPathMenuExpanded = false
@@ -259,59 +259,68 @@ struct LocalWorkDetailView: View {
         Group {
             if let loaded {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        DetailHero(work: loaded.work)
-                        if let onlineID = onlineWorkID {
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 12) {
-                                    onlineSourceLabel(onlineID)
-                                    Spacer(minLength: 8)
-                                    onlineDetailButton(onlineID)
+                    let heroMetrics = DetailHeroMetrics(work: loaded.work, onlineWorkID: onlineWorkID)
+                    let currentItems = currentPath.last?.children ?? loaded.tracks
+                    let localResumeProgress = player.savedWorkProgress(onlineWorkID: onlineWorkID, localWorkID: id)
+                    let isActiveResumeWork = player.isActiveWork(onlineWorkID: onlineWorkID, localWorkID: id)
+                    let candidates = playableCandidates(in: loaded.tracks)
+                    let incompleteCount = candidates.filter(\.needsCompletion).count
+                    let subtitleActionTitle: String? = candidates.isEmpty
+                        ? nil
+                        : (incompleteCount > 0 ? "AI 字幕" : "管理字幕")
+                    VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            DetailHero(
+                                work: loaded.work,
+                                metrics: heroMetrics,
+                                onlineActionTitle: "在线",
+                                onOpenOnlineWork: onlineWorkID.flatMap { onlineID in
+                                    onOpenOnlineWork.map { open in { open(onlineID) } }
+                                },
+                                onImageLoaded: { url, image in
+                                    paletteStore.ingestImage(image, for: url)
                                 }
-                                VStack(alignment: .leading, spacing: 8) {
-                                    onlineSourceLabel(onlineID)
-                                    onlineDetailButton(onlineID)
+                            )
+
+                            WorkDetailPlayerActionBar(
+                                player: player,
+                                work: loaded.work,
+                                onlineWorkID: onlineWorkID,
+                                localWorkID: id,
+                                tracks: loaded.tracks,
+                                currentItems: currentItems
+                            ) {
+                                if let subtitleActionTitle {
+                                    WorkDetailSecondaryPillButton(
+                                        title: subtitleActionTitle,
+                                        systemImage: "sparkles"
+                                    ) {
+                                        openSubtitleSheet(for: loaded, selectedTracks: nil, forcedMode: nil)
+                                    }
                                 }
                             }
-                            .padding(.horizontal, 4)
+
+                            DetailTagsFlow(tagNames: heroMetrics.tagNames)
                         }
                         if let warning = loaded.metadataWarning {
                             Text(warning).font(.footnote).foregroundStyle(.secondary)
                         }
                         if let summary = downloads.summary(forLocalWork: id), summary.hasUnfinished {
-                            LocalDownloadStatusCard(summary: summary, downloads: downloads, localWorkID: id)
+                            LocalDownloadStatusCard(summary: summary, downloads: downloads, localWorkID: id, style: .flatStrip)
                         }
                         let aiSummary = aiSubtitles.summary(forLocalWork: id)
-                        let visibleIDs = Set((currentPath.last?.children ?? loaded.tracks).map(\.id))
+                        let visibleIDs = Set(currentItems.map(\.id))
                         if aiSummary.shouldShowWorkDetailBanner(visibleTrackIDs: visibleIDs) {
-                            AISubtitleCompactBanner(summary: aiSummary, localWorkID: id, store: aiSubtitles) {
+                            AISubtitleCompactBanner(summary: aiSummary, localWorkID: id, store: aiSubtitles, style: .flatStrip) {
                                 isShowingAIQueueSheet = true
                             }
                         }
-                        let localResumeProgress = player.savedWorkProgress(onlineWorkID: onlineWorkID, localWorkID: id)
-                        let isActiveResumeWork = player.isActiveWork(onlineWorkID: onlineWorkID, localWorkID: id)
-                        let candidates = playableCandidates(in: loaded.tracks)
-                        let incompleteCount = candidates.filter(\.needsCompletion).count
-                        let subtitleActionTitle: String? = candidates.isEmpty
-                            ? nil
-                            : (incompleteCount > 0 ? "AI 字幕" : "管理字幕")
-                        WorkResumeSection(
-                            progress: localResumeProgress,
-                            isActiveWork: isActiveResumeWork,
-                            onResume: { progress in
-                                player.resumeWork(
-                                    tracks: loaded.tracks,
-                                    work: loaded.work,
-                                    onlineWorkID: onlineWorkID,
-                                    progress: progress
-                                )
-                            },
-                            onClear: {
-                                player.clearWorkProgress(onlineWorkID: onlineWorkID, localWorkID: id)
-                            }
-                        )
 
-                        InfoCard {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Rectangle()
+                                .fill(DetailBannerStyle.hairlineColor)
+                                .frame(height: 0.5)
+
                             TrackBrowserView(
                                 work: loaded.work,
                                 tracks: loaded.tracks,
@@ -325,20 +334,16 @@ struct LocalWorkDetailView: View {
                                 onDeleteEntries: { entries in pendingEntriesDeletion = entries },
                                 onRequestAISubtitle: { track, forcedMode in
                                     openSubtitleSheet(for: loaded, selectedTracks: [track], forcedMode: forcedMode)
-                                },
-                                batchSubtitleActionTitle: subtitleActionTitle,
-                                onOpenBatchAISubtitle: subtitleActionTitle == nil ? nil : {
-                                    openSubtitleSheet(for: loaded, selectedTracks: nil, forcedMode: nil)
                                 }
                             )
                         }
                     }
-                    .padding()
-                    .animation(
-                        WorkResumeSection.containerAnimation(reduceMotion: reduceMotion),
-                        value: !player.isActiveWork(onlineWorkID: onlineWorkID, localWorkID: id)
-                            && player.savedWorkProgress(onlineWorkID: onlineWorkID, localWorkID: id) != nil
-                    )
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 16)
+                }
+                .background {
+                    DetailAmbientBackdrop(palette: paletteStore.currentPalette)
                 }
                 .miniPlayerScrollInset()
             } else if let loadError {
@@ -406,6 +411,9 @@ struct LocalWorkDetailView: View {
             }
             #endif
         }
+        .task(id: loaded?.work.coverURL) {
+            paletteStore.loadPalette(for: loaded?.work.coverURL)
+        }
         .onChange(of: downloads.catalogRevision) {
             guard loaded != nil, !isRemoving else { return }
             Task { await reloadPreservingPath() }
@@ -423,22 +431,6 @@ struct LocalWorkDetailView: View {
         }
         .sheet(isPresented: $isShowingAIQueueSheet) {
             AISubtitleQueueSheet(localWorkID: id, store: aiSubtitles, library: source.library)
-        }
-    }
-
-    private func onlineSourceLabel(_ onlineID: Int) -> some View {
-        Label("来自 asmr.one · RJ\(String(onlineID))", systemImage: "arrow.down.circle")
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    @ViewBuilder
-    private func onlineDetailButton(_ onlineID: Int) -> some View {
-        if let onOpenOnlineWork {
-            Button("查看在线详情") { onOpenOnlineWork(onlineID) }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
         }
     }
 

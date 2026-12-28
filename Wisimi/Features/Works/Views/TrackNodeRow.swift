@@ -1,4 +1,5 @@
 import SwiftUI
+import WisimiCore
 
 struct TrackRowActivityStatus: Equatable {
     enum Tone: Equatable {
@@ -18,10 +19,8 @@ struct TrackRowActivityStatus: Equatable {
 
     var foregroundColor: Color {
         switch tone {
-        case .active: .accentColor
-        case .completed: .green
         case .failed: .red
-        case .neutral: .secondary
+        case .active, .completed, .neutral: .secondary
         }
     }
 }
@@ -31,34 +30,31 @@ struct TrackNodeRow: View {
     var status: TrackRowActivityStatus?
     var subtitleBadge: String?
     var resumeTimestampText: String?
+
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private var isResumedTrack: Bool {
+        resumeTimestampText != nil
+    }
+
     var body: some View {
+        let secondaryLeadingInset: CGFloat = typeSize.isAccessibilitySize ? 0 : 44
+
         VStack(alignment: .leading, spacing: 6) {
-            if typeSize.isAccessibilitySize, status != nil || resumeTimestampText != nil {
+            if typeSize.isAccessibilitySize {
                 mainRow
-                if let status {
-                    statusLabel(status)
-                }
                 if let resumeTimestampText {
                     resumeHintLabel(resumeTimestampText)
                 }
-            } else if let status {
-                mainRow
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if let sizeText = status.sizeText {
-                        Text(sizeText)
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    } else if let resumeTimestampText {
-                        resumeHintLabel(resumeTimestampText)
-                    }
-                    Spacer(minLength: 8)
+                if let status {
                     statusLabel(status)
                 }
-                if status.sizeText != nil, let resumeTimestampText {
-                    resumeHintLabel(resumeTimestampText)
+                if let sizeText = status?.sizeText {
+                    Text(sizeText)
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                 }
             } else {
                 HStack(alignment: .center, spacing: 12) {
@@ -67,24 +63,36 @@ struct TrackNodeRow: View {
                         resumeHintLabel(resumeTimestampText)
                     }
                 }
-            }
 
-            if typeSize.isAccessibilitySize, let sizeText = status?.sizeText {
-                Text(sizeText)
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                if let status {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if let sizeText = status.sizeText {
+                            Text(sizeText)
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        statusLabel(status)
+                    }
+                    .padding(.leading, secondaryLeadingInset)
+                }
             }
 
             if status?.tone == .active {
-                if let progress = status?.progress {
-                    ProgressView(value: progress)
-                        .accessibilityLabel(status?.progressAccessibilityLabel ?? "任务进度")
-                } else {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityLabel(status?.progressAccessibilityLabel ?? "正在处理")
+                Group {
+                    if let progress = status?.progress {
+                        ProgressView(value: progress)
+                            .tint(.secondary)
+                            .accessibilityLabel(status?.progressAccessibilityLabel ?? "任务进度")
+                    } else {
+                        ProgressView()
+                            .tint(.secondary)
+                            .controlSize(.small)
+                            .accessibilityLabel(status?.progressAccessibilityLabel ?? "正在处理")
+                    }
                 }
+                .padding(.leading, secondaryLeadingInset)
             }
 
             if let errorMessage = status?.errorMessage {
@@ -92,29 +100,28 @@ struct TrackNodeRow: View {
                     .font(.caption)
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, secondaryLeadingInset)
             }
         }
-        .padding(10)
+        .padding(.vertical, 10)
         .frame(minHeight: 44)
         .contentShape(.rect)
     }
 
     private var mainRow: some View {
         HStack(alignment: .center, spacing: 12) {
-            Image(systemName: iconName)
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
-                .background(.regularMaterial, in: .circle)
+            leadingIcon
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.title)
-                    .font(.subheadline.weight(.medium))
+                    .font(.subheadline.weight(isResumedTrack ? .semibold : .medium))
+                    .foregroundStyle(.primary)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .multilineTextAlignment(.leading)
                 if track.isPlayable, let subtitle = playableSubtitle {
                     Text(subtitle)
                         .font(.caption)
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
             }
@@ -122,9 +129,40 @@ struct TrackNodeRow: View {
         }
     }
 
+    @ViewBuilder
+    private var leadingIcon: some View {
+        if isResumedTrack {
+            Image(systemName: "play.fill")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+                .offset(x: 1)
+                .frame(width: 32, height: 32)
+                .background(
+                    Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.11),
+                    in: .circle
+                )
+        } else if track.isFolder {
+            Image(systemName: "folder")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 32, height: 32)
+                .background(Color.clear)
+        } else {
+            Image(systemName: iconName)
+                .font(track.isPlayable ? .caption.weight(.semibold) : .footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .offset(x: track.isPlayable ? 1 : 0)
+                .frame(width: 32, height: 32)
+                .background(
+                    Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.055),
+                    in: .circle
+                )
+        }
+    }
+
     private func resumeHintLabel(_ timestamp: String) -> some View {
-        Label(timestamp, systemImage: "clock.arrow.circlepath")
-            .font(.caption.monospacedDigit())
+        Text(timestamp)
+            .font(.caption.weight(.semibold).monospacedDigit())
             .foregroundStyle(.tint)
             .lineLimit(1)
             .layoutPriority(1)
@@ -145,8 +183,8 @@ struct TrackNodeRow: View {
         if track.isVideo {
             parts.append("视频")
         }
-        if track.duration != nil {
-            parts.append(track.durationText)
+        if let duration = track.duration, duration.isFinite, duration >= 0 {
+            parts.append(PlayerTimelineIndex.formatPlaybackTime(duration))
         }
         if let subtitleBadge {
             parts.append(subtitleBadge)
@@ -156,8 +194,7 @@ struct TrackNodeRow: View {
 
     private var iconName: String {
         if track.isFolder { return "folder" }
-        if track.isVideo { return "video" }
-        if track.isAudio { return "play.circle" }
+        if track.isPlayable { return "play.fill" }
         if track.isSubtitle { return "captions.bubble" }
         if track.isImage { return "photo" }
         if track.isReadableText { return "doc.text" }

@@ -36,7 +36,25 @@ struct DebugLaunchConfig {
 
         if screen?.hasPrefix("similar") == true {
             state.path = [.detail(.asmrOne(DebugSimilarWorksFixture.workID))]
-            if env["WISIMI_DEBUG_SIMILAR_MINIPLAYER"] == "1" {
+            if env["WISIMI_DEBUG_ONLINE_RESUME"] == "1" {
+                player.clearCurrentPlaybackState()
+                player.snapshotStore.clear()
+                player.snapshotStore.saveWorkProgress(
+                    onlineWorkID: DebugSimilarWorksFixture.workID,
+                    localWorkID: nil,
+                    trackID: DebugSimilarWorksFixture.resumeTrackID,
+                    trackTitle: DebugSimilarWorksFixture.resumeTrackTitle,
+                    position: 862,
+                    duration: 1942
+                )
+            } else {
+                player.snapshotStore.clearWorkProgress(
+                    onlineWorkID: DebugSimilarWorksFixture.workID,
+                    localWorkID: nil
+                )
+            }
+            if env["WISIMI_DEBUG_SIMILAR_MINIPLAYER"] == "1"
+                || env["WISIMI_DEBUG_RESUME_MINIPLAYER"] == "1" {
                 try? player.prepareDebugPlayback()
             }
         }
@@ -97,6 +115,7 @@ struct DebugLaunchConfig {
                    let saved = DownloadStore.shared.savedWork(id: 99999999) {
                     if screen == "work-resume", let firstTrack = saved.tracks.playableTracks.first {
                         player.clearCurrentPlaybackState()
+                        player.snapshotStore.clear()
                         player.snapshotStore.saveWorkProgress(
                             onlineWorkID: saved.work.id,
                             localWorkID: saved.localWorkID,
@@ -104,6 +123,14 @@ struct DebugLaunchConfig {
                             trackTitle: firstTrack.title,
                             position: 862,
                             duration: 1942
+                        )
+                        if ProcessInfo.processInfo.environment["WISIMI_DEBUG_RESUME_MINIPLAYER"] == "1" {
+                            try? player.prepareDebugPlayback()
+                        }
+                    } else if screen == "download-local-detail" {
+                        player.snapshotStore.clearWorkProgress(
+                            onlineWorkID: saved.work.id,
+                            localWorkID: saved.localWorkID
                         )
                     }
                     newPath = [.detail(.local(saved.localWorkID))]

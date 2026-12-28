@@ -10,8 +10,9 @@ struct WorkDetailView: View {
     let onOpenWork: (WorkReference) -> Void
     var onOpenLocalLibrary: (() -> Void)?
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var downloads = DownloadStore.shared
+    @State private var paletteStore = AmbientArtworkPaletteStore()
     @State private var pageState: WorkDetailPageState
     @State private var similarWorks: SimilarWorksState
     @State private var scrollPosition = ScrollPosition()
@@ -42,67 +43,81 @@ struct WorkDetailView: View {
                 }
             } else if let work = pageState.work {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
-                        DetailHero(work: work.presentation, onSearch: onSearch)
-
-                        ViewThatFits(in: .horizontal) {
-                            HStack(alignment: .top, spacing: 10) {
-                                reviewAction(for: work)
-                                playlistAction(for: work)
-                            }
-
-                            VStack(alignment: .leading, spacing: 10) {
-                                reviewAction(for: work)
-                                playlistAction(for: work)
-                            }
-                        }
-
-                        let localSavedWork = downloads.savedWork(id: work.id)
-                        let isActiveResumeWork = player.isActiveWork(
-                            onlineWorkID: work.id,
-                            localWorkID: localSavedWork?.localWorkID
-                        )
-                        let workResumeProgress = player.savedWorkProgress(
-                            onlineWorkID: work.id,
-                            localWorkID: localSavedWork?.localWorkID
-                        )
-                        if let saved = localSavedWork,
-                           let summary = downloads.summary(forLocalWork: saved.localWorkID) {
-                            InfoCard {
-                                ViewThatFits(in: .horizontal) {
-                                    HStack(spacing: 12) {
-                                        localCopyStatus(summary: summary)
-                                        Spacer(minLength: 8)
-                                        openLocalCopyButton(localWorkID: saved.localWorkID)
-                                    }
-                                    VStack(alignment: .leading, spacing: 10) {
-                                        localCopyStatus(summary: summary)
-                                        openLocalCopyButton(localWorkID: saved.localWorkID)
-                                    }
+                    let heroMetrics = DetailHeroMetrics(work: work.presentation)
+                    let localSavedWork = downloads.savedWork(id: work.id)
+                    let isActiveResumeWork = player.isActiveWork(
+                        onlineWorkID: work.id,
+                        localWorkID: localSavedWork?.localWorkID
+                    )
+                    let workResumeProgress = player.savedWorkProgress(
+                        onlineWorkID: work.id,
+                        localWorkID: localSavedWork?.localWorkID
+                    )
+                    let currentItems = pageState.currentPath.last?.children ?? pageState.tracks
+                    VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            DetailHero(
+                                work: work.presentation,
+                                metrics: heroMetrics,
+                                onSearch: onSearch,
+                                onImageLoaded: { url, image in
+                                    paletteStore.ingestImage(image, for: url)
                                 }
-                            }
-                        }
+                            )
 
-                        WorkResumeSection(
-                            progress: workResumeProgress,
-                            isActiveWork: isActiveResumeWork,
-                            onResume: { progress in
-                                player.resumeWork(
-                                    tracks: pageState.tracks,
+                            VStack(alignment: .leading, spacing: 6) {
+                                WorkDetailPlayerActionBar(
+                                    player: player,
                                     work: work.presentation,
                                     onlineWorkID: work.id,
-                                    progress: progress
-                                )
-                            },
-                            onClear: {
-                                player.clearWorkProgress(
-                                    onlineWorkID: work.id,
-                                    localWorkID: localSavedWork?.localWorkID
-                                )
-                            }
-                        )
+                                    localWorkID: localSavedWork?.localWorkID,
+                                    tracks: pageState.tracks,
+                                    currentItems: currentItems
+                                ) {
+                                    reviewAction(for: work)
+                                    playlistAction(for: work)
+                                }
 
-                        InfoCard {
+                                if let markMessage = pageState.markMessage {
+                                    Text(markMessage)
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                }
+                            }
+
+                            DetailTagsFlow(
+                                tagNames: heroMetrics.tagNames,
+                                onSearch: onSearch
+                            )
+                        }
+
+                        if let saved = localSavedWork,
+                           let summary = downloads.summary(forLocalWork: saved.localWorkID) {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 12) {
+                                    localCopyStatus(summary: summary)
+                                    Spacer(minLength: 8)
+                                    openLocalCopyButton(localWorkID: saved.localWorkID)
+                                }
+                                VStack(alignment: .leading, spacing: 10) {
+                                    localCopyStatus(summary: summary)
+                                    openLocalCopyButton(localWorkID: saved.localWorkID)
+                                }
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(
+                                DetailBannerStyle.flatStripBackground(for: colorScheme),
+                                in: RoundedRectangle(cornerRadius: DetailBannerStyle.flatStripCornerRadius, style: .continuous)
+                            )
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Rectangle()
+                                .fill(DetailBannerStyle.hairlineColor)
+                                .frame(height: 0.5)
+
                             TrackBrowserView(
                                 work: work.presentation,
                                 onlineWork: work,
@@ -127,18 +142,13 @@ struct WorkDetailView: View {
                             .id("similar-works")
                         }
                     }
-                    .padding()
+                    .padding(.horizontal, 16)
+                    .padding(.top, 4)
+                    .padding(.bottom, 16)
                     .scrollTargetLayout()
-                    .animation(
-                        WorkResumeSection.containerAnimation(reduceMotion: reduceMotion),
-                        value: !player.isActiveWork(
-                            onlineWorkID: pageState.work?.id ?? workID,
-                            localWorkID: downloads.savedWork(id: pageState.work?.id ?? workID)?.localWorkID
-                        ) && player.savedWorkProgress(
-                            onlineWorkID: pageState.work?.id ?? workID,
-                            localWorkID: downloads.savedWork(id: pageState.work?.id ?? workID)?.localWorkID
-                        ) != nil
-                    )
+                }
+                .background {
+                    DetailAmbientBackdrop(palette: paletteStore.currentPalette)
                 }
                 .miniPlayerScrollInset()
                 .scrollPosition($scrollPosition)
@@ -153,16 +163,23 @@ struct WorkDetailView: View {
         .toolbar {
             let resolvedID = pageState.work?.id ?? workID
             let localWorkID = downloads.savedWork(id: resolvedID)?.localWorkID
-            if !player.isActiveWork(onlineWorkID: resolvedID, localWorkID: localWorkID),
-               player.savedWorkProgress(onlineWorkID: resolvedID, localWorkID: localWorkID) != nil {
+            let canClearResume = !player.isActiveWork(onlineWorkID: resolvedID, localWorkID: localWorkID)
+                && player.savedWorkProgress(onlineWorkID: resolvedID, localWorkID: localWorkID) != nil
+            if canClearResume || localWorkID != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button("清除收听记录", systemImage: "xmark.circle", role: .destructive) {
-                            player.clearWorkProgress(onlineWorkID: resolvedID, localWorkID: localWorkID)
+                        if let localWorkID {
+                            Button("打开本地副本", systemImage: "folder") {
+                                onOpenWork(.local(localWorkID))
+                            }
+                        }
+                        if canClearResume {
+                            Button("清除收听记录", systemImage: "xmark.circle", role: .destructive) {
+                                player.clearWorkProgress(onlineWorkID: resolvedID, localWorkID: localWorkID)
+                            }
                         }
                     } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .accessibilityLabel("更多操作")
+                        Label("作品操作", systemImage: "ellipsis.circle")
                     }
                 }
             }
@@ -174,11 +191,16 @@ struct WorkDetailView: View {
             guard pageState.work?.id == workID else { return }
             await similarWorks.loadIfNeeded()
         }
+        .task(id: pageState.work?.mainCoverURL) {
+            paletteStore.loadPalette(for: pageState.work?.mainCoverURL)
+        }
         #if DEBUG
         .onChange(of: similarWorks.shouldShowSection) {
             if similarWorks.shouldShowSection, ProcessInfo.processInfo.environment["WISIMI_DEBUG_SCREEN"]?.hasPrefix("similar") == true {
                 similarWorks.isExpanded = ProcessInfo.processInfo.environment["WISIMI_DEBUG_SIMILAR_EXPANDED"] == "1"
-                scrollPosition.scrollTo(id: "similar-works", anchor: .top)
+                if ProcessInfo.processInfo.environment["WISIMI_DEBUG_SIMILAR_TOP"] != "1" {
+                    scrollPosition.scrollTo(id: "similar-works", anchor: .top)
+                }
             }
         }
         #endif
@@ -204,11 +226,22 @@ struct WorkDetailView: View {
     }
 
     private func openLocalCopyButton(localWorkID: UUID) -> some View {
-        Button("打开本地作品") {
+        Button {
             onOpenWork(.local(localWorkID))
+        } label: {
+            Text("打开本地作品")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(
+                    DetailBannerStyle.flatStripActionFill(for: colorScheme),
+                    in: .capsule
+                )
+                .frame(minHeight: 44)
+                .contentShape(.rect)
         }
-        .buttonStyle(.bordered)
-        .frame(minHeight: 44)
+        .buttonStyle(PressFeedbackButtonStyle())
     }
 
     private func mark(_ status: ReviewStatus?) {
@@ -221,7 +254,8 @@ struct WorkDetailView: View {
             currentStatus: work.progress,
             isLoggedIn: auth.token != nil,
             isLoading: pageState.isUpdatingMark,
-            message: pageState.markMessage,
+            message: nil,
+            style: .compactCircle,
             onLoginRequired: onLoginRequired,
             onStatusSelected: mark
         )
@@ -232,105 +266,8 @@ struct WorkDetailView: View {
             workID: work.id,
             client: client,
             token: auth.token,
+            style: .compactCircle,
             onLoginRequired: onLoginRequired
         )
-    }
-}
-
-struct DetailHero: View {
-    let work: WorkPresentation
-    var onSearch: ((String, String) -> Void)?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Color.clear
-                .aspectRatio(4 / 3, contentMode: .fit)
-                .overlay {
-                    CoverImage(
-                        url: work.coverURL,
-                        cornerRadius: 18
-                    )
-                    .accessibilityHidden(true)
-                }
-                .overlay(alignment: .bottomLeading) {
-                    if let code = work.catalogCode {
-                        Text(code)
-                            .font(.caption.weight(.bold))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(.ultraThinMaterial, in: .capsule)
-                            .padding(10)
-                            .copyContextMenu(code, label: work.reference.onlineID == nil ? "作品编号" : "RJ 号")
-                    }
-                }
-
-            VStack(alignment: .leading, spacing: 12) {
-                Text(work.title)
-                    .font(.title3.weight(.semibold))
-                    .lineLimit(10)
-                    .multilineTextAlignment(.leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-
-                ChipFlowLayout(spacing: 6) {
-                    if let rating = work.rating, rating > 0 {
-                        MetricPill(text: String(format: "%.1f", rating), systemImage: "star.fill", prominence: .strong)
-                    }
-
-                    if work.duration != nil || work.reference.onlineID != nil {
-                        MetricPill(text: work.duration.formattedDuration, systemImage: "clock", prominence: .strong)
-                    }
-                    if let sales = work.sales {
-                        MetricPill(text: "\(sales)", systemImage: "cart", prominence: .strong)
-                    }
-
-                    if work.hasSubtitle {
-                        MetricPill(text: "字幕", systemImage: "captions.bubble", prominence: .strong)
-                    }
-
-                    ForEach(work.voiceActors) { actor in
-                        metadataChip(kind: "va", name: actor.name, label: "声优名称") {
-                            VoiceActorChip(text: actor.name)
-                        }
-                    }
-
-                    if let circle = work.circle {
-                        metadataChip(kind: "circle", name: circle, label: "社团名称") {
-                            CircleChip(text: circle)
-                        }
-                    }
-
-                    ForEach(work.tags) { tag in
-                        metadataChip(kind: "tag", name: tag.name, label: "标签") {
-                            TagChip(text: tag.name)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(12)
-        }
-        .frame(maxWidth: .infinity)
-        .background(.thinMaterial, in: .rect(cornerRadius: 18))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18)
-                .stroke(.quaternary, lineWidth: 1)
-        }
-        .clipShape(.rect(cornerRadius: 18))
-    }
-
-    private func metadataChip<Content: View>(kind: String, name: String, label: String,
-                                             @ViewBuilder content: () -> Content) -> some View {
-        Group {
-            if let onSearch {
-                Button { onSearch(kind, name) } label: { content() }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("\(label)：\(name)")
-            } else {
-                content()
-            }
-        }
-        .copyContextMenu(name, label: label)
     }
 }

@@ -1,33 +1,49 @@
 import SwiftUI
 
+enum WorkActionButtonStyle {
+    case labeled
+    case compactCircle
+}
+
 struct ReviewActionButton: View {
     let currentStatus: ReviewStatus?
     let isLoggedIn: Bool
     let isLoading: Bool
-    let message: String?
+    var message: String?
+    var style: WorkActionButtonStyle = .labeled
     let onLoginRequired: () -> Void
     let onStatusSelected: (ReviewStatus?) -> Void
     @State private var isMenuPresented = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            WorkActionSheetButton(
-                title: "标记",
-                systemImage: currentStatus == nil ? "bookmark" : "bookmark.fill",
-                detail: currentStatus?.title,
-                isLoggedIn: isLoggedIn,
-                isLoading: isLoading,
-                isPresented: $isMenuPresented,
-                onLoginRequired: onLoginRequired
-            ) {
-                markMenu
-            }
+        switch style {
+        case .labeled:
+            VStack(alignment: .leading, spacing: 6) {
+                actionButton
 
-            if let message {
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                if let message {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
             }
+        case .compactCircle:
+            actionButton
+        }
+    }
+
+    private var actionButton: some View {
+        WorkActionSheetButton(
+            title: "标记",
+            systemImage: currentStatus == nil ? "bookmark" : "bookmark.fill",
+            detail: currentStatus?.title,
+            isLoggedIn: isLoggedIn,
+            isLoading: isLoading,
+            style: style,
+            isPresented: $isMenuPresented,
+            onLoginRequired: onLoginRequired
+        ) {
+            markMenu
         }
     }
 
@@ -61,14 +77,16 @@ struct PlaylistActionButton: View {
     let workID: Int
     let client: ASMRClient
     let token: String?
+    var style: WorkActionButtonStyle = .labeled
     let onLoginRequired: () -> Void
     @State private var isMenuPresented = false
 
     var body: some View {
-        WorkActionSheetButton(
+        let button = WorkActionSheetButton(
             title: "添加到播放列表",
             systemImage: "plus",
             isLoggedIn: token != nil,
+            style: style,
             isPresented: $isMenuPresented,
             onLoginRequired: onLoginRequired
         ) {
@@ -76,7 +94,11 @@ struct PlaylistActionButton: View {
                 PlaylistMembershipSheet(workID: workID, client: client, token: token)
             }
         }
-        .tint(.blue)
+        if style == .labeled {
+            button.tint(.blue)
+        } else {
+            button
+        }
     }
 }
 
@@ -86,31 +108,75 @@ private struct WorkActionSheetButton<SheetContent: View>: View {
     var detail: String?
     let isLoggedIn: Bool
     var isLoading = false
+    var style: WorkActionButtonStyle = .labeled
     @Binding var isPresented: Bool
     let onLoginRequired: () -> Void
     @ViewBuilder let sheetContent: () -> SheetContent
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
-        Button {
-            guard isLoggedIn else {
-                onLoginRequired()
-                return
+        button
+            .disabled(isLoading)
+            .sheet(isPresented: $isPresented) {
+                sheetContent()
+                    .presentationDetents([.medium, .large])
             }
-            isPresented = true
-        } label: {
-            WorkActionLabel(
-                title: title,
-                systemImage: systemImage,
-                detail: detail,
-                isLoading: isLoading
-            )
+    }
+
+    @ViewBuilder
+    private var button: some View {
+        switch style {
+        case .labeled:
+            Button(action: trigger) {
+                WorkActionLabel(
+                    title: title,
+                    systemImage: systemImage,
+                    detail: detail,
+                    isLoading: isLoading
+                )
+            }
+            .buttonStyle(.bordered)
+        case .compactCircle:
+            Button(action: trigger) {
+                Group {
+                    if isLoading {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: systemImage)
+                            .font(.body.weight(.medium))
+                    }
+                }
+                .foregroundStyle(.primary)
+                .frame(
+                    width: WorkDetailActionMetrics.controlHeight,
+                    height: WorkDetailActionMetrics.controlHeight
+                )
+                .background(
+                    WorkDetailActionMetrics.secondarySurfaceFill(for: colorScheme),
+                    in: .circle
+                )
+                .contentShape(.circle)
+            }
+            .buttonStyle(PressFeedbackButtonStyle())
+            .accessibilityLabel(compactAccessibilityLabel)
         }
-        .buttonStyle(.bordered)
-        .disabled(isLoading)
-        .sheet(isPresented: $isPresented) {
-            sheetContent()
-                .presentationDetents([.medium, .large])
+    }
+
+    private var compactAccessibilityLabel: String {
+        if let detail {
+            return "\(title)，\(detail)"
         }
+        return title
+    }
+
+    private func trigger() {
+        guard isLoggedIn else {
+            onLoginRequired()
+            return
+        }
+        isPresented = true
     }
 }
 

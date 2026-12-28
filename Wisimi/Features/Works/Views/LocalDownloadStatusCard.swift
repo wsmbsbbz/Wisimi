@@ -1,10 +1,27 @@
 import SwiftUI
 import WisimiCore
 
+enum DetailBannerStyle: Equatable {
+    case card
+    case flatStrip
+
+    static let flatStripCornerRadius: CGFloat = 14
+    static let hairlineColor = Color.primary.opacity(0.085)
+
+    static func flatStripBackground(for colorScheme: ColorScheme) -> Color {
+        Color.primary.opacity(colorScheme == .dark ? 0.075 : 0.048)
+    }
+
+    static func flatStripActionFill(for colorScheme: ColorScheme) -> Color {
+        Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08)
+    }
+}
+
 struct LocalDownloadStatusCard: View {
     let summary: DownloadSummary
     let downloads: DownloadStore
     var localWorkID: UUID?
+    var style: DetailBannerStyle = .card
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -16,7 +33,10 @@ struct LocalDownloadStatusCard: View {
     private var hasActions: Bool { isDownloading || hasPaused || hasFailed }
 
     var body: some View {
-        let cardShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let cardShape = RoundedRectangle(
+            cornerRadius: style == .flatStrip ? DetailBannerStyle.flatStripCornerRadius : 16,
+            style: .continuous
+        )
 
         HStack(spacing: 10) {
             leadingIcon
@@ -31,29 +51,33 @@ struct LocalDownloadStatusCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(cardBackground(in: cardShape))
         .overlay {
-            cardShape
-                .strokeBorder(
-                    Color.primary.opacity(reduceTransparency ? 0.12 : 0.07),
-                    lineWidth: 1
-                )
+            if style == .card {
+                cardShape
+                    .strokeBorder(
+                        Color.primary.opacity(reduceTransparency ? 0.12 : 0.07),
+                        lineWidth: 1
+                    )
+            }
         }
         .shadow(
-            color: .black.opacity(colorScheme == .dark ? 0.24 : 0.06),
-            radius: 8,
-            y: 3
+            color: style == .card ? .black.opacity(colorScheme == .dark ? 0.24 : 0.06) : .clear,
+            radius: style == .card ? 8 : 0,
+            y: style == .card ? 3 : 0
         )
     }
 
     private var leadingIcon: some View {
-        let tint: Color = isDownloading ? .accentColor : .primary
-        let bgOpacity = isDownloading
+        let usesAccent = style == .card && isDownloading
+        let tint: Color = usesAccent ? .accentColor : .primary
+        let bgOpacity = usesAccent
             ? (colorScheme == .dark ? 0.22 : 0.12)
             : (colorScheme == .dark ? 0.12 : 0.07)
+        let size: CGFloat = style == .flatStrip ? 30 : 34
 
         return Image(systemName: "arrow.down.circle")
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(isDownloading ? Color.accentColor : Color.secondary)
-            .frame(width: 34, height: 34)
+            .foregroundStyle(usesAccent ? Color.accentColor : Color.secondary)
+            .frame(width: size, height: size)
             .background(tint.opacity(bgOpacity), in: .circle)
             .accessibilityHidden(true)
     }
@@ -101,7 +125,7 @@ struct LocalDownloadStatusCard: View {
                 .padding(.top, 2)
                 .accessibilityLabel("\(isWorkScoped ? "作品下载进度" : "总下载进度") \(Int((clampedProgress * 100).rounded()))%")
         } else if isDownloading {
-            IndeterminateMiniProgressBar()
+            IndeterminateMiniProgressBar(tint: style == .flatStrip ? .secondary : .accentColor)
                 .padding(.top, 2)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(isWorkScoped ? "作品下载中" : "后台下载中")
@@ -109,18 +133,28 @@ struct LocalDownloadStatusCard: View {
     }
 
     private var progressTint: Color {
+        if style == .flatStrip { return .secondary }
         if isDownloading { return .accentColor }
         if hasFailed { return retryForeground }
         return .secondary
     }
 
     private var trailingActions: some View {
-        HStack(spacing: 0) {
+        let neutralFill = DetailBannerStyle.flatStripActionFill(for: colorScheme)
+        let resumeForeground: Color = style == .flatStrip ? .primary : .accentColor
+        let resumeFill: Color = style == .flatStrip
+            ? neutralFill
+            : Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14)
+        let retryFill: Color = style == .flatStrip
+            ? neutralFill
+            : Color.orange.opacity(colorScheme == .dark ? 0.22 : 0.15)
+
+        return HStack(spacing: 0) {
             if isDownloading {
                 actionButton(
                     systemImage: "pause.fill",
                     foreground: .primary,
-                    fill: Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08),
+                    fill: neutralFill,
                     accessibilityLabel: isWorkScoped ? "暂停全部" : "全部暂停"
                 ) {
                     downloads.pauseAll(localWorkID: localWorkID)
@@ -129,8 +163,8 @@ struct LocalDownloadStatusCard: View {
             if hasPaused {
                 actionButton(
                     systemImage: "play.fill",
-                    foreground: .accentColor,
-                    fill: Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14),
+                    foreground: resumeForeground,
+                    fill: resumeFill,
                     accessibilityLabel: isWorkScoped ? "继续全部" : "全部继续"
                 ) {
                     downloads.resumeAll(localWorkID: localWorkID)
@@ -140,7 +174,7 @@ struct LocalDownloadStatusCard: View {
                 actionButton(
                     systemImage: "arrow.clockwise",
                     foreground: retryForeground,
-                    fill: Color.orange.opacity(colorScheme == .dark ? 0.22 : 0.15),
+                    fill: retryFill,
                     accessibilityLabel: isWorkScoped ? "重试失败项" : "重试失败"
                 ) {
                     downloads.retryFailed(localWorkID: localWorkID)
@@ -152,7 +186,16 @@ struct LocalDownloadStatusCard: View {
     }
 
     private var retryForeground: Color {
-        colorScheme == .dark ? .orange : Color.orange.mix(with: .red, by: 0.35)
+        switch style {
+        case .flatStrip:
+            if colorScheme == .dark {
+                Color.orange.opacity(0.88)
+            } else {
+                Color.orange.mix(with: .brown, by: 0.22)
+            }
+        case .card:
+            colorScheme == .dark ? .orange : Color.orange.mix(with: .red, by: 0.35)
+        }
     }
 
     private func actionButton(
@@ -178,7 +221,9 @@ struct LocalDownloadStatusCard: View {
 
     @ViewBuilder
     private func cardBackground(in shape: RoundedRectangle) -> some View {
-        if reduceTransparency {
+        if style == .flatStrip {
+            shape.fill(DetailBannerStyle.flatStripBackground(for: colorScheme))
+        } else if reduceTransparency {
             shape.fill(Color(colorScheme == .dark ? .secondarySystemBackground : .systemBackground))
         } else {
             shape.fill(.regularMaterial)
@@ -187,6 +232,7 @@ struct LocalDownloadStatusCard: View {
 }
 
 private struct IndeterminateMiniProgressBar: View {
+    var tint: Color = .accentColor
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isAnimating = false
 
@@ -200,7 +246,7 @@ private struct IndeterminateMiniProgressBar: View {
                 Capsule()
                     .fill(Color.primary.opacity(0.10))
                 Capsule()
-                    .fill(Color.accentColor.opacity(reduceMotion ? 0.55 : 0.85))
+                    .fill(tint.opacity(reduceMotion ? 0.55 : 0.85))
                     .frame(width: reduceMotion ? trackWidth * 0.45 : segmentWidth)
                     .offset(x: reduceMotion ? 0 : (isAnimating ? travel : 0))
                     .animation(

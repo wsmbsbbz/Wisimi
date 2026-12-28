@@ -6,10 +6,17 @@ struct AISubtitleCompactBanner: View {
     let summary: AISubtitleSummary
     var localWorkID: UUID?
     var store: AISubtitleStore = .shared
+    var style: DetailBannerStyle = .card
     let onOpenQueue: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         if let banner = summary.bannerState {
+            let bannerShape = RoundedRectangle(
+                cornerRadius: DetailBannerStyle.flatStripCornerRadius,
+                style: .continuous
+            )
             VStack(spacing: 0) {
                 HStack(spacing: 10) {
                     Button(action: onOpenQueue) {
@@ -36,15 +43,7 @@ struct AISubtitleCompactBanner: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("查看字幕任务队列，\(banner.headline)")
 
-                    Button {
-                        performPrimaryAction(banner.primaryAction)
-                    } label: {
-                        Text(banner.actionButtonTitle)
-                            .font(.caption.weight(.semibold))
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .frame(minHeight: 34)
+                    primaryActionButton(for: banner)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 4)
@@ -52,16 +51,60 @@ struct AISubtitleCompactBanner: View {
                 if let progress = banner.progress {
                     ProgressView(value: progress)
                         .progressViewStyle(.linear)
+                        .tint(style == .flatStrip ? .secondary : .accentColor)
                         .scaleEffect(x: 1, y: 0.65, anchor: .bottom)
                         .accessibilityLabel("AI 字幕总进度 \(Int((progress * 100).rounded()))%")
                 }
             }
-            .background(.regularMaterial, in: .rect(cornerRadius: 14))
-            .clipShape(.rect(cornerRadius: 14))
+            .background(bannerBackground(in: bannerShape))
+            .clipShape(bannerShape)
             .overlay {
-                RoundedRectangle(cornerRadius: 14)
-                    .strokeBorder(.quaternary, lineWidth: 0.5)
+                if style == .card {
+                    bannerShape
+                        .strokeBorder(.quaternary, lineWidth: 0.5)
+                }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func bannerBackground(in shape: RoundedRectangle) -> some View {
+        if style == .flatStrip {
+            shape.fill(DetailBannerStyle.flatStripBackground(for: colorScheme))
+        } else {
+            shape.fill(.regularMaterial)
+        }
+    }
+
+    @ViewBuilder
+    private func primaryActionButton(for banner: AISubtitleQueueBannerState) -> some View {
+        if style == .flatStrip {
+            Button {
+                performPrimaryAction(banner.primaryAction)
+            } label: {
+                Text(banner.actionButtonTitle)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(
+                        DetailBannerStyle.flatStripActionFill(for: colorScheme),
+                        in: .capsule
+                    )
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(PressFeedbackButtonStyle())
+        } else {
+            Button {
+                performPrimaryAction(banner.primaryAction)
+            } label: {
+                Text(banner.actionButtonTitle)
+                    .font(.caption.weight(.semibold))
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .frame(minHeight: 34)
         }
     }
 
@@ -75,7 +118,7 @@ struct AISubtitleCompactBanner: View {
 
     private func iconColor(for tone: AISubtitleQueueBannerState.Tone) -> Color {
         switch tone {
-        case .active: .accentColor
+        case .active: style == .flatStrip ? .secondary : .accentColor
         case .paused: .secondary
         case .failed: .red
         }

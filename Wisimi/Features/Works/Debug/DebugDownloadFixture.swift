@@ -15,12 +15,40 @@ extension DownloadStore {
             removeWork(localWorkID: work.localWorkID)
         }
         let movie = try await DebugVideoFixture.make()
-        let work = try JSONDecoder().decode(WorkDetail.self, from: Data(#"{"id":99999999,"title":"晚安陪伴 · 本地下载界面验证","name":"Wisimi","duration":8,"dl_count":1,"has_subtitle":true,"tags":[],"vas":[]}"#.utf8))
+        let includeDetailTags = ProcessInfo.processInfo.environment["WISIMI_DEBUG_DETAIL_TAGS"] == "1"
+        let workData: Data
+        if includeDetailTags {
+            let workObject: [String: Any] = [
+                "id": 99999999,
+                "title": "晚安陪伴 · 本地下载界面验证",
+                "name": "夜间电台",
+                "duration": 5400,
+                "rate_average_2dp": 4.8,
+                "dl_count": 1,
+                "has_subtitle": true,
+                "tags": DebugSimilarWorksFixture.detailTagObjects,
+                "vas": [["id": 1, "name": "轻声朗读"]]
+            ]
+            workData = try JSONSerialization.data(withJSONObject: workObject)
+        } else {
+            workData = Data(#"{"id":99999999,"title":"晚安陪伴 · 本地下载界面验证","name":"Wisimi","duration":8,"dl_count":1,"has_subtitle":true,"tags":[],"vas":[]}"#.utf8)
+        }
+        let work = try JSONDecoder().decode(WorkDetail.self, from: workData)
         let json = #"[{"type":"video","title":"01 晚安陪伴.mp4","hash":"preview-video","duration":8,"mediaDownloadUrl":"https://example.com/wisimi.mp4"},{"type":"text","title":"01 晚安陪伴.vtt","hash":"preview-subtitle","mediaDownloadUrl":"https://example.com/wisimi.vtt"},{"type":"audio","title":"02 雨声与轻声耳语 · 下载中.mp3","hash":"preview-active","duration":600,"mediaDownloadUrl":"https://example.com/active.mp3"},{"type":"audio","title":"03 漫长的夜晚 · 已暂停.mp3","hash":"preview-paused","duration":1200,"mediaDownloadUrl":"https://example.com/paused.mp3"},{"type":"audio","title":"04 失败后可重新尝试.mp3","hash":"preview-failed","mediaDownloadUrl":"https://example.com/failed.mp3"},{"type":"folder","title":"附加文件","children":[{"type":"image","title":"cover.png","mediaDownloadUrl":"https://example.com/cover.png"}]}]"#
         let tracks = try JSONDecoder().decode([TrackNode].self, from: Data(json.utf8))
         let localSubtitle = movie.deletingLastPathComponent().appendingPathComponent("check.vtt")
         try "WEBVTT\n\n00:00.000 --> 00:08.000\n这是一段已经缓存的字幕。\n".write(to: localSubtitle, atomically: true, encoding: .utf8)
         try seedDebugEntries(work: work, tracks: tracks, files: [movie, localSubtitle])
+        if includeDetailTags,
+           let index = works.firstIndex(where: { $0.id == work.id }),
+           let coverData = DebugSimilarWorksFixture.detailCoverPNGData() {
+            let localWorkID = works[index].localWorkID
+            let coverURL = filesDirectory(for: localWorkID).appendingPathComponent("cover.png")
+            try coverData.write(to: coverURL, options: .atomic)
+            works[index].coverFilename = "cover.png"
+            persist(localWorkIDs: [localWorkID])
+            notifyCatalogChanged()
+        }
         let screen = ProcessInfo.processInfo.environment["WISIMI_DEBUG_SCREEN"]
         guard screen?.hasPrefix("downloads") == true || screen == "download-local-detail" else { return }
         func fixtureWork(id: Int, title: String) throws -> WorkDetail {

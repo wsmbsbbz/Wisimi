@@ -25,6 +25,13 @@ enum TrackPreview: Identifiable {
 }
 
 struct TrackTransferAction {
+    enum Kind: Equatable {
+        case pause
+        case resume
+        case retry
+    }
+
+    let kind: Kind
     let shortTitle: String
     let menuTitle: String
     let symbol: String
@@ -34,21 +41,25 @@ struct TrackTransferAction {
         let isMissing = entry.state == .completed && downloads.localURL(for: entry) == nil
         switch entry.state {
         case .downloading:
+            kind = .pause
             shortTitle = "暂停"
             menuTitle = "暂停下载"
             symbol = "pause"
             perform = { downloads.pause(entry.id) }
         case .paused:
+            kind = .resume
             shortTitle = "继续"
             menuTitle = "继续下载"
             symbol = "play"
             perform = { downloads.resume(entry.id) }
         case .failed:
+            kind = .retry
             shortTitle = "重试"
             menuTitle = "重试下载"
             symbol = "arrow.clockwise"
             perform = { downloads.retry(entry.id) }
         case .completed where isMissing:
+            kind = .retry
             shortTitle = "重试"
             menuTitle = "重试下载"
             symbol = "arrow.clockwise"

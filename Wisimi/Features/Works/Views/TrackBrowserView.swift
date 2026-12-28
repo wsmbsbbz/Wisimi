@@ -15,8 +15,6 @@ struct TrackBrowserView: View {
     var onOpenLocalLibrary: (() -> Void)?
     var onDeleteEntries: (([DownloadEntry]) -> Void)?
     var onRequestAISubtitle: ((TrackNode, AISubtitleTaskMode?) -> Void)?
-    var batchSubtitleActionTitle: String?
-    var onOpenBatchAISubtitle: (() -> Void)?
 
     @State private var activePreview: TrackPreview?
     @State private var downloads = DownloadStore.shared
@@ -24,6 +22,7 @@ struct TrackBrowserView: View {
     @State private var isSelecting = false
     @State private var selection: Set<String> = []
     @State private var submissionMessage: String?
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var support: TrackBrowserSupport {
@@ -39,7 +38,7 @@ struct TrackBrowserView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 8) {
             header
             if isSelecting {
                 selectionControls
@@ -102,132 +101,145 @@ struct TrackBrowserView: View {
     }
 
     private var trackRows: some View {
-        LazyVStack(spacing: 8) {
-            ForEach(support.itemRows) { item in
-                let localEntry = downloadManagedWorkID != nil ? support.downloadEntry(for: item.node) : nil
-                let transferAction = localEntry.flatMap { TrackTransferAction(entry: $0, downloads: downloads) }
-                let matchedSubtitles = support.currentItems.matchingSubtitles(for: item.node)
-                let aiRecord = localWorkID.flatMap { aiSubtitles.record(localWorkID: $0, track: item.node) }
-                let hasAISubtitle = matchedSubtitles.preferredAI != nil || aiRecord != nil
-                let aiJob = localWorkID.flatMap { aiSubtitles.activeJob(localWorkID: $0, track: item.node) }
-                let resumeTimestampText: String? = {
-                    guard let resumedProgress,
-                          item.node.isPlayable,
-                          item.node.id == resumedProgress.trackID || item.node.title == resumedProgress.trackTitle else {
-                        return nil
-                    }
-                    return resumedProgress.formattedPosition
-                }()
-                let row = TrackBrowserNode(
-                    item: item,
-                    status: support.rowStatus(for: item.node),
-                    subtitleBadge: support.subtitleBadge(for: item.node),
-                    resumeTimestampText: resumeTimestampText,
-                    localEntry: localEntry,
-                    localWorkID: localWorkID,
-                    hasAISubtitle: hasAISubtitle,
-                    aiJob: aiJob,
-                    downloads: downloads,
-                    aiSubtitles: aiSubtitles,
-                    onDeleteEntries: onDeleteEntries,
-                    onRequestAISubtitle: onRequestAISubtitle,
-                    onDeleteAISubtitle: deleteAISubtitle,
-                    onEnqueueNext: { node in
-                        player.enqueueNext(
-                            nodes: [node],
-                            siblings: support.currentItems,
-                            work: work,
-                            onlineWorkID: onlineWork?.id ?? resolvedOnlineWorkID
-                        )
-                    },
-                    onAppendToQueue: { node in
-                        player.appendToQueue(
-                            nodes: [node],
-                            siblings: support.currentItems,
-                            work: work,
-                            onlineWorkID: onlineWork?.id ?? resolvedOnlineWorkID
-                        )
-                    },
-                    openFolder: openFolder,
-                    previewItem: { previewItem in
-                        if isSelecting {
-                            var updatedSelection = selection
-                            support.toggleSelection([previewItem.node], selection: &updatedSelection)
-                            selection = updatedSelection
-                        } else {
-                            activePreview = support.preview(for: previewItem, localEntry: localEntry)
-                        }
-                    }
-                ) { node in
-                    if isSelecting {
-                        var updatedSelection = selection
-                        support.toggleSelection([node], selection: &updatedSelection)
-                        selection = updatedSelection
-                    } else {
-                        player.play(
-                            queue: support.playableItems,
-                            start: node,
-                            siblings: support.currentItems,
-                            work: work,
-                            onlineWorkID: onlineWork?.id ?? resolvedOnlineWorkID
-                        )
-                    }
-                }
+        let rows = support.itemRows
+        let dividerLeadingInset: CGFloat = isSelecting ? 96 : 44
 
-                if isSelecting {
-                    HStack(spacing: 8) {
-                        selectionIndicator(for: item.node)
-                        row
-                            .background(.background.opacity(0.65), in: .rect(cornerRadius: 12))
-                    }
-                } else if let localEntry, let transferAction {
-                    Group {
-                        if typeSize.isAccessibilitySize {
-                            VStack(alignment: .leading, spacing: 4) {
-                                row
-                                localTransferButton(transferAction, title: localEntry.track.title)
-                            }
-                        } else {
-                            HStack(spacing: 0) {
-                                row
-                                localTransferButton(transferAction, title: localEntry.track.title)
-                                    .padding(.trailing, 4)
-                            }
-                        }
-                    }
-                    .background(.background.opacity(0.65), in: .rect(cornerRadius: 12))
-                } else {
-                    row
-                        .background(.background.opacity(0.65), in: .rect(cornerRadius: 12))
+        return LazyVStack(spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
+                if index > 0 {
+                    Rectangle()
+                        .fill(DetailBannerStyle.hairlineColor)
+                        .frame(height: 0.5)
+                        .padding(.leading, dividerLeadingInset)
                 }
+                trackRowView(for: item)
             }
         }
     }
 
+    @ViewBuilder
+    private func trackRowView(for item: TrackDisplayItem) -> some View {
+        let localEntry = downloadManagedWorkID != nil ? support.downloadEntry(for: item.node) : nil
+        let transferAction = localEntry.flatMap { TrackTransferAction(entry: $0, downloads: downloads) }
+        let matchedSubtitles = support.currentItems.matchingSubtitles(for: item.node)
+        let aiRecord = localWorkID.flatMap { aiSubtitles.record(localWorkID: $0, track: item.node) }
+        let hasAISubtitle = matchedSubtitles.preferredAI != nil || aiRecord != nil
+        let aiJob = localWorkID.flatMap { aiSubtitles.activeJob(localWorkID: $0, track: item.node) }
+        let resumeTimestampText: String? = {
+            guard let resumedProgress,
+                  item.node.isPlayable,
+                  item.node.id == resumedProgress.trackID || item.node.title == resumedProgress.trackTitle else {
+                return nil
+            }
+            return resumedProgress.formattedPosition
+        }()
+        let row = TrackBrowserNode(
+            item: item,
+            status: support.rowStatus(for: item.node),
+            subtitleBadge: support.subtitleBadge(for: item.node),
+            resumeTimestampText: resumeTimestampText,
+            localEntry: localEntry,
+            localWorkID: localWorkID,
+            hasAISubtitle: hasAISubtitle,
+            aiJob: aiJob,
+            downloads: downloads,
+            aiSubtitles: aiSubtitles,
+            onDeleteEntries: onDeleteEntries,
+            onRequestAISubtitle: onRequestAISubtitle,
+            onDeleteAISubtitle: deleteAISubtitle,
+            onEnqueueNext: { node in
+                player.enqueueNext(
+                    nodes: [node],
+                    siblings: support.currentItems,
+                    work: work,
+                    onlineWorkID: onlineWork?.id ?? resolvedOnlineWorkID
+                )
+            },
+            onAppendToQueue: { node in
+                player.appendToQueue(
+                    nodes: [node],
+                    siblings: support.currentItems,
+                    work: work,
+                    onlineWorkID: onlineWork?.id ?? resolvedOnlineWorkID
+                )
+            },
+            openFolder: openFolder,
+            previewItem: { previewItem in
+                if isSelecting {
+                    var updatedSelection = selection
+                    support.toggleSelection([previewItem.node], selection: &updatedSelection)
+                    selection = updatedSelection
+                } else {
+                    activePreview = support.preview(for: previewItem, localEntry: localEntry)
+                }
+            }
+        ) { node in
+            if isSelecting {
+                var updatedSelection = selection
+                support.toggleSelection([node], selection: &updatedSelection)
+                selection = updatedSelection
+            } else {
+                player.play(
+                    queue: support.playableItems,
+                    start: node,
+                    siblings: support.currentItems,
+                    work: work,
+                    onlineWorkID: onlineWork?.id ?? resolvedOnlineWorkID
+                )
+            }
+        }
+
+        if isSelecting {
+            HStack(spacing: 8) {
+                selectionIndicator(for: item.node)
+                row
+            }
+        } else if let localEntry, let transferAction {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    row
+                    localTransferButton(transferAction, title: localEntry.track.title)
+                }
+            } else {
+                HStack(alignment: .center, spacing: 8) {
+                    row
+                    localTransferButton(transferAction, title: localEntry.track.title)
+                }
+            }
+        } else {
+            row
+        }
+    }
+
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(alignment: .center, spacing: 6) {
             Button {
                 isPathMenuExpanded.toggle()
             } label: {
-                Label(support.currentTitle, systemImage: "folder")
-                    .font(.headline)
-                    .lineLimit(2)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Label(support.currentTitle, systemImage: "folder")
+                        .font(.headline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+
+                    Text("\(support.currentItems.count)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .fixedSize()
+
+                    Image(systemName: isPathMenuExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(minHeight: 44, alignment: .leading)
+                .contentShape(.rect)
             }
             .buttonStyle(PressFeedbackButtonStyle())
             .copyContextMenu(support.currentTitle, label: "文件夹名称")
 
-            Image(systemName: isPathMenuExpanded ? "chevron.up" : "chevron.down")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            Spacer()
-
-            if !isSelecting, let batchSubtitleActionTitle, let onOpenBatchAISubtitle {
-                Button(batchSubtitleActionTitle, systemImage: "captions.bubble", action: onOpenBatchAISubtitle)
-                    .font(.subheadline)
-                    .labelStyle(.titleAndIcon)
-                    .frame(minHeight: 44)
-            }
+            Spacer(minLength: 8)
 
             if onlineWork != nil || (downloadManagedWorkID != nil && onDeleteEntries != nil) {
                 Button(isSelecting ? "完成" : "选择") {
@@ -275,13 +287,32 @@ struct TrackBrowserView: View {
     }
 
     private func localTransferButton(_ transferAction: TrackTransferAction, title: String) -> some View {
-        Button(action: transferAction.perform) {
+        let foreground: Color = switch transferAction.kind {
+        case .pause, .resume:
+            .primary
+        case .retry:
+            if colorScheme == .dark {
+                Color.orange.opacity(0.9)
+            } else {
+                Color.orange.mix(with: .brown, by: 0.22)
+            }
+        }
+
+        return Button(action: transferAction.perform) {
             Label(transferAction.shortTitle, systemImage: transferAction.symbol)
                 .labelStyle(.iconOnly)
-                .frame(width: 44, height: 44)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(foreground)
+                .frame(
+                    minWidth: 36,
+                    minHeight: 44,
+                    alignment: typeSize.isAccessibilitySize ? .leading : .trailing
+                )
+                .contentShape(.rect)
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(PressFeedbackButtonStyle())
         .disabled(!downloads.isReady)
+        .opacity(downloads.isReady ? 1 : 0.45)
         .accessibilityLabel("\(transferAction.shortTitle)：\(title)")
     }
 
@@ -348,6 +379,7 @@ struct TrackBrowserView: View {
                         Image(systemName: "folder")
                             .foregroundStyle(.secondary)
                         Text(item.title)
+                            .foregroundStyle(.primary)
                             .lineLimit(2)
                         Spacer()
                     }
@@ -362,7 +394,10 @@ struct TrackBrowserView: View {
             }
         }
         .padding(10)
-        .background(.background.opacity(0.45), in: .rect(cornerRadius: 12))
+        .background(
+            DetailBannerStyle.flatStripBackground(for: colorScheme),
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+        )
     }
 
     private func jump(to depth: Int) {
