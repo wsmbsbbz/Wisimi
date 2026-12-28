@@ -9,7 +9,7 @@ struct DownloadSummary {
     var hasUnfinished: Bool { completed < entries.count }
     var completionText: String { "已下载 \(completed)/\(entries.count) 个文件" }
     var unfinishedWorkCount: Int {
-        Set(entries.filter { $0.state != .completed }.map(\.localWorkID)).count
+        DownloadQueueCore.unfinishedWorkIDs(in: entries).count
     }
     var statusText: String {
         [(DownloadEntry.State.downloading, "下载中"), (.paused, "已暂停"), (.failed, "失败")]
@@ -30,7 +30,7 @@ struct DownloadSummary {
         return "pause.circle"
     }
     var progress: Double? {
-        DownloadQueueCore.aggregateProgress(for: entries.map { ($0.received, $0.expected) })
+        DownloadQueueCore.unfinishedProgress(for: entries)
     }
 }
 

@@ -92,6 +92,20 @@ public enum DownloadQueueCore {
         return received / total
     }
 
+    public static func unfinishedWorkIDs<Item: DownloadQueueItem>(in items: [Item]) -> Set<UUID> {
+        Set(items.lazy.filter { $0.state != .completed }.map(\.localWorkID))
+    }
+
+    public static func unfinishedProgress<Item: DownloadQueueItem>(for items: [Item]) -> Double? {
+        let activeWorkIDs = unfinishedWorkIDs(in: items)
+        guard !activeWorkIDs.isEmpty else { return nil }
+        let scoped = items.filter { item in
+            guard activeWorkIDs.contains(item.localWorkID) else { return false }
+            return item.state != .completed || item.expected > 0
+        }
+        return aggregateProgress(for: scoped.map { ($0.received, $0.expected) })
+    }
+
     public static func validateDownloadedFileSize(
         _ actualSize: Int,
         expectedTrackSize: Int?
