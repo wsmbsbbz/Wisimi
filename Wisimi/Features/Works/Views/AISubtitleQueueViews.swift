@@ -136,6 +136,71 @@ struct AISubtitleCompactBanner: View {
     }
 }
 
+nonisolated enum AISubtitleQueueBulkAction: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case pauseAll
+    case retryFailed
+    case resumeAll
+    case clearFinished
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .pauseAll: "全部暂停"
+        case .retryFailed: "重试失败"
+        case .resumeAll: "全部继续"
+        case .clearFinished: "清除已完成"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .pauseAll: "pause.fill"
+        case .retryFailed: "arrow.clockwise"
+        case .resumeAll: "play.fill"
+        case .clearFinished: "xmark.circle"
+        }
+    }
+
+    var isRecoveryAction: Bool {
+        switch self {
+        case .retryFailed, .resumeAll: true
+        case .pauseAll, .clearFinished: false
+        }
+    }
+
+    static func available(for summary: AISubtitleSummary) -> [AISubtitleQueueBulkAction] {
+        var actions: [AISubtitleQueueBulkAction] = []
+        if let primary = summary.bannerState?.primaryAction {
+            switch primary {
+            case .pauseAll: actions.append(.pauseAll)
+            case .retryFailed: actions.append(.retryFailed)
+            case .resumeAll: actions.append(.resumeAll)
+            }
+        } else if summary.queuedCount > 0 {
+            actions.append(.pauseAll)
+        }
+        if summary.completedCount > 0 {
+            actions.append(.clearFinished)
+        }
+        return actions
+    }
+
+    @MainActor
+    func perform(on store: AISubtitleStore, localWorkID: UUID?) {
+        switch self {
+        case .pauseAll:
+            store.pauseAll(localWorkID: localWorkID)
+        case .retryFailed:
+            store.retryFailed(localWorkID: localWorkID)
+        case .resumeAll:
+            store.resumeAll(localWorkID: localWorkID)
+        case .clearFinished:
+            store.clearFinished(localWorkID: localWorkID)
+        }
+    }
+}
+
 struct AISubtitleQueueSheet: View {
     var localWorkID: UUID?
     var store: AISubtitleStore = .shared
@@ -159,6 +224,10 @@ struct AISubtitleQueueSheet: View {
         AISubtitleSummary(jobs: scopedJobs)
     }
 
+    private var bulkActions: [AISubtitleQueueBulkAction] {
+        AISubtitleQueueBulkAction.available(for: summary)
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -180,6 +249,11 @@ struct AISubtitleQueueSheet: View {
                     }
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !bulkActions.isEmpty {
+                    bulkActionBar(actions: bulkActions)
+                }
+            }
             .task(id: Set(scopedJobs.map(\.localWorkID))) {
                 do {
                     let result = try await library.workTitles(for: Set(scopedJobs.map(\.localWorkID)))
@@ -197,22 +271,34 @@ struct AISubtitleQueueSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if summary.activeCount > 0 {
-                        Button("全部暂停") { store.pauseAll(localWorkID: localWorkID) }
-                    } else if summary.failedCount > 0 {
-                        Button("重试失败") {
-                            store.retryFailed(localWorkID: localWorkID)
-                        }
-                    } else if summary.pausedCount > 0 {
-                        Button("全部继续") { store.resumeAll(localWorkID: localWorkID) }
-                    }
-                    if summary.completedCount > 0 {
-                        Button("清除已完成") { store.clearFinished(localWorkID: localWorkID) }
-                    }
-                }
             }
         }
+    }
+
+    private func bulkActionBar(actions: [AISubtitleQueueBulkAction]) -> some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 12) {
+                ForEach(actions) { action in
+                    Button {
+                        action.perform(on: store, localWorkID: localWorkID)
+                    } label: {
+                        Label(action.title, systemImage: action.systemImage)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.9)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .tint(action.isRecoveryAction ? .accentColor : .primary)
+                    .accessibilityLabel(action.title)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .background(.bar)
     }
 }
 
