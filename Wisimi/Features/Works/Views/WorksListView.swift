@@ -269,13 +269,18 @@ struct WorksListView: View {
         }
 
         ToolbarItem(placement: .principal) {
-            Picker("作品来源", selection: $showsLocalLibrary) {
-                Text("在线").tag(false)
-                Text("本地").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .accessibilityLabel("作品来源")
+            Self.sourcePicker(selection: $showsLocalLibrary)
         }
+    }
+
+    static func sourcePicker(selection: Binding<Bool>) -> some View {
+        Picker("作品来源", selection: selection) {
+            Text("在线").tag(false)
+            Text("本地").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .fixedSize()
+        .accessibilityLabel("作品来源")
     }
 
     @ViewBuilder
