@@ -9,16 +9,23 @@ final class AuthSession {
     private(set) var isLoading = false
     var errorMessage: String?
 
-    var isLoggedIn: Bool { auth?.token.isEmpty == false }
+    var isLoggedIn: Bool { token != nil }
     var username: String? { auth?.user?.name }
-    var token: String? { auth?.token }
+    var token: String? {
+        guard let token = auth?.token, !token.isEmpty else { return nil }
+        return token
+    }
     var recommenderUuid: String? { auth?.user?.recommenderUuid }
 
     @ObservationIgnored private let client: ASMRClient
-    @ObservationIgnored private let store = KeychainItem(service: "wisimi.auth", account: "auth")
+    @ObservationIgnored private let store: KeychainItem
 
-    init(client: ASMRClient) {
+    init(
+        client: ASMRClient,
+        store: KeychainItem = KeychainItem(service: "wisimi.auth", account: "auth")
+    ) {
         self.client = client
+        self.store = store
         auth = (try? store.load()).flatMap { try? JSONDecoder().decode(AuthResponse.self, from: $0) }
     }
 

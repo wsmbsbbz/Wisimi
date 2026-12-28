@@ -10,7 +10,8 @@ final class PlaylistCatalog {
     private(set) var isLoadingMore = false
     var selectedID: String?
     private let client: ASMRClient
-    private var generation = UUID()
+    @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var ownerToken: String?
 
     init(client: ASMRClient) { self.client = client }
 
@@ -25,6 +26,7 @@ final class PlaylistCatalog {
 
     func reset() {
         generation = UUID()
+        ownerToken = nil
         playlists = []
         pagination = nil
         currentPage = 1
@@ -32,7 +34,15 @@ final class PlaylistCatalog {
         selectedID = nil
     }
 
+    func syncToken(_ token: String?) {
+        let normalized = token.flatMap { $0.isEmpty ? nil : $0 }
+        guard ownerToken != normalized else { return }
+        reset()
+        ownerToken = normalized
+    }
+
     func ensureSelection(token: String) async throws -> String {
+        syncToken(token)
         let id = generation
         if let selectedPlaylist { return selectedPlaylist.id }
         let response = try await client.fetchPlaylists(page: 1, token: token)
@@ -46,6 +56,7 @@ final class PlaylistCatalog {
     }
 
     func loadMore(token: String) async throws {
+        syncToken(token)
         guard hasMore, !isLoadingMore else { return }
         let id = generation
         let nextPage = currentPage + 1
@@ -65,6 +76,7 @@ final class PlaylistCatalog {
     }
 
     func save(id: String?, name: String, privacy: Int, description: String, token: String) async throws -> PlaylistSummary {
+        syncToken(token)
         let generation = generation
         let playlist: PlaylistSummary
         if let id {
@@ -82,6 +94,7 @@ final class PlaylistCatalog {
     }
 
     func delete(id: String, token: String) async throws {
+        syncToken(token)
         let generation = generation
         let deletedID = try await client.deletePlaylist(id: id, token: token)
         try checkActive(generation)

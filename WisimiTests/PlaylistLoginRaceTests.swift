@@ -1,0 +1,329 @@
+import Foundation
+import Testing
+@testable import Wisimi
+
+@Suite("Playlist Login Race", .serialized)
+@MainActor
+struct PlaylistLoginRaceTests {
+    private static func worksJSON(id: Int, title: String = "晚安", totalCount: Int = 1) -> String {
+        #"{"works":[{"id":\#(id),"title":"\#(title)","name":"Wisimi","has_subtitle":true,"tags":[],"vas":[]}],"pagination":{"currentPage":1,"pageSize":12,"totalCount":\#(totalCount)}}"#
+    }
+
+    private static func playlistsJSON(
+        id: String,
+        name: String,
+        currentPage: Int = 1,
+        pageSize: Int = 20,
+        totalCount: Int = 1
+    ) -> String {
+        #"{"playlists":[{"id":"\#(id)","name":"\#(name)","privacy":0,"description":"","works_count":\#(totalCount)}],"pagination":{"currentPage":\#(currentPage),"pageSize":\#(pageSize),"totalCount":\#(totalCount)}}"#
+    }
+
+    private static func loginJSON(token: String, name: String = "demo") -> String {
+        #"{"token":"\#(token)","user":{"name":"\#(name)","recommenderUuid":"uuid-\#(name)"}}"#
+    }
+
+    private static func makeAuthSession(client: ASMRClient, keychain: InMemoryKeychain) -> AuthSession {
+        AuthSession(
+            client: client,
+            store: KeychainItem(
+                service: "wisimi.test.auth.\(UUID().uuidString)",
+                account: "auth",
+                operations: keychain.operations
+            )
+        )
+    }
+
+    private static func queryItems(in url: URL) -> [String: String] {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+    }
+
+    @Test func loginTokenTransitionDoesNotCancelInFlightPlaylistSelection() async throws {
+        defer { HTTPStub.reset() }
+        let client = makeStubClient()
+        let keychain = InMemoryKeychain()
+        let auth = Self.makeAuthSession(client: client, keychain: keychain)
+        let catalog = PlaylistCatalog(client: client)
+        let browser = WorksBrowserState(client: client, catalog: catalog)
+
+        #expect(auth.token == nil && !auth.isLoggedIn)
+
+        let playlistsGate = RequestGate()
+        var requestedPlaylistID: String?
+        HTTPStub.hold = { request in
+            request.request.url?.path.hasSuffix("get-playlists") == true ? playlistsGate.hold(request) : false
+        }
+        HTTPStub.respond = { request in
+            let url = request.url!
+            if url.path.hasSuffix("/auth/me") {
+                return (200, Self.loginJSON(token: "token-a"))
+            }
+            if url.path.hasSuffix("get-playlist-works") {
+                requestedPlaylistID = Self.queryItems(in: url)["id"]
+                return (200, Self.worksJSON(id: 101, title: "播放列表作品"))
+            }
+            return (200, Self.worksJSON(id: 1))
+        }
+
+        await browser.load(page: 1, token: auth.token, recommenderUUID: auth.recommenderUuid)
+        #expect(browser.page.works.map(\.id) == [1])
+
+        await auth.login(name: "demo", password: "secret")
+        #expect(auth.isLoggedIn && auth.token == "token-a")
+
+        browser.mode = .playlists
+        let reloadTask = Task {
+            await browser.reload(token: auth.token, recommenderUUID: auth.recommenderUuid)
+        }
+        try await waitUntil { playlistsGate.count == 1 }
+
+        catalog.syncToken(auth.token)
+
+        playlistsGate.finish { _ in Self.playlistsJSON(id: "p1", name: "睡前") }
+        await reloadTask.value
+
+        #expect(requestedPlaylistID == "p1")
+        #expect(catalog.playlists.map(\.id) == ["p1"])
+        #expect(catalog.selectedID == "p1")
+        #expect(browser.page.works.map(\.id) == [101])
+        #expect(!browser.page.isLoading)
+        #expect(browser.page.errorMessage == nil)
+        #expect(browser.summaryText == "睡前 · 1 个作品")
+    }
+
+    @Test func delayedTokenSyncAfterEnsureSelectionPreservesLoadedCatalog() async throws {
+        defer { HTTPStub.reset() }
+        let client = makeStubClient()
+        let keychain = InMemoryKeychain()
+        let auth = Self.makeAuthSession(client: client, keychain: keychain)
+        let catalog = PlaylistCatalog(client: client)
+        let browser = WorksBrowserState(client: client, catalog: catalog)
+
+        let worksGate = RequestGate()
+        HTTPStub.hold = { request in
+            request.request.url?.path.hasSuffix("get-playlist-works") == true ? worksGate.hold(request) : false
+        }
+        HTTPStub.respond = { request in
+            let path = request.url!.path
+            if path.hasSuffix("/auth/me") { return (200, Self.loginJSON(token: "token-a")) }
+            if path.hasSuffix("get-playlists") { return (200, Self.playlistsJSON(id: "p1", name: "睡前")) }
+            return (404, "{}")
+        }
+
+        await auth.login(name: "demo", password: "secret")
+        browser.mode = .playlists
+        let reloadTask = Task {
+            await browser.reload(token: auth.token, recommenderUUID: auth.recommenderUuid)
+        }
+        try await waitUntil { worksGate.count == 1 }
+
+        catalog.syncToken(auth.token)
+        #expect(catalog.playlists.map(\.id) == ["p1"])
+        #expect(catalog.selectedID == "p1")
+
+        worksGate.finish { _ in Self.worksJSON(id: 102, title: "已加载作品") }
+        await reloadTask.value
+
+        #expect(browser.page.works.map(\.id) == [102])
+        #expect(browser.page.errorMessage == nil)
+        #expect(browser.summaryText == "睡前 · 1 个作品")
+    }
+
+    @Test func accountSwitchInvalidatesOldAccountRequestsAndLoadsNewAccount() async throws {
+        defer { HTTPStub.reset() }
+        let client = makeStubClient()
+        let keychain = InMemoryKeychain()
+        let auth = Self.makeAuthSession(client: client, keychain: keychain)
+        let catalog = PlaylistCatalog(client: client)
+        let browser = WorksBrowserState(client: client, catalog: catalog)
+
+        HTTPStub.respond = { request in
+            let path = request.url!.path
+            if path.hasSuffix("/auth/me") { return (200, Self.loginJSON(token: "token-a", name: "alice")) }
+            if path.hasSuffix("get-playlists") { return (200, Self.playlistsJSON(id: "pA", name: "Alice 列表")) }
+            if path.hasSuffix("get-playlist-works") { return (200, Self.worksJSON(id: 10)) }
+            return (404, "{}")
+        }
+
+        await auth.login(name: "alice", password: "pw")
+        browser.mode = .playlists
+        await browser.reload(token: auth.token, recommenderUUID: auth.recommenderUuid)
+        #expect(catalog.selectedID == "pA" && browser.page.works.map(\.id) == [10])
+
+        let oldSaveGate = RequestGate()
+        let newPlaylistsGate = RequestGate()
+        var requestedPlaylistID: String?
+        HTTPStub.hold = { request in
+            let path = request.request.url?.path ?? ""
+            if path.hasSuffix("create-playlist") { return oldSaveGate.hold(request) }
+            if path.hasSuffix("get-playlists") { return newPlaylistsGate.hold(request) }
+            return false
+        }
+        HTTPStub.respond = { request in
+            let url = request.url!
+            if url.path.hasSuffix("/auth/me") { return (200, Self.loginJSON(token: "token-b", name: "bob")) }
+            if url.path.hasSuffix("get-playlist-works") {
+                requestedPlaylistID = Self.queryItems(in: url)["id"]
+                return (200, Self.worksJSON(id: 202, title: "Bob 作品"))
+            }
+            return (404, "{}")
+        }
+
+        let oldSaveTask = Task {
+            try await catalog.save(id: nil, name: "Alice 新建", privacy: 0, description: "", token: "token-a")
+        }
+        try await waitUntil { oldSaveGate.count == 1 }
+
+        await auth.login(name: "bob", password: "pw")
+        #expect(auth.token == "token-b")
+
+        let switchReloadTask = Task {
+            await browser.reload(token: auth.token, recommenderUUID: auth.recommenderUuid)
+        }
+        try await waitUntil { newPlaylistsGate.count == 1 }
+
+        catalog.syncToken(auth.token)
+
+        oldSaveGate.finish { _ in
+            #"{"id":"pA-new","name":"Alice 新建","privacy":0,"description":"","works_count":0}"#
+        }
+        do {
+            _ = try await oldSaveTask.value
+            Issue.record("Account switch must invalidate prior account's in-flight save")
+        } catch is CancellationError {}
+
+        newPlaylistsGate.finish { _ in Self.playlistsJSON(id: "pB", name: "Bob 列表") }
+        await switchReloadTask.value
+
+        #expect(requestedPlaylistID == "pB")
+        #expect(catalog.playlists.map(\.id) == ["pB"])
+        #expect(catalog.selectedID == "pB")
+        #expect(browser.page.works.map(\.id) == [202])
+        #expect(browser.page.errorMessage == nil)
+    }
+
+    @Test func logoutClearsCatalogInvalidatesInFlightLoadMoreAndNormalizesEmptyTokens() async throws {
+        defer { HTTPStub.reset() }
+        let client = makeStubClient()
+        let keychain = InMemoryKeychain()
+        let auth = Self.makeAuthSession(client: client, keychain: keychain)
+        let catalog = PlaylistCatalog(client: client)
+
+        HTTPStub.respond = { request in
+            let path = request.url!.path
+            if path.hasSuffix("/auth/me") { return (200, Self.loginJSON(token: "")) }
+            return (404, "{}")
+        }
+        await auth.login(name: "empty", password: "pw")
+        #expect(auth.token == nil && !auth.isLoggedIn)
+
+        HTTPStub.respond = { request in
+            let path = request.url!.path
+            if path.hasSuffix("/auth/me") { return (200, Self.loginJSON(token: "token-a")) }
+            if path.hasSuffix("get-playlists") {
+                return (200, Self.playlistsJSON(id: "p1", name: "第一页", currentPage: 1, pageSize: 1, totalCount: 2))
+            }
+            return (404, "{}")
+        }
+        await auth.login(name: "demo", password: "pw")
+        #expect(auth.token == "token-a" && auth.isLoggedIn)
+
+        let firstID = try await catalog.ensureSelection(token: "token-a")
+        #expect(firstID == "p1" && catalog.hasMore)
+
+        let loadMoreGate = RequestGate()
+        HTTPStub.hold = { request in
+            request.request.url?.path.hasSuffix("get-playlists") == true ? loadMoreGate.hold(request) : false
+        }
+        let loadMoreTask = Task {
+            try await catalog.loadMore(token: "token-a")
+        }
+        try await waitUntil { loadMoreGate.count == 1 }
+        #expect(catalog.isLoadingMore)
+
+        auth.logout()
+        #expect(auth.token == nil && !auth.isLoggedIn)
+        catalog.syncToken(auth.token)
+
+        #expect(catalog.playlists.isEmpty)
+        #expect(catalog.selectedID == nil)
+        #expect(!catalog.isLoadingMore)
+
+        loadMoreGate.finish { _ in
+            Self.playlistsJSON(id: "p2", name: "第二页", currentPage: 2, pageSize: 1, totalCount: 2)
+        }
+        do {
+            try await loadMoreTask.value
+            Issue.record("Logout must invalidate in-flight loadMore")
+        } catch is CancellationError {}
+        #expect(catalog.playlists.isEmpty)
+
+        HTTPStub.hold = nil
+        HTTPStub.respond = { _ in
+            (200, Self.playlistsJSON(id: "p-fresh", name: "重新登录列表"))
+        }
+        let reselected = try await catalog.ensureSelection(token: "token-a")
+        #expect(reselected == "p-fresh")
+
+        catalog.syncToken("")
+        #expect(catalog.playlists.isEmpty && catalog.selectedID == nil)
+    }
+
+    @Test func pagedStateSurfacesActiveCancellationErrorWhileIgnoringCancelledOrSupersededLoads() async throws {
+        let state = WorksPageState()
+        let work1 = try JSONDecoder().decode(
+            WorkSummary.self,
+            from: Data(#"{"id":1,"title":"旧作品","name":"circle","has_subtitle":true,"tags":[],"vas":[]}"#.utf8)
+        )
+        let work2 = try JSONDecoder().decode(
+            WorkSummary.self,
+            from: Data(#"{"id":2,"title":"新作品","name":"circle","has_subtitle":true,"tags":[],"vas":[]}"#.utf8)
+        )
+        let page1 = WorksResponse(works: [work1], pagination: WorksPagination(currentPage: 1, pageSize: 12, totalCount: 12))
+        let page2 = WorksResponse(works: [work2], pagination: WorksPagination(currentPage: 2, pageSize: 12, totalCount: 24))
+
+        await state.loadWorks(page: 1) { page1 }
+        #expect(state.works.map(\.id) == [1])
+
+        let applied = await state.loadWorks(page: 1, clearItemsOnFailure: true) {
+            throw CancellationError()
+        }
+        #expect(!applied)
+        #expect(!state.isLoading)
+        #expect(state.works.isEmpty)
+        #expect(state.pagination == nil)
+        #expect(state.errorMessage == "加载已中断，请重试")
+
+        await state.loadWorks(page: 1) { page1 }
+        var cancelledContinuation: CheckedContinuation<WorksResponse, Error>?
+        let cancelledTask = Task {
+            await state.loadWorks(page: 2, clearItemsOnFailure: true) {
+                try await withCheckedThrowingContinuation { cancelledContinuation = $0 }
+            }
+        }
+        while cancelledContinuation == nil { await Task.yield() }
+        cancelledTask.cancel()
+        cancelledContinuation?.resume(throwing: CancellationError())
+        let cancelledApplied = await cancelledTask.value
+        #expect(!cancelledApplied)
+        #expect(state.errorMessage == nil)
+        #expect(!state.isLoading)
+        #expect(state.works.map(\.id) == [1])
+
+        var supersededContinuation: CheckedContinuation<WorksResponse, Error>?
+        let supersededTask = Task {
+            await state.loadWorks(page: 1, clearItemsOnFailure: true) {
+                try await withCheckedThrowingContinuation { supersededContinuation = $0 }
+            }
+        }
+        while supersededContinuation == nil { await Task.yield() }
+        await state.loadWorks(page: 2) { page2 }
+        supersededContinuation?.resume(throwing: CancellationError())
+        let supersededApplied = await supersededTask.value
+        #expect(!supersededApplied)
+        #expect(state.works.map(\.id) == [2])
+        #expect(state.currentPage == 2)
+        #expect(state.errorMessage == nil)
+    }
+}

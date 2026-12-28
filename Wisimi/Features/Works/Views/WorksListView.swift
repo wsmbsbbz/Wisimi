@@ -141,7 +141,9 @@ struct WorksListView: View {
             }
             .transaction { $0.animation = nil }
         }
-        .onChange(of: auth.token) { catalog.reset() }
+        .onChange(of: auth.token) { _, newToken in
+            catalog.syncToken(newToken)
+        }
         .onChange(of: showsLocalLibrary) { _, isLocal in
             if isLocal {
                 isSearchFocused = false
@@ -236,8 +238,10 @@ struct WorksListView: View {
                 if auth.isLoggedIn {
                     Button("退出登录", role: .destructive) {
                         auth.logout()
+                        catalog.reset()
                         if browser.mode.requiresLogin {
                             browser.mode = .latest
+                            browser.page.reset()
                             Task { await reloadFromFirstPage() }
                         }
                     }

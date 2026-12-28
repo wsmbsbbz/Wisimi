@@ -67,13 +67,13 @@ final class PagedState<Item> {
                 currentPage = response.pagination.currentPage
                 didApply = true
             } catch {
-                guard requestID == id, !Task.isCancelled, !(error is CancellationError) else { return }
+                guard requestID == id, !Task.isCancelled else { return }
                 if clearItemsOnFailure {
                     items = []
                     pagination = nil
                     currentPage = 1
                 }
-                errorMessage = error.userFacingMessage
+                errorMessage = error is CancellationError ? "加载已中断，请重试" : error.userFacingMessage
             }
         }
         loadTask = task
