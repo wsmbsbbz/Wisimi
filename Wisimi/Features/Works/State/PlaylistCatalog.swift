@@ -10,7 +10,8 @@ final class PlaylistCatalog {
     private(set) var isLoadingMore = false
     var selectedID: String?
     private let client: ASMRClient
-    private var generation = UUID()
+    @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var ownerToken: String?
 
     init(client: ASMRClient) { self.client = client }
 
@@ -25,6 +26,7 @@ final class PlaylistCatalog {
 
     func reset() {
         generation = UUID()
+        ownerToken = nil
         playlists = []
         pagination = nil
         currentPage = 1
@@ -32,8 +34,15 @@ final class PlaylistCatalog {
         selectedID = nil
     }
 
+    func syncToken(_ token: String?) {
+        let normalized = Self.normalizedToken(token)
+        guard ownerToken != normalized else { return }
+        reset()
+        ownerToken = normalized
+    }
+
     func ensureSelection(token: String) async throws -> String {
-        let id = generation
+        let id = try beginOperation(token: token)
         if let selectedPlaylist { return selectedPlaylist.id }
         let response = try await client.fetchPlaylists(page: 1, token: token)
         try checkActive(id)
@@ -46,8 +55,8 @@ final class PlaylistCatalog {
     }
 
     func loadMore(token: String) async throws {
+        let id = try beginOperation(token: token)
         guard hasMore, !isLoadingMore else { return }
-        let id = generation
         let nextPage = currentPage + 1
         isLoadingMore = true
         defer {
@@ -65,7 +74,7 @@ final class PlaylistCatalog {
     }
 
     func save(id: String?, name: String, privacy: Int, description: String, token: String) async throws -> PlaylistSummary {
-        let generation = generation
+        let generation = try beginOperation(token: token)
         let playlist: PlaylistSummary
         if let id {
             playlist = try await client.updatePlaylistMetadata(id: id, name: name, privacy: privacy, description: description, token: token)
@@ -82,11 +91,28 @@ final class PlaylistCatalog {
     }
 
     func delete(id: String, token: String) async throws {
-        let generation = generation
+        let generation = try beginOperation(token: token)
         let deletedID = try await client.deletePlaylist(id: id, token: token)
         try checkActive(generation)
         playlists.removeAll { $0.id == deletedID }
         if selectedID == deletedID { selectedID = playlists.first?.id }
+    }
+
+    private static func normalizedToken(_ token: String?) -> String? {
+        token.flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    private func beginOperation(token: String) throws -> UUID {
+        try Task.checkCancellation()
+        guard let normalized = Self.normalizedToken(token) else {
+            throw CancellationError()
+        }
+        if let ownerToken {
+            guard ownerToken == normalized else { throw CancellationError() }
+        } else {
+            ownerToken = normalized
+        }
+        return generation
     }
 
     private func checkActive(_ id: UUID) throws {
