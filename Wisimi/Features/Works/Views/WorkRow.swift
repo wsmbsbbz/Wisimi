@@ -210,14 +210,20 @@ struct WorkRow: View {
     }
 }
 
-private struct CoverCornerBadge: View {
+struct CoverCornerBadge: View {
     let text: String
     var systemImage: String?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    static func backgroundColor(reduceTransparency: Bool) -> Color {
+        Color.black.opacity(reduceTransparency ? 1 : 0.68)
+    }
 
     var body: some View {
         HStack(spacing: 3) {
             if let systemImage {
                 Image(systemName: systemImage)
+                    .accessibilityHidden(true)
             }
             Text(text)
         }
@@ -226,14 +232,10 @@ private struct CoverCornerBadge: View {
         .lineLimit(1)
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .background {
-            ZStack {
-                Capsule()
-                    .fill(.ultraThinMaterial)
-                Capsule()
-                    .fill(Color.black.opacity(0.68))
-            }
-        }
+        .background(
+            Self.backgroundColor(reduceTransparency: reduceTransparency),
+            in: Capsule()
+        )
     }
 }
 
