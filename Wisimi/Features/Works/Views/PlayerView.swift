@@ -136,35 +136,43 @@ struct PlayerView: View {
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    Text("正在播放")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(Color.white.opacity(0.55))
-                    Text(player.circleName.isEmpty ? "播放器" : player.circleName)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(Color(RGBColor.foregroundLight))
-                        .lineLimit(1)
-                }
-                .accessibilityElement(children: .combine)
+                PlayerToolbarTitle(circleName: player.circleName)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     isShowingSubtitles.toggle()
                 } label: {
-                    Label(isShowingSubtitles ? "返回画面" : "字幕", systemImage: isShowingSubtitles ? "rectangle.on.rectangle" : "captions.bubble")
+                    Label(
+                        Self.subtitleToggleTitle(isShowingSubtitles: isShowingSubtitles),
+                        systemImage: Self.subtitleToggleIcon(isShowingSubtitles: isShowingSubtitles)
+                    )
                 }
-                .accessibilityIdentifier("player-subtitles")
+                .accessibilityIdentifier(ToolbarAccessibility.subtitlesIdentifier)
             }
             ToolbarItem(placement: .topBarTrailing) {
-                PlaybackOptionsMenu(player: player)
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button(action: openWorkDetail) {
-                    Label("作品详情", systemImage: "info.circle")
-                }
+                PlayerToolbarOptionsMenu(
+                    player: player,
+                    openWorkDetail: openWorkDetail,
+                    openAISettings: { isAISettingsPresented = true }
+                )
             }
         }
         .preferredColorScheme(.dark)
+    }
+
+    enum ToolbarAccessibility {
+        static let titleIdentifier = "player-toolbar-title"
+        static let subtitlesIdentifier = "player-subtitles"
+        static let optionsIdentifier = "player-options-menu"
+        static let optionsLabel = "播放选项"
+    }
+
+    static func subtitleToggleTitle(isShowingSubtitles: Bool) -> String {
+        isShowingSubtitles ? "返回画面" : "字幕"
+    }
+
+    static func subtitleToggleIcon(isShowingSubtitles: Bool) -> String {
+        isShowingSubtitles ? "rectangle.on.rectangle" : "captions.bubble"
     }
 
     private func handleNarrationButtonTap() {
@@ -205,5 +213,93 @@ struct PlayerView: View {
             isBatchMode: false,
             forcedMode: forcedMode
         )
+    }
+}
+
+struct PlayerToolbarTitle: View {
+    let circleName: String
+
+    var displayTitle: String {
+        let trimmed = circleName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "播放器" : trimmed
+    }
+
+    var body: some View {
+        VStack(spacing: 1) {
+            Text("正在播放")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(Color.white.opacity(0.55))
+                .lineLimit(1)
+            Text(displayTitle)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color(RGBColor.foregroundLight))
+                .lineLimit(1)
+                .allowsTightening(true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier(PlayerView.ToolbarAccessibility.titleIdentifier)
+    }
+}
+
+struct PlayerToolbarOptionsMenu: View {
+    let player: WorkAudioPlayer
+    let openWorkDetail: () -> Void
+    let openAISettings: () -> Void
+
+    var body: some View {
+        Menu {
+            Section("循环模式") {
+                ForEach(PlaybackRepeatMode.allCases) { mode in
+                    Button {
+                        player.setRepeatMode(mode)
+                    } label: {
+                        if player.repeatMode == mode {
+                            Label(mode.displayName, systemImage: "checkmark")
+                        } else {
+                            Label(mode.displayName, systemImage: mode.systemImageName)
+                        }
+                    }
+                }
+            }
+            .disabled(player.currentTrack == nil)
+
+            Section("睡眠定时器") {
+                ForEach([15, 30, 60], id: \.self) { minutes in
+                    Button("\(minutes) 分钟后停止") {
+                        player.setSleepTimer(.deadline(.now.addingTimeInterval(Double(minutes) * 60)))
+                    }
+                }
+                Button("本曲结束时停止") { player.setSleepTimer(.endOfTrack) }
+                if player.sleepTimer != .off {
+                    Button("取消定时", role: .destructive) { player.setSleepTimer(.off) }
+                }
+            }
+            .disabled(player.currentTrack == nil)
+
+            Section {
+                Button("作品详情", systemImage: "info.circle", action: openWorkDetail)
+                Button("AI 设置", systemImage: "sparkles", action: openAISettings)
+            }
+        } label: {
+            Image(systemName: Self.iconName(repeatMode: player.repeatMode, sleepTimer: player.sleepTimer))
+        }
+        .accessibilityLabel(PlayerView.ToolbarAccessibility.optionsLabel)
+        .accessibilityValue(Self.accessibilityStatus(repeatMode: player.repeatMode, sleepTimer: player.sleepTimer))
+        .accessibilityIdentifier(PlayerView.ToolbarAccessibility.optionsIdentifier)
+    }
+
+    static func iconName(repeatMode: PlaybackRepeatMode, sleepTimer: SleepTimer) -> String {
+        if sleepTimer != .off { return "moon.zzz.fill" }
+        if repeatMode == .singleTrack { return "repeat.1" }
+        return "ellipsis"
+    }
+
+    static func accessibilityStatus(repeatMode: PlaybackRepeatMode, sleepTimer: SleepTimer) -> String {
+        let timerDescription = switch sleepTimer {
+        case .off: "未定时"
+        case .endOfTrack: "本曲结束时停止"
+        case .deadline(let deadline): "将在 \(deadline.formatted(date: .omitted, time: .shortened)) 停止"
+        }
+        return "\(repeatMode.displayName)，\(timerDescription)"
     }
 }
