@@ -164,7 +164,7 @@ struct SubtitleListView: View {
                         job: job,
                         preview: matchingPreview,
                         isDisplayingPreview: player.isDisplayingActivePreview && matchingPreview != nil,
-                        position: player.position,
+                        player: player,
                         palette: palette,
                         onPause: { aiSubtitles.pause(jobID: job.id) },
                         onResume: { aiSubtitles.resume(jobID: job.id) },
@@ -198,7 +198,7 @@ struct SubtitleListView: View {
 
                                 if let job = localTrackJob, player.isDisplayingActivePreview,
                                    let preview = player.activeSubtitlePreview, preview.jobID == job.id {
-                                    SubtitleFrontierFooterRow(job: job, preview: preview, position: player.position)
+                                    SubtitleFrontierFooterRow(job: job, preview: preview, player: player)
                                 }
                             }
                             .padding(.top, 24)

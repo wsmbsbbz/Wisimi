@@ -163,7 +163,7 @@ struct WorkDetail: Codable {
     }
 }
 
-nonisolated struct NameItem: Codable, Identifiable, Sendable {
+nonisolated struct NameItem: Equatable, Codable, Identifiable, Sendable {
     let id: FlexibleID
     let name: String
 }

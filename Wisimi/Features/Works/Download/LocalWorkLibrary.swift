@@ -17,6 +17,8 @@ actor LocalWorkLibrary {
     let dlsiteClient: any DLsiteMetadataFetching
     let files = FileManager.default
     private var isPrepared = false
+    private nonisolated let diskRevision = OSAllocatedUnfairLock(initialState: 0)
+    private var loadedRevision = 0
     var catalog: [LocalWorkEntry]?
     private var unreadableCount = 0
 
@@ -30,7 +32,7 @@ actor LocalWorkLibrary {
 
     func page(_ number: Int, pageSize: Int, refresh: Bool) throws -> WorkCatalogPage {
         precondition(pageSize > 0)
-        if refresh || catalog == nil { try loadCatalog() }
+        try loadCatalogIfNeeded(refresh: refresh)
         let entries = catalog ?? []
         let pageCount = entries.isEmpty ? 1 : (entries.count - 1) / pageSize + 1
         let currentPage = min(max(number, 1), pageCount)
@@ -46,7 +48,7 @@ actor LocalWorkLibrary {
     }
 
     func workTitles(for ids: Set<UUID>) throws -> [UUID: String] {
-        if catalog == nil { try loadCatalog() }
+        try loadCatalogIfNeeded()
         var titles: [UUID: String] = [:]
         for entry in catalog ?? [] where ids.contains(entry.id) {
             titles[entry.id] = entry.title
@@ -54,11 +56,13 @@ actor LocalWorkLibrary {
         return titles
     }
 
-    func invalidateCatalog() {
-        catalog = nil
+    nonisolated func invalidateCatalog() {
+        diskRevision.withLock { $0 &+= 1 }
     }
 
-    func loadCatalog() throws {
+    func loadCatalogIfNeeded(refresh: Bool = false) throws {
+        let revision = diskRevision.withLock { $0 }
+        guard refresh || catalog == nil || revision != loadedRevision else { return }
         try prepareDirectory()
         let folders = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
         var entries: [LocalWorkEntry] = []
@@ -77,6 +81,7 @@ actor LocalWorkLibrary {
         }
         catalog = entries.sorted(by: Self.newestFirst)
         unreadableCount = failed
+        loadedRevision = revision
     }
 
     private nonisolated static func newestFirst(_ first: LocalWorkEntry, _ second: LocalWorkEntry) -> Bool {

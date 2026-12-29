@@ -6,7 +6,7 @@ struct PagedResponse<Item> {
     let pagination: WorksPagination
 }
 
-typealias WorksPageState = PagedState<WorkSummary>
+typealias WorksPageState = PagedState<WorkPresentation>
 
 @MainActor
 @Observable
@@ -87,8 +87,8 @@ final class PagedState<Item> {
     }
 }
 
-extension PagedState where Item == WorkSummary {
-    var works: [WorkSummary] { items }
+extension PagedState where Item == WorkPresentation {
+    var works: [WorkPresentation] { items }
 
     @discardableResult
     func loadWorks(
@@ -98,7 +98,7 @@ extension PagedState where Item == WorkSummary {
     ) async -> Bool {
         await load(page: page, clearItemsOnFailure: clearItemsOnFailure) {
             let response = try await operation()
-            return PagedResponse(items: response.works, pagination: response.pagination)
+            return PagedResponse(items: response.works.map(\.presentation), pagination: response.pagination)
         }
     }
 }

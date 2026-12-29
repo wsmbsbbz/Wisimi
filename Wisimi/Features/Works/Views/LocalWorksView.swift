@@ -2,6 +2,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WisimiCore
 
+private struct LocalCatalogRevision: Equatable {
+    let downloads: Int
+    let subtitles: Int
+    var local: Int = 0
+    var metadata: Int = 0
+}
+
 struct LocalWorksView: View {
     let library: LocalWorkLibrary
     let refreshID: Int?
@@ -25,14 +32,18 @@ struct LocalWorksView: View {
 
     @State private var queuedWorkID: UUID?
 
+    @State private var metadataRevision = 0
+    @State private var appliedRevision: LocalCatalogRevision?
+
     var body: some View {
-        let globalSummary = DownloadSummary(entries: downloads.entries)
-        let aiSummary = aiSubtitles.summary()
+        let revision = refreshID.map {
+            LocalCatalogRevision(downloads: downloads.catalogRevision, subtitles: aiSubtitles.revision, local: $0, metadata: metadataRevision)
+        }
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 storageSummary
 
-                if let importStatus {
+                if refreshID != nil, let importStatus {
                     HStack {
                         ProgressView(importStatus)
                         Spacer()
@@ -41,25 +52,9 @@ struct LocalWorksView: View {
                     }
                 }
 
-                if globalSummary.hasUnfinished {
-                    LocalDownloadStatusCard(summary: globalSummary, downloads: downloads)
-                }
-
-                if aiSummary.hasVisibleActivity {
-                    AISubtitleCompactBanner(summary: aiSummary, store: aiSubtitles) {
+                if refreshID != nil {
+                    LocalLibraryActivity(downloads: downloads, aiSubtitles: aiSubtitles) {
                         isShowingAIQueueSheet = true
-                    }
-                }
-
-                if let aiNotice = aiSubtitles.noticeMessage {
-                    DismissibleNoticeCard(message: aiNotice, autoDismissSeconds: 4) {
-                        aiSubtitles.noticeMessage = nil
-                    }
-                }
-
-                if let downloadMessage = downloads.message {
-                    DismissibleNoticeCard(message: downloadMessage, isError: true) {
-                        downloads.message = nil
                     }
                 }
 
@@ -73,7 +68,7 @@ struct LocalWorksView: View {
                     works: pageState.items,
                     pagination: pageState.pagination,
                     currentPage: pageState.currentPage,
-                    isLoading: pageState.isLoading || (pageState.pagination == nil && pageState.errorMessage == nil),
+                    isLoading: refreshID != nil && (pageState.isLoading || (pageState.pagination == nil && pageState.errorMessage == nil)),
                     errorMessage: pageState.errorMessage,
                     loadingTitle: "读取本地作品…",
                     onRetry: { await load(pageState.requestedPage, refresh: true) },
@@ -89,7 +84,6 @@ struct LocalWorksView: View {
                         }
                     }
                 )
-                .id(pageState.currentPage)
             }
             .padding(16)
             .background {
@@ -98,17 +92,11 @@ struct LocalWorksView: View {
         }
         .miniPlayerScrollInset()
         .scrollPosition($scrollPosition)
-        .task(id: refreshID) {
-            if refreshID != nil {
-                await load(pageState.currentPage, refresh: pageState.pagination != nil)
-                triggerPendingDLsiteSync()
-            }
-        }
-        .onChange(of: downloads.catalogRevision) {
-            Task { await load(pageState.currentPage, refresh: true) }
-        }
-        .onChange(of: aiSubtitles.revision) {
-            Task { await load(pageState.currentPage, refresh: true) }
+        .task(id: revision) {
+            guard let revision, revision != appliedRevision else { return }
+            guard await load(pageState.currentPage), !Task.isCancelled else { return }
+            if appliedRevision == nil { triggerPendingDLsiteSync() }
+            appliedRevision = revision
         }
         .refreshable {
             await load(pageState.currentPage, refresh: true)
@@ -170,19 +158,21 @@ struct LocalWorksView: View {
         }
     }
 
-    private func load(_ number: Int, refresh: Bool = false, scrollToTop: Bool = false) async {
+    @discardableResult
+    private func load(_ number: Int, refresh: Bool = false, scrollToTop: Bool = false) async -> Bool {
         var loadedResult: WorkCatalogPage?
         let didApply = await pageState.load(page: number) {
             let result = try await library.page(number, pageSize: 12, refresh: refresh)
             loadedResult = result
             return PagedResponse(items: result.works, pagination: result.pagination)
         }
-        guard didApply, let loadedResult else { return }
+        guard didApply, let loadedResult else { return false }
         unreadableCount = loadedResult.unreadableCount
         totalBytes = loadedResult.totalBytes
         if scrollToTop || pageState.currentPage != number {
             scrollPosition.scrollTo(edge: .top)
         }
+        return true
     }
 
     private func inspectSelection(_ result: Result<URL, Error>) {
@@ -210,7 +200,7 @@ struct LocalWorksView: View {
             defer { syncTask = nil }
             let updated = await library.syncPendingDLsiteMetadataIfNeeded()
             guard updated, !Task.isCancelled else { return }
-            await load(pageState.currentPage)
+            metadataRevision += 1
         }
     }
 
@@ -247,6 +237,7 @@ struct LocalWorkDetailView: View {
     @State private var deleteError: String?
     @State private var confirmsRemoval = false
     @State private var isRemoving = false
+    @State private var appliedRevision: LocalCatalogRevision?
     @State private var pendingEntriesDeletion: [DownloadEntry] = []
     @State private var subtitleSheetContext: AISubtitleSheetContext?
     @State private var isShowingAIQueueSheet = false
@@ -256,6 +247,7 @@ struct LocalWorkDetailView: View {
     }
 
     var body: some View {
+        let revision = isRemoving ? nil : LocalCatalogRevision(downloads: downloads.catalogRevision, subtitles: aiSubtitles.revision)
         Group {
             if let loaded {
                 ScrollView {
@@ -400,9 +392,19 @@ struct LocalWorkDetailView: View {
         } message: {
             Text(deleteError ?? "")
         }
-        .task {
-            await aiSubtitles.loadRecordsIfNeeded(for: id)
-            if loaded == nil { await load() }
+        .task(id: revision) {
+            guard let revision, revision != appliedRevision else { return }
+            if appliedRevision?.subtitles != revision.subtitles {
+                await aiSubtitles.loadRecordsIfNeeded(for: id)
+                guard !Task.isCancelled else { return }
+            }
+            if loaded == nil {
+                await load()
+            } else {
+                await reloadPreservingPath()
+            }
+            guard !Task.isCancelled else { return }
+            appliedRevision = revision
             #if DEBUG
             if ProcessInfo.processInfo.environment["WISIMI_DEBUG_SCREEN"] == "ai-subtitle-sheet",
                let loaded,
@@ -413,17 +415,6 @@ struct LocalWorkDetailView: View {
         }
         .task(id: loaded?.work.coverURL) {
             paletteStore.loadPalette(for: loaded?.work.coverURL)
-        }
-        .onChange(of: downloads.catalogRevision) {
-            guard loaded != nil, !isRemoving else { return }
-            Task { await reloadPreservingPath() }
-        }
-        .onChange(of: aiSubtitles.revision) {
-            guard loaded != nil, !isRemoving else { return }
-            Task {
-                await aiSubtitles.loadRecordsIfNeeded(for: id)
-                await reloadPreservingPath()
-            }
         }
         .sheet(item: $subtitleSheetContext) { context in
             AISubtitleSheet(context: context, store: aiSubtitles)
@@ -501,7 +492,9 @@ struct LocalWorkDetailView: View {
     }
 
     private func deleteEntries(_ entries: [DownloadEntry]) async {
-        guard !entries.isEmpty else { return }
+        guard !entries.isEmpty, !isRemoving else { return }
+        isRemoving = true
+        defer { isRemoving = false }
         downloads.message = nil
         let removedIDs = downloads.remove(Set(entries.map(\.id)))
         if let error = downloads.message {
@@ -528,9 +521,6 @@ struct LocalWorkDetailView: View {
             } catch {
                 deleteError = error.userFacingMessage
             }
-        } else {
-            await source.library.refreshSubtitleAvailability(for: id)
-            await reloadPreservingPath()
         }
     }
 

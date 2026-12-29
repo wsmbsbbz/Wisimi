@@ -37,14 +37,29 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
     static let shared = DownloadStore()
     nonisolated static let sessionIdentifier = "com.wisimi.file-downloads"
 
-    var entries: [DownloadEntry] = []
+    @ObservationIgnored private var storedEntries: [DownloadEntry] = []
+    private var queueRevision = 0
+    private var byteRevision = 0
+
+    var entries: [DownloadEntry] {
+        get {
+            _ = queueRevision
+            _ = byteRevision
+            return storedEntries
+        }
+        _modify {
+            defer { queueRevision &+= 1 }
+            yield &storedEntries
+        }
+    }
+
     var works: [DownloadedWork] = []
     var isReady = false
     var catalogRevision = 0
     var message: String?
 
     @ObservationIgnored var backgroundCompletion: (() -> Void)?
-    @ObservationIgnored var lastProgressUpdate: [UUID: TimeInterval] = [:]
+    nonisolated let progressThrottle = DownloadProgressThrottle()
     @ObservationIgnored var tasks: [UUID: URLSessionDownloadTask] = [:]
     @ObservationIgnored var coverTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored var session: URLSession!
@@ -136,10 +151,8 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
     func savedWork(localWorkID: UUID) -> DownloadedWork? { works.first { $0.localWorkID == localWorkID } }
 
     func notifyCatalogChanged() {
+        library?.invalidateCatalog()
         catalogRevision += 1
-        if let library {
-            Task { await library.invalidateCatalog() }
-        }
     }
 
     @discardableResult
@@ -308,7 +321,7 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
                     pruneEmptyParentDirectories(startingAt: url.deletingLastPathComponent(), stopAt: filesDirectory(for: entry.localWorkID))
                 }
                 tasks.removeValue(forKey: entry.id)?.cancel()
-                lastProgressUpdate.removeValue(forKey: entry.id)
+                progressThrottle.reset(entry.id)
                 removed.insert(entry.id)
                 touchedWorkIDs.insert(entry.workID)
             } catch {
@@ -388,7 +401,7 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
         }
         for entry in matching {
             tasks.removeValue(forKey: entry.id)?.cancel()
-            lastProgressUpdate.removeValue(forKey: entry.id)
+            progressThrottle.reset(entry.id)
         }
         coverTasks.removeValue(forKey: localWorkID)?.cancel()
         entries.removeAll { $0.localWorkID == localWorkID }
@@ -488,6 +501,23 @@ final class DownloadStore: NSObject, URLSessionDownloadDelegate {
             added.append(entry)
         }
         return added
+    }
+}
+
+extension DownloadStore {
+    func cardBadge(forLocalWork id: UUID) -> (text: String, symbol: String)? {
+        _ = queueRevision
+        let summary = DownloadSummary(entries: storedEntries.filter { $0.localWorkID == id })
+        guard let text = summary.cardBadgeText else { return nil }
+        return (text, summary.cardBadgeSymbol)
+    }
+
+    func applyProgress(_ id: UUID, received: Int64, expected: Int64) {
+        guard let index = storedEntries.firstIndex(where: { $0.id == id }),
+              storedEntries[index].state == .downloading || storedEntries[index].state == .paused else { return }
+        storedEntries[index].received = received
+        if expected > 0 { storedEntries[index].expected = expected }
+        byteRevision &+= 1
     }
 }
 

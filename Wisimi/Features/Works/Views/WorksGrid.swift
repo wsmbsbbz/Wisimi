@@ -116,7 +116,7 @@ struct MasonryGrid: View {
     }
 }
 
-private struct WorkContextPreviewCard: View {
+struct WorkContextPreviewCard: View {
     private let previewWidth: CGFloat = 320
     private let contentPadding: CGFloat = 14
 
@@ -183,8 +183,7 @@ private struct WorkContextPreviewCard: View {
                 .font(.headline.weight(.semibold))
                 .foregroundStyle(.primary)
                 .multilineTextAlignment(.leading)
-                .lineLimit(4)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             if hasMetaRow {
@@ -192,32 +191,37 @@ private struct WorkContextPreviewCard: View {
             }
 
             if hasChips {
-                ChipFlowLayout(spacing: 6) {
-                    ForEach(voiceActors.prefix(4)) { actor in
-                        VoiceActorChip(text: actor.name)
+                VStack(alignment: .leading, spacing: 6) {
+                    if !voiceActors.isEmpty {
+                        chipRow(voiceActors) { VoiceActorChip(text: $0) }
                     }
-                    if voiceActors.count > 4 {
-                        VoiceActorChip(text: "+\(voiceActors.count - 4)")
-                    }
-
                     if let circleName {
                         CircleChip(text: circleName)
                     }
-
-                    ForEach(tags.prefix(10)) { tag in
-                        TagChip(text: tag.name)
-                    }
-                    if tags.count > 10 {
-                        TagChip(text: "+\(tags.count - 10)")
+                    if !tags.isEmpty {
+                        chipRow(tags) { TagChip(text: $0) }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(contentPadding)
         .frame(width: previewWidth, alignment: .leading)
+        .frame(maxHeight: previewWidth * 1.5)
         .fixedSize(horizontal: false, vertical: true)
-        .background(.regularMaterial)
+        .background(Color(.systemBackground))
+    }
+
+    private func chipRow<Chip: View>(_ items: [NameItem], chip: @escaping (String) -> Chip) -> some View {
+        let visible = items.prefix(2)
+        return HStack(spacing: 6) {
+            ForEach(visible) { item in
+                chip(item.name)
+            }
+            if items.count > visible.count {
+                chip("+\(items.count - visible.count)")
+                    .fixedSize()
+            }
+        }
     }
 
     private var metaRow: some View {
@@ -252,7 +256,7 @@ private struct WorkContextPreviewCard: View {
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(.thinMaterial, in: .capsule)
+                .background(Color(.secondarySystemBackground), in: .capsule)
                 .overlay {
                     Capsule()
                         .stroke(.quaternary, lineWidth: 1)

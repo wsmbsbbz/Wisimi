@@ -221,7 +221,67 @@ final class LocalCoverImageLoader {
     }
 }
 
+@MainActor
+final class RemoteCoverCache {
+    private let images = NSCache<NSURL, UIImage>()
+
+    init() {
+        images.totalCostLimit = 48 * 1024 * 1024
+        images.countLimit = 64
+    }
+
+    func image(for url: URL) -> UIImage? {
+        images.object(forKey: url as NSURL)
+    }
+
+    private struct Request {
+        let task: Task<UIImage?, Error>
+        var consumers: Set<UUID> = []
+    }
+
+    private var pending: [URL: Request] = [:]
+
+    func load(_ url: URL, decode: @escaping @MainActor () async throws -> UIImage?) async throws -> UIImage? {
+        try Task.checkCancellation()
+        if let cached = image(for: url) { return cached }
+        let consumer = UUID()
+        var request = pending[url] ?? Request(task: Task { try await decode() })
+        request.consumers.insert(consumer)
+        pending[url] = request
+        defer { release(consumer, for: url) }
+
+        let image = try await withTaskCancellationHandler {
+            try await request.task.value
+        } onCancel: {
+            Task { @MainActor in self.release(consumer, for: url) }
+        }
+        try Task.checkCancellation()
+        guard let image, let pixels = image.cgImage else { return nil }
+        images.setObject(image, forKey: url as NSURL, cost: pixels.bytesPerRow * pixels.height)
+        return image
+    }
+
+    private func release(_ consumer: UUID, for url: URL) {
+        guard pending[url]?.consumers.remove(consumer) != nil, pending[url]?.consumers.isEmpty == true else { return }
+        pending.removeValue(forKey: url)?.task.cancel()
+    }
+}
+
+private struct RemoteCoverCacheKey: EnvironmentKey {
+    static let defaultValue = RemoteCoverCache()
+}
+
+extension EnvironmentValues {
+    var remoteCoverCache: RemoteCoverCache {
+        get { self[RemoteCoverCacheKey.self] }
+        set { self[RemoteCoverCacheKey.self] = newValue }
+    }
+}
+
 struct CoverImage: View {
+    @Environment(\.remoteCoverCache) private var remoteCache
+    private static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "RemoteCover")
+
     enum ContentMode {
         case fill
         case fit
@@ -240,6 +300,7 @@ struct CoverImage: View {
 
     @Environment(\.displayScale) private var displayScale
     @State private var localLoader = LocalCoverImageLoader()
+    @State private var remoteResult: (url: URL, image: UIImage?)?
 
     private var localLoadKey: LocalLoadKey? {
         guard let url, url.isFileURL else { return nil }
@@ -254,13 +315,8 @@ struct CoverImage: View {
             if let url, url.isFileURL {
                 localCoverContent(for: url)
             } else if let url {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image): artwork(image)
-                    case .failure: placeholder
-                    default: ProgressView()
-                    }
-                }
+                remoteCoverContent(for: url)
+                    .task(id: url) { await loadRemoteCover(url) }
             } else {
                 placeholder
             }
@@ -282,6 +338,41 @@ struct CoverImage: View {
         .background(.quaternary)
         .clipShape(.rect(cornerRadius: cornerRadius))
         .clipped()
+    }
+
+    @ViewBuilder
+    private func remoteCoverContent(for url: URL) -> some View {
+        if let remoteResult, remoteResult.url == url, let image = remoteResult.image {
+            artwork(Image(uiImage: image))
+        } else if let image = remoteCache.image(for: url) {
+            artwork(Image(uiImage: image))
+        } else if remoteResult?.url == url {
+            placeholder
+        } else {
+            ProgressView()
+        }
+    }
+
+    private func loadRemoteCover(_ url: URL) async {
+        let image: UIImage?
+        let scale = displayScale
+        do {
+            image = try await remoteCache.load(url) {
+                try await LocalCoverImageLoader.loadDownsampledImage(
+                    from: url,
+                    maxPixelSize: LocalCoverImageLoader.targetMaxPixelSize(for: nil, displayScale: scale),
+                    scale: scale
+                )
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            Self.logger.warning("Remote cover load failed: \(error.localizedDescription, privacy: .private)")
+            image = nil
+        }
+        guard !Task.isCancelled else { return }
+        remoteResult = (url, image)
     }
 
     @ViewBuilder

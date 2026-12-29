@@ -214,7 +214,7 @@ struct PlaylistLoginRaceTests {
         }
 
         await browser.load(page: 1, token: auth.token, recommenderUUID: auth.recommenderUuid)
-        #expect(browser.page.works.map(\.id) == [1])
+        #expect(browser.page.works.map(\.id) == [.asmrOne(1)])
 
         await auth.login(name: "demo", password: "secret")
         #expect(auth.isLoggedIn && auth.token == "token-a")
@@ -233,7 +233,7 @@ struct PlaylistLoginRaceTests {
         #expect(requestedPlaylistID == "p1")
         #expect(catalog.playlists.map(\.id) == ["p1"])
         #expect(catalog.selectedID == "p1")
-        #expect(browser.page.works.map(\.id) == [101])
+        #expect(browser.page.works.map(\.id) == [.asmrOne(101)])
         #expect(!browser.page.isLoading)
         #expect(browser.page.errorMessage == nil)
         #expect(browser.summaryText == "睡前 · 1 个作品")
@@ -272,7 +272,7 @@ struct PlaylistLoginRaceTests {
         worksGate.finish { _ in Self.worksJSON(id: 102, title: "已加载作品") }
         await reloadTask.value
 
-        #expect(browser.page.works.map(\.id) == [102])
+        #expect(browser.page.works.map(\.id) == [.asmrOne(102)])
         #expect(browser.page.errorMessage == nil)
         #expect(browser.summaryText == "睡前 · 1 个作品")
     }
@@ -296,7 +296,7 @@ struct PlaylistLoginRaceTests {
         await auth.login(name: "alice", password: "pw")
         browser.mode = .playlists
         await browser.reload(token: auth.token, recommenderUUID: auth.recommenderUuid)
-        #expect(catalog.selectedID == "pA" && browser.page.works.map(\.id) == [10])
+        #expect(catalog.selectedID == "pA" && browser.page.works.map(\.id) == [.asmrOne(10)])
 
         let oldSaveGate = IsolatedPlaylistRequestGate()
         let newPlaylistsGate = IsolatedPlaylistRequestGate()
@@ -347,7 +347,7 @@ struct PlaylistLoginRaceTests {
         #expect(requestedPlaylistID == "pB")
         #expect(catalog.playlists.map(\.id) == ["pB"])
         #expect(catalog.selectedID == "pB")
-        #expect(browser.page.works.map(\.id) == [202])
+        #expect(browser.page.works.map(\.id) == [.asmrOne(202)])
         #expect(browser.page.errorMessage == nil)
     }
 
@@ -432,7 +432,7 @@ struct PlaylistLoginRaceTests {
         let page2 = WorksResponse(works: [work2], pagination: WorksPagination(currentPage: 2, pageSize: 12, totalCount: 24))
 
         await state.loadWorks(page: 1) { page1 }
-        #expect(state.works.map(\.id) == [1])
+        #expect(state.works.map(\.id) == [.asmrOne(1)])
 
         let applied = await state.loadWorks(page: 1, clearItemsOnFailure: true) {
             throw CancellationError()
@@ -457,7 +457,7 @@ struct PlaylistLoginRaceTests {
         #expect(!cancelledApplied)
         #expect(state.errorMessage == nil)
         #expect(!state.isLoading)
-        #expect(state.works.map(\.id) == [1])
+        #expect(state.works.map(\.id) == [.asmrOne(1)])
 
         var supersededContinuation: CheckedContinuation<WorksResponse, Error>?
         let supersededTask = Task {
@@ -470,7 +470,7 @@ struct PlaylistLoginRaceTests {
         supersededContinuation?.resume(throwing: CancellationError())
         let supersededApplied = await supersededTask.value
         #expect(!supersededApplied)
-        #expect(state.works.map(\.id) == [2])
+        #expect(state.works.map(\.id) == [.asmrOne(2)])
         #expect(state.currentPage == 2)
         #expect(state.errorMessage == nil)
 
@@ -487,7 +487,7 @@ struct PlaylistLoginRaceTests {
         #expect(!preCancelledInvoked)
         #expect(!state.isLoading)
         #expect(state.errorMessage == nil)
-        #expect(state.works.map(\.id) == [2])
+        #expect(state.works.map(\.id) == [.asmrOne(2)])
     }
 
     @Test func cancelledAndStaleTokenCallersCannotHijackOwnerTokenOrFailActiveLoad() async throws {
@@ -570,7 +570,7 @@ struct PlaylistLoginRaceTests {
 
         #expect(catalog.playlists.map(\.id) == ["pB"])
         #expect(catalog.selectedID == "pB")
-        #expect(browser.page.works.map(\.id) == [303])
+        #expect(browser.page.works.map(\.id) == [.asmrOne(303)])
         #expect(!browser.page.isLoading)
         #expect(browser.page.errorMessage == nil)
         #expect(browser.summaryText == "Bob 列表 · 1 个作品")

@@ -7,7 +7,7 @@ final class SimilarWorksState {
     let workID: Int
     let page = WorksPageState()
     var isExpanded = false
-    private(set) var previewWorks: [WorkSummary] = []
+    private(set) var previewWorks: [WorkPresentation] = []
     private(set) var isRetrying = false
     private let client: ASMRClient
 
@@ -20,7 +20,7 @@ final class SimilarWorksState {
         !previewWorks.isEmpty || page.errorMessage != nil || isRetrying
     }
 
-    var displayedWorks: [WorkSummary] { isExpanded ? page.works : previewWorks }
+    var displayedWorks: [WorkPresentation] { isExpanded ? page.works : previewWorks }
 
     func loadIfNeeded() async {
         guard page.pagination == nil, page.errorMessage == nil, !page.isLoading else { return }

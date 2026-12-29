@@ -301,7 +301,6 @@ struct LocalDownloadStatusCard: View {
 private struct IndeterminateMiniProgressBar: View {
     var tint: Color = .accentColor
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isAnimating = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -312,26 +311,23 @@ private struct IndeterminateMiniProgressBar: View {
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(Color.primary.opacity(0.10))
-                Capsule()
-                    .fill(tint.opacity(reduceMotion ? 0.55 : 0.85))
-                    .frame(width: reduceMotion ? trackWidth * 0.45 : segmentWidth)
-                    .offset(x: reduceMotion ? 0 : (isAnimating ? travel : 0))
-                    .animation(
-                        reduceMotion ? nil : .easeInOut(duration: 1.1).repeatForever(autoreverses: true),
-                        value: isAnimating
-                    )
+                if reduceMotion || travel == 0 {
+                    Capsule()
+                        .fill(tint.opacity(0.55))
+                        .frame(width: trackWidth * 0.45)
+                } else {
+                    Capsule()
+                        .fill(tint.opacity(0.85))
+                        .frame(width: segmentWidth)
+                        .phaseAnimator([false, true]) { segment, atEnd in
+                            segment.offset(x: atEnd ? travel : 0)
+                        } animation: { _ in
+                            .easeInOut(duration: 1.1)
+                        }
+                }
             }
         }
         .frame(height: 3)
         .clipShape(.capsule)
-        .onAppear {
-            isAnimating = !reduceMotion
-        }
-        .onChange(of: reduceMotion) { _, shouldReduce in
-            isAnimating = !shouldReduce
-        }
-        .onDisappear {
-            isAnimating = false
-        }
     }
 }
