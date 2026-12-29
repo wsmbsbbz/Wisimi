@@ -177,8 +177,90 @@ struct DownloadQueueCoreTests {
                 } else {
                     Issue.record("Expected non-nil aggregateProgress when all items have expected > 0")
                 }
+
+                let activeWorkIDs = DownloadQueueCore.unfinishedWorkIDs(in: items)
+                let expectedActiveWorkIDs = Set(items.filter { $0.state != .completed }.map(\.localWorkID))
+                #expect(activeWorkIDs == expectedActiveWorkIDs)
+
+                let unfinishedAggregate = DownloadQueueCore.unfinishedProgress(for: items)
+                let activeItems = items.filter { $0.state != .completed }
+                if activeWorkIDs.isEmpty || activeItems.contains(where: { $0.expected <= 0 }) {
+                    #expect(unfinishedAggregate == nil)
+                } else if let unfinishedAggregate {
+                    #expect(unfinishedAggregate >= 0 && unfinishedAggregate <= 1)
+                } else {
+                    Issue.record("Expected non-nil unfinishedProgress when all unfinished items have expected > 0")
+                }
             }
         }
+    }
+
+    @Test
+    func unfinishedProgressExcludesHistoricalCompletedWorks() {
+        let historicalWorkA = UUID()
+        let historicalWorkB = UUID()
+        let activeWorkA = UUID()
+        let activeWorkB = UUID()
+        let fiveGB: Int64 = 5_000_000_000
+        let hundredMB: Int64 = 100_000_000
+
+        let startingQueue = [
+            TestQueueItem(id: UUID(), workID: 1, localWorkID: historicalWorkA, state: .completed, received: fiveGB, expected: fiveGB),
+            TestQueueItem(id: UUID(), workID: 2, localWorkID: historicalWorkB, state: .completed, received: fiveGB, expected: fiveGB),
+            TestQueueItem(id: UUID(), workID: 3, localWorkID: activeWorkA, state: .downloading, received: 0, expected: hundredMB)
+        ]
+        #expect(DownloadQueueCore.unfinishedWorkIDs(in: startingQueue) == [activeWorkA])
+        #expect(DownloadQueueCore.unfinishedProgress(for: startingQueue) == 0.0)
+
+        let multiActiveQueue = [
+            TestQueueItem(id: UUID(), workID: 1, localWorkID: historicalWorkA, state: .completed, received: fiveGB, expected: fiveGB),
+            TestQueueItem(id: UUID(), workID: 3, localWorkID: activeWorkA, state: .downloading, received: 100, expected: 200),
+            TestQueueItem(id: UUID(), workID: 4, localWorkID: activeWorkB, state: .paused, received: 0, expected: 200)
+        ]
+        #expect(DownloadQueueCore.unfinishedWorkIDs(in: multiActiveQueue) == [activeWorkA, activeWorkB])
+        #expect(DownloadQueueCore.unfinishedProgress(for: multiActiveQueue) == 0.25)
+
+        let completedOnly = [
+            TestQueueItem(id: UUID(), workID: 1, localWorkID: historicalWorkA, state: .completed, received: fiveGB, expected: fiveGB)
+        ]
+        #expect(DownloadQueueCore.unfinishedWorkIDs(in: completedOnly).isEmpty)
+        #expect(DownloadQueueCore.unfinishedProgress(for: completedOnly) == nil)
+        #expect(DownloadQueueCore.unfinishedProgress(for: [TestQueueItem]()) == nil)
+    }
+
+    @Test
+    func unfinishedProgressIgnoresCompletedZeroExpectedEntries() {
+        let historicalWork = UUID()
+        let activeWork = UUID()
+
+        let crossWorkQueue = [
+            TestQueueItem(id: UUID(), workID: 1, localWorkID: historicalWork, state: .completed, received: 0, expected: 0),
+            TestQueueItem(id: UUID(), workID: 1, localWorkID: historicalWork, state: .completed, received: 1024, expected: 0),
+            TestQueueItem(id: UUID(), workID: 2, localWorkID: activeWork, state: .downloading, received: 50, expected: 100)
+        ]
+        #expect(DownloadQueueCore.unfinishedProgress(for: crossWorkQueue) == 0.5)
+
+        let sameWorkLegacyCompleted = [
+            TestQueueItem(id: UUID(), workID: 2, localWorkID: activeWork, state: .completed, received: 0, expected: 0),
+            TestQueueItem(id: UUID(), workID: 2, localWorkID: activeWork, state: .completed, received: 50, expected: -1),
+            TestQueueItem(id: UUID(), workID: 2, localWorkID: activeWork, state: .downloading, received: 25, expected: 100)
+        ]
+        #expect(DownloadQueueCore.unfinishedProgress(for: sameWorkLegacyCompleted) == 0.25)
+
+        let singleWorkWithCompletedSibling = [
+            TestQueueItem(id: UUID(), workID: 1, localWorkID: historicalWork, state: .completed, received: 10_000_000_000, expected: 10_000_000_000),
+            TestQueueItem(id: UUID(), workID: 2, localWorkID: activeWork, state: .completed, received: 100, expected: 100),
+            TestQueueItem(id: UUID(), workID: 2, localWorkID: activeWork, state: .downloading, received: 50, expected: 300),
+            TestQueueItem(id: UUID(), workID: 2, localWorkID: activeWork, state: .paused, received: 0, expected: 100),
+            TestQueueItem(id: UUID(), workID: 2, localWorkID: activeWork, state: .failed, received: 0, expected: 100)
+        ]
+        #expect(DownloadQueueCore.unfinishedProgress(for: singleWorkWithCompletedSibling) == 0.25)
+
+        let unknownActiveExpected = [
+            TestQueueItem(id: UUID(), workID: 2, localWorkID: activeWork, state: .completed, received: 100, expected: 100),
+            TestQueueItem(id: UUID(), workID: 2, localWorkID: activeWork, state: .downloading, received: 10, expected: 0)
+        ]
+        #expect(DownloadQueueCore.unfinishedProgress(for: unknownActiveExpected) == nil)
     }
 
     @Test
