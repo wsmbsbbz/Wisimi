@@ -86,7 +86,8 @@ struct StateAndTimerTests {
         await state.loadWorks(page: 2) { response }
         oldRequest?.resume(returning: WorksResponse(works: [], pagination: WorksPagination(currentPage: 1, pageSize: 12, totalCount: 12)))
         await old.value
-        #expect(state.works.first?.id == 2 && state.currentPage == 2 && state.pagination?.totalCount == 36 && !state.isLoading)
+        #expect(state.works == [work.presentation])
+        #expect(state.works.first?.id == .asmrOne(2) && state.currentPage == 2 && state.pagination?.totalCount == 36 && !state.isLoading)
 
         oldRequest = nil
         let failedOld = Task {
@@ -101,7 +102,7 @@ struct StateAndTimerTests {
         #expect(state.errorMessage == nil && state.currentPage == 2)
 
         await state.loadWorks(page: 3) { throw URLError(.notConnectedToInternet) }
-        #expect(state.errorMessage == "网络未连接，请检查网络后重试" && state.works.first?.id == 2 && state.currentPage == 2 && state.requestedPage == 3)
+        #expect(state.errorMessage == "网络未连接，请检查网络后重试" && state.works.first?.id == .asmrOne(2) && state.currentPage == 2 && state.requestedPage == 3)
         await state.loadWorks(page: state.requestedPage) { response }
         #expect(state.errorMessage == nil && !state.isLoading)
 
@@ -218,7 +219,7 @@ struct StateAndTimerTests {
 
         HTTPStub.respond = { _ in (200, Self.worksJSON) }
         await browser.load(page: 1, token: nil, recommenderUUID: nil)
-        #expect(browser.page.works.map(\.id) == [1])
+        #expect(browser.page.works.map(\.id) == [.asmrOne(1)])
 
         let gate = RequestGate()
         HTTPStub.hold = { gate.hold($0) }
@@ -230,7 +231,7 @@ struct StateAndTimerTests {
 
         // While the mode reload is in flight, existing items must remain visible to avoid frame-1 collapse
         #expect(browser.page.isLoading)
-        #expect(browser.page.works.map(\.id) == [1])
+        #expect(browser.page.works.map(\.id) == [.asmrOne(1)])
 
         gate.finish { _ in
             #"{"works":[{"id":2,"title":"热门","name":"Wisimi","has_subtitle":true,"tags":[],"vas":[]}],"pagination":{"currentPage":1,"pageSize":12,"totalCount":1}}"#
@@ -238,7 +239,7 @@ struct StateAndTimerTests {
         await reloadTask.value
         HTTPStub.hold = nil
         #expect(!browser.page.isLoading)
-        #expect(browser.page.works.map(\.id) == [2])
+        #expect(browser.page.works.map(\.id) == [.asmrOne(2)])
 
         // When a mode switch reload fails (e.g. loginRequired or network error), stale items from the prior mode must clear
         browser.mode = .favorites
@@ -251,7 +252,7 @@ struct StateAndTimerTests {
         HTTPStub.respond = { _ in (200, Self.worksJSON) }
         browser.mode = .latest
         await browser.reload(token: nil, recommenderUUID: nil)
-        #expect(browser.page.works.map(\.id) == [1])
+        #expect(browser.page.works.map(\.id) == [.asmrOne(1)])
 
         let gate2 = RequestGate()
         HTTPStub.hold = { gate2.hold($0) }
@@ -521,8 +522,8 @@ struct StateAndTimerTests {
         await state.loadPage(2)
         #expect(pages.isEmpty)
         await state.loadIfNeeded()
-        #expect(state.page.works.map(\.id) == [2, 3, 4, 5, 6])
-        #expect(state.displayedWorks.map(\.id) == [2, 3, 4, 5] && state.shouldShowSection)
+        #expect(state.page.works.map(\.id) == [.asmrOne(2), .asmrOne(3), .asmrOne(4), .asmrOne(5), .asmrOne(6)])
+        #expect(state.displayedWorks.map(\.id) == [.asmrOne(2), .asmrOne(3), .asmrOne(4), .asmrOne(5)] && state.shouldShowSection)
         state.isExpanded = true
         #expect(state.displayedWorks.count == 5)
         await state.loadIfNeeded()
@@ -533,14 +534,14 @@ struct StateAndTimerTests {
         #expect(state.page.errorMessage != nil && state.page.works.count == 5 && state.page.currentPage == 1)
         fail = false
         await state.retry()
-        #expect(pages == [1, 2, 2] && state.page.works.map(\.id) == [3, 7] && state.page.currentPage == 2)
+        #expect(pages == [1, 2, 2] && state.page.works.map(\.id) == [.asmrOne(3), .asmrOne(7)] && state.page.currentPage == 2)
         #expect(state.page.errorMessage == nil && !state.isRetrying)
         state.isExpanded = false
-        #expect(state.displayedWorks.map(\.id) == [2, 3, 4, 5])
+        #expect(state.displayedWorks.map(\.id) == [.asmrOne(2), .asmrOne(3), .asmrOne(4), .asmrOne(5)])
         state.isExpanded = true
-        #expect(state.displayedWorks.map(\.id) == [3, 7])
+        #expect(state.displayedWorks.map(\.id) == [.asmrOne(3), .asmrOne(7)])
         await state.loadPage(1)
-        #expect(state.page.works.map(\.id) == [2, 3, 4, 5, 6])
+        #expect(state.page.works.map(\.id) == [.asmrOne(2), .asmrOne(3), .asmrOne(4), .asmrOne(5), .asmrOne(6)])
         await state.loadPage(3)
         #expect(state.page.works.isEmpty && state.shouldShowSection && state.page.currentPage == 3)
         await state.loadPage(4)
@@ -578,11 +579,11 @@ struct StateAndTimerTests {
         paging.cancel()
         await paging.value
         gate.finish { _ in Self.similarResponse(page: 2, ids: [99]) }
-        #expect(abandoned.page.works.map(\.id) == [2] && abandoned.page.currentPage == 1 && abandoned.page.errorMessage == nil)
+        #expect(abandoned.page.works.map(\.id) == [.asmrOne(2)] && abandoned.page.currentPage == 1 && abandoned.page.errorMessage == nil)
         HTTPStub.hold = nil
         HTTPStub.respond = { _ in (200, Self.similarResponse(page: 2, ids: [3])) }
         await abandoned.retry()
-        #expect(abandoned.page.works.map(\.id) == [3] && abandoned.previewWorks.map(\.id) == [2])
+        #expect(abandoned.page.works.map(\.id) == [.asmrOne(3)] && abandoned.previewWorks.map(\.id) == [.asmrOne(2)])
         let preCancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             await abandoned.loadPage(3)

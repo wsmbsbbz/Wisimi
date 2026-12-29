@@ -14,7 +14,6 @@ struct WorksListView: View {
     @State private var localRevision = 0
     private var pageState: WorksPageState { browser.page }
 
-    private var works: [WorkSummary] { pageState.works }
     private var pagination: WorksPagination? { pageState.pagination }
     private var isLoading: Bool { pageState.isLoading }
     private var errorMessage: String? { pageState.errorMessage }
@@ -72,7 +71,7 @@ struct WorksListView: View {
                     .accessibilityHidden(showsLocalLibrary)
                     .scrollEdgeEffectHidden(showsLocalLibrary, for: .top)
                 LocalWorksView(library: source.library,
-                               refreshID: showsLocalLibrary ? localRevision : nil,
+                               refreshID: showsLocalLibrary && path.isEmpty ? localRevision : nil,
                                isScrollToTopActive: showsLocalLibrary) { reference in
                     path.append(.detail(reference))
                 }
@@ -189,7 +188,7 @@ struct WorksListView: View {
                 )
 
                 PagedWorksContent(
-                    works: works.map(\.presentation),
+                    works: pageState.works,
                     pagination: pagination,
                     currentPage: currentPage,
                     isLoading: isLoading,

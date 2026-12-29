@@ -8,7 +8,7 @@ extension DownloadStore {
             finish(entry.id, staged: nil, error: "不支持的下载地址")
             return
         }
-        lastProgressUpdate.removeValue(forKey: entry.id)
+        progressThrottle.reset(entry.id)
         let task = session.downloadTask(with: url)
         task.taskDescription = entry.id.uuidString
         tasks[entry.id] = task
@@ -18,7 +18,7 @@ extension DownloadStore {
     func finish(_ id: UUID, staged: URL?, error: String?) {
         defer { if let staged { try? FileManager.default.removeItem(at: staged) } }
         tasks.removeValue(forKey: id)
-        lastProgressUpdate.removeValue(forKey: id)
+        progressThrottle.reset(id)
         guard let index = entries.firstIndex(where: { $0.id == id }),
               entries[index].state == .downloading || entries[index].state == .paused else { return }
         do {
@@ -109,15 +109,10 @@ extension DownloadStore {
         totalBytesExpectedToWrite: Int64
     ) {
         guard let id = downloadTask.taskDescription.flatMap(UUID.init(uuidString:)) else { return }
+        let isComplete = totalBytesExpectedToWrite > 0 && totalBytesWritten == totalBytesExpectedToWrite
+        guard progressThrottle.accept(id, completed: isComplete) else { return }
         Task { @MainActor in
-            guard let index = self.entries.firstIndex(where: { $0.id == id }),
-                  self.entries[index].state == .downloading || self.entries[index].state == .paused else { return }
-            let now = ProcessInfo.processInfo.systemUptime
-            let isComplete = totalBytesExpectedToWrite > 0 && totalBytesWritten == totalBytesExpectedToWrite
-            if let last = self.lastProgressUpdate[id], !isComplete, now - last < 0.25 { return }
-            self.lastProgressUpdate[id] = now
-            self.entries[index].received = totalBytesWritten
-            if totalBytesExpectedToWrite > 0 { self.entries[index].expected = totalBytesExpectedToWrite }
+            self.applyProgress(id, received: totalBytesWritten, expected: totalBytesExpectedToWrite)
         }
     }
 

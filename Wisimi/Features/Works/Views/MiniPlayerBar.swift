@@ -14,16 +14,6 @@ struct MiniPlayerBar: View {
         player.currentIndex + 1 < player.queueItems.count
     }
 
-    private var progressFraction: Double {
-        guard player.playbackError == nil, player.duration.isFinite, player.duration > 0 else {
-            return 0
-        }
-        return PlaybackProgressState(
-            position: player.position,
-            duration: player.duration
-        ).progressFraction
-    }
-
     private var ringColor: Color {
         colorScheme == .dark ? Color(palette.accent) : Color(palette.primary)
     }
@@ -99,7 +89,6 @@ struct MiniPlayerBar: View {
         .padding(.trailing, 8)
         .padding(.vertical, 9)
         .modifier(MiniPlayerCapsuleSurface(
-            palette: palette,
             colorScheme: colorScheme,
             reduceTransparency: reduceTransparency
         ))
@@ -143,12 +132,7 @@ struct MiniPlayerBar: View {
             ZStack {
                 Circle()
                     .stroke(Color.primary.opacity(0.12), lineWidth: 2)
-                if progressFraction > 0 {
-                    Circle()
-                        .trim(from: 0, to: progressFraction)
-                        .stroke(ringColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                }
+                MiniPlayerProgressRing(player: player, color: ringColor)
                 Image(systemName: isPlayingOrPreparing ? "pause.fill" : "play.fill")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
@@ -164,8 +148,32 @@ struct MiniPlayerBar: View {
     }
 }
 
+private struct MiniPlayerProgressRing: View {
+    let player: WorkAudioPlayer
+    let color: Color
+
+    private var progressFraction: Double {
+        guard player.playbackError == nil, player.duration.isFinite, player.duration > 0 else {
+            return 0
+        }
+        return PlaybackProgressState(
+            position: player.position,
+            duration: player.duration
+        ).progressFraction
+    }
+
+    var body: some View {
+        let fraction = progressFraction
+        if fraction > 0 {
+            Circle()
+                .trim(from: 0, to: fraction)
+                .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+    }
+}
+
 private struct MiniPlayerCapsuleSurface: ViewModifier {
-    let palette: AmbientPalette
     let colorScheme: ColorScheme
     let reduceTransparency: Bool
 
@@ -183,18 +191,7 @@ private struct MiniPlayerCapsuleSurface: ViewModifier {
                 .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 12, y: 4)
         } else {
             content
-                .background {
-                    ZStack {
-                        Capsule()
-                            .fill(.regularMaterial)
-                        Capsule()
-                            .fill(Color(.systemBackground).opacity(colorScheme == .dark ? 0.36 : 0.56))
-                        Capsule()
-                            .fill(Color(palette.primary).opacity(colorScheme == .dark ? 0.16 : 0.05))
-                    }
-                }
                 .glassEffect(.regular.interactive(), in: .capsule)
-                .shadow(color: .black.opacity(colorScheme == .dark ? 0.30 : 0.10), radius: 14, y: 5)
         }
     }
 }

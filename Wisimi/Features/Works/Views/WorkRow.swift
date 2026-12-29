@@ -15,12 +15,8 @@ struct WorkRow: View {
     }
 
     private var downloadBadge: (text: String, symbol: String)? {
-        guard let localID = work.id.localID,
-              let summary = downloads.summary(forLocalWork: localID),
-              let text = summary.cardBadgeText else {
-            return nil
-        }
-        return (text, summary.cardBadgeSymbol)
+        guard let localID = work.id.localID else { return nil }
+        return downloads.cardBadge(forLocalWork: localID)
     }
 
     private var firstVoiceActor: String? {
@@ -271,7 +267,7 @@ private struct TextChip: View {
     var body: some View {
         if let tint {
             label
-                .foregroundStyle(tint)
+                .foregroundStyle(.primary)
                 .background(tint.opacity(0.12), in: .capsule)
                 .overlay {
                     Capsule()
@@ -279,7 +275,8 @@ private struct TextChip: View {
                 }
         } else {
             label
-                .background(.regularMaterial, in: .rect(cornerRadius: 8))
+                .foregroundStyle(.primary)
+                .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 8))
                 .overlay {
                     RoundedRectangle(cornerRadius: 8)
                         .stroke(.quaternary, lineWidth: 1)
@@ -291,7 +288,7 @@ private struct TextChip: View {
         Text(text)
             .font(.caption.weight(weight))
             .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
+            .lineLimit(1)
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
     }

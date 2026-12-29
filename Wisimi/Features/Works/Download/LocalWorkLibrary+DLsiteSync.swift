@@ -4,13 +4,11 @@ import WisimiCore
 
 extension LocalWorkLibrary {
     func syncPendingDLsiteMetadataIfNeeded() async -> Bool {
-        if catalog == nil {
-            do {
-                try loadCatalog()
-            } catch {
-                Self.logger.error("同步 DLsite 元数据前加载目录失败：\(error.localizedDescription, privacy: .public)")
-                return false
-            }
+        do {
+            try loadCatalogIfNeeded()
+        } catch {
+            Self.logger.error("同步 DLsite 元数据前加载目录失败（\(error.localizedDescription, privacy: .public)）")
+            return false
         }
         var didUpdate = false
         var attemptedIDs: Set<UUID> = []

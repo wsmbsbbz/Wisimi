@@ -7,7 +7,7 @@ nonisolated struct WorkCatalogPage: Sendable {
     var totalBytes: Int64 = 0
 }
 
-nonisolated struct WorkPresentation: Identifiable, Sendable {
+nonisolated struct WorkPresentation: Equatable, Identifiable, Sendable {
     let reference: WorkReference
     let title: String
     let circle: String?

@@ -5,7 +5,7 @@ struct SubtitleGenerationStrip: View {
     let job: AISubtitleJob
     let preview: AISubtitlePreviewSnapshot?
     let isDisplayingPreview: Bool
-    let position: TimeInterval
+    let player: WorkAudioPlayer
     var palette: AmbientPalette = .duskFallback
     let onPause: () -> Void
     let onResume: () -> Void
@@ -34,7 +34,7 @@ struct SubtitleGenerationStrip: View {
         if let error = job.displayState.detailMessage {
             return (error, true)
         }
-        if isDisplayingPreview, let preview, preview.isPositionBeyondFrontier(position) {
+        if isDisplayingPreview, let preview, preview.isPositionBeyondFrontier(player.position) {
             let frontier = SubtitleFrontierFormatter.formatTimestamp(preview.generatedThrough)
             return ("当前播放超出已生成进度（\(frontier)），生成至此处后自动显示", false)
         }
@@ -194,7 +194,7 @@ struct SubtitleGenerationStrip: View {
 struct SubtitleFrontierFooterRow: View {
     let job: AISubtitleJob
     let preview: AISubtitlePreviewSnapshot
-    let position: TimeInterval
+    let player: WorkAudioPlayer
 
     private var primaryText: String {
         switch preview.kind {
@@ -232,7 +232,7 @@ struct SubtitleFrontierFooterRow: View {
                         .foregroundStyle(Color.white.opacity(0.55))
                         .monospacedDigit()
                 }
-                if preview.isPositionBeyondFrontier(position) {
+                if preview.isPositionBeyondFrontier(player.position) {
                     Text("当前播放位置尚未生成，完成后自动同步高亮")
                         .font(.caption2)
                         .foregroundStyle(Color.white.opacity(0.40))
