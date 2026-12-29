@@ -90,6 +90,7 @@ struct WorksListView: View {
                 pendingMode = nil
             }) {
                 LoginSheet(auth: auth) {
+                    catalog.syncToken(auth.token)
                     if let mode = pendingMode {
                         pendingMode = nil
                         selectMode(mode)

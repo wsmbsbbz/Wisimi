@@ -177,6 +177,7 @@ struct PlaylistLoginRaceTests {
 
         await auth.login(name: "bob", password: "pw")
         #expect(auth.token == "token-b")
+        catalog.syncToken(auth.token)
 
         let switchReloadTask = Task {
             await browser.reload(token: auth.token, recommenderUUID: auth.recommenderUuid)
@@ -325,5 +326,106 @@ struct PlaylistLoginRaceTests {
         #expect(state.works.map(\.id) == [2])
         #expect(state.currentPage == 2)
         #expect(state.errorMessage == nil)
+
+        var preCancelledInvoked = false
+        let preCancelledTask = Task {
+            await state.loadWorks(page: 1) {
+                preCancelledInvoked = true
+                return page1
+            }
+        }
+        preCancelledTask.cancel()
+        let preCancelledApplied = await preCancelledTask.value
+        #expect(!preCancelledApplied)
+        #expect(!preCancelledInvoked)
+        #expect(!state.isLoading)
+        #expect(state.errorMessage == nil)
+        #expect(state.works.map(\.id) == [2])
+    }
+
+    @Test func cancelledAndStaleTokenCallersCannotHijackOwnerTokenOrFailActiveLoad() async throws {
+        defer { HTTPStub.reset() }
+        let client = makeStubClient()
+        let catalog = PlaylistCatalog(client: client)
+        let browser = WorksBrowserState(client: client, catalog: catalog)
+
+        var networkHits = 0
+        HTTPStub.respond = { request in
+            networkHits += 1
+            let path = request.url!.path
+            if path.hasSuffix("get-playlists") {
+                return (200, Self.playlistsJSON(id: "pB", name: "Bob 列表"))
+            }
+            if path.hasSuffix("get-playlist-works") {
+                return (200, Self.worksJSON(id: 303, title: "Bob 作品"))
+            }
+            return (404, "{}")
+        }
+
+        catalog.reset()
+        browser.mode = .playlists
+        let cancelledBrowserLoad = Task {
+            await browser.load(page: 1, token: "token-a", recommenderUUID: nil)
+        }
+        cancelledBrowserLoad.cancel()
+        await cancelledBrowserLoad.value
+        #expect(networkHits == 0)
+        #expect(!browser.page.isLoading)
+        #expect(browser.page.errorMessage == nil)
+
+        let cancelledCatalogCall = Task {
+            try await catalog.ensureSelection(token: "token-a")
+        }
+        cancelledCatalogCall.cancel()
+        do {
+            _ = try await cancelledCatalogCall.value
+            Issue.record("Cancelled ensureSelection must fail before claiming ownerToken")
+        } catch is CancellationError {}
+        #expect(networkHits == 0)
+
+        let bobPlaylistsGate = RequestGate()
+        HTTPStub.hold = { request in
+            request.request.url?.path.hasSuffix("get-playlists") == true ? bobPlaylistsGate.hold(request) : false
+        }
+
+        let bobReloadTask = Task {
+            await browser.reload(token: "token-b", recommenderUUID: nil)
+        }
+        try await waitUntil { bobPlaylistsGate.count == 1 }
+        catalog.syncToken("token-b")
+
+        do {
+            _ = try await catalog.ensureSelection(token: "token-a")
+            Issue.record("Stale token ensureSelection must be rejected")
+        } catch is CancellationError {}
+        do {
+            try await catalog.loadMore(token: "token-a")
+            Issue.record("Stale token loadMore must be rejected")
+        } catch is CancellationError {}
+        do {
+            _ = try await catalog.save(id: nil, name: "stale", privacy: 0, description: "", token: "token-a")
+            Issue.record("Stale token save must be rejected")
+        } catch is CancellationError {}
+        do {
+            try await catalog.delete(id: "pA", token: "token-a")
+            Issue.record("Stale token delete must be rejected")
+        } catch is CancellationError {}
+        do {
+            _ = try await catalog.ensureSelection(token: "")
+            Issue.record("Empty token ensureSelection must be rejected")
+        } catch is CancellationError {}
+
+        #expect(bobPlaylistsGate.count == 1)
+        #expect(networkHits == 0)
+
+        bobPlaylistsGate.finish { _ in Self.playlistsJSON(id: "pB", name: "Bob 列表") }
+        await bobReloadTask.value
+
+        #expect(catalog.playlists.map(\.id) == ["pB"])
+        #expect(catalog.selectedID == "pB")
+        #expect(browser.page.works.map(\.id) == [303])
+        #expect(!browser.page.isLoading)
+        #expect(browser.page.errorMessage == nil)
+        #expect(browser.summaryText == "Bob 列表 · 1 个作品")
     }
 }

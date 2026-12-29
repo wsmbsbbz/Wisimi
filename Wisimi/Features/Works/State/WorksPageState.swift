@@ -59,6 +59,7 @@ final class PagedState<Item> {
                     loadTask = nil
                 }
             }
+            guard requestID == id, !Task.isCancelled else { return }
             do {
                 let response = try await operation()
                 guard requestID == id, !Task.isCancelled else { return }
