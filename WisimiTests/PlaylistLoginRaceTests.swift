@@ -2,9 +2,156 @@ import Foundation
 import Testing
 @testable import Wisimi
 
-@Suite("Playlist Login Race", .serialized)
+nonisolated private final class IsolatedPlaylistRequestGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held: [IsolatedPlaylistHTTPStub] = []
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return held.count
+    }
+
+    func hold(_ stub: IsolatedPlaylistHTTPStub) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        held.append(stub)
+        return true
+    }
+
+    func finish(_ body: (URLRequest) -> String) {
+        lock.lock()
+        let requests = held
+        held = []
+        lock.unlock()
+        for request in requests {
+            request.finish(body(request.request))
+        }
+    }
+}
+
+nonisolated private final class IsolatedPlaylistRoute: @unchecked Sendable {
+    private let lock = NSLock()
+    private var respondHandler: ((URLRequest) throws -> (Int, String))?
+    private var holdHandler: ((IsolatedPlaylistHTTPStub) -> Bool)?
+
+    var respond: ((URLRequest) throws -> (Int, String))? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return respondHandler
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            respondHandler = newValue
+        }
+    }
+
+    var hold: ((IsolatedPlaylistHTTPStub) -> Bool)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return holdHandler
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            holdHandler = newValue
+        }
+    }
+}
+
+nonisolated private final class IsolatedPlaylistHTTPStub: URLProtocol, @unchecked Sendable {
+    static let headerName = "X-Playlist-Test-ID"
+    private static let routesLock = NSLock()
+    nonisolated(unsafe) private static var routes: [String: IsolatedPlaylistRoute] = [:]
+
+    private let cancelLock = NSLock()
+    private var cancelled = false
+
+    private var isCancelled: Bool {
+        cancelLock.lock()
+        defer { cancelLock.unlock() }
+        return cancelled
+    }
+
+    static func makeSession() -> (session: URLSession, route: IsolatedPlaylistRoute, cleanup: () -> Void) {
+        let id = UUID().uuidString
+        let route = IsolatedPlaylistRoute()
+        routesLock.lock()
+        routes[id] = route
+        routesLock.unlock()
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [IsolatedPlaylistHTTPStub.self]
+        configuration.httpAdditionalHeaders = [headerName: id]
+        let session = URLSession(configuration: configuration)
+        let cleanup: () -> Void = {
+            routesLock.lock()
+            routes.removeValue(forKey: id)
+            routesLock.unlock()
+            session.invalidateAndCancel()
+        }
+        return (session, route, cleanup)
+    }
+
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let id = request.value(forHTTPHeaderField: Self.headerName) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+            return
+        }
+        Self.routesLock.lock()
+        let route = Self.routes[id]
+        Self.routesLock.unlock()
+        guard let route else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+            return
+        }
+        if route.hold?(self) == true { return }
+        guard let respond = route.respond else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+            return
+        }
+        do {
+            let (status, body) = try respond(request)
+            guard !isCancelled else { return }
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        } catch {
+            guard !isCancelled else { return }
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+    }
+
+    override func stopLoading() {
+        cancelLock.lock()
+        cancelled = true
+        cancelLock.unlock()
+    }
+
+    func finish(_ body: String) {
+        guard !isCancelled else { return }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@Suite("Playlist Login Race")
 @MainActor
 struct PlaylistLoginRaceTests {
+    private static func makeIsolatedClient() -> (client: ASMRClient, route: IsolatedPlaylistRoute, cleanup: () -> Void) {
+        let (session, route, cleanup) = IsolatedPlaylistHTTPStub.makeSession()
+        return (ASMRClient(session: session), route, cleanup)
+    }
+
     private static func worksJSON(id: Int, title: String = "晚安", totalCount: Int = 1) -> String {
         #"{"works":[{"id":\#(id),"title":"\#(title)","name":"Wisimi","has_subtitle":true,"tags":[],"vas":[]}],"pagination":{"currentPage":1,"pageSize":12,"totalCount":\#(totalCount)}}"#
     }
@@ -40,8 +187,8 @@ struct PlaylistLoginRaceTests {
     }
 
     @Test func loginTokenTransitionDoesNotCancelInFlightPlaylistSelection() async throws {
-        defer { HTTPStub.reset() }
-        let client = makeStubClient()
+        let (client, route, cleanup) = Self.makeIsolatedClient()
+        defer { cleanup() }
         let keychain = InMemoryKeychain()
         let auth = Self.makeAuthSession(client: client, keychain: keychain)
         let catalog = PlaylistCatalog(client: client)
@@ -49,12 +196,12 @@ struct PlaylistLoginRaceTests {
 
         #expect(auth.token == nil && !auth.isLoggedIn)
 
-        let playlistsGate = RequestGate()
+        let playlistsGate = IsolatedPlaylistRequestGate()
         var requestedPlaylistID: String?
-        HTTPStub.hold = { request in
+        route.hold = { request in
             request.request.url?.path.hasSuffix("get-playlists") == true ? playlistsGate.hold(request) : false
         }
-        HTTPStub.respond = { request in
+        route.respond = { request in
             let url = request.url!
             if url.path.hasSuffix("/auth/me") {
                 return (200, Self.loginJSON(token: "token-a"))
@@ -93,18 +240,18 @@ struct PlaylistLoginRaceTests {
     }
 
     @Test func delayedTokenSyncAfterEnsureSelectionPreservesLoadedCatalog() async throws {
-        defer { HTTPStub.reset() }
-        let client = makeStubClient()
+        let (client, route, cleanup) = Self.makeIsolatedClient()
+        defer { cleanup() }
         let keychain = InMemoryKeychain()
         let auth = Self.makeAuthSession(client: client, keychain: keychain)
         let catalog = PlaylistCatalog(client: client)
         let browser = WorksBrowserState(client: client, catalog: catalog)
 
-        let worksGate = RequestGate()
-        HTTPStub.hold = { request in
+        let worksGate = IsolatedPlaylistRequestGate()
+        route.hold = { request in
             request.request.url?.path.hasSuffix("get-playlist-works") == true ? worksGate.hold(request) : false
         }
-        HTTPStub.respond = { request in
+        route.respond = { request in
             let path = request.url!.path
             if path.hasSuffix("/auth/me") { return (200, Self.loginJSON(token: "token-a")) }
             if path.hasSuffix("get-playlists") { return (200, Self.playlistsJSON(id: "p1", name: "睡前")) }
@@ -131,14 +278,14 @@ struct PlaylistLoginRaceTests {
     }
 
     @Test func accountSwitchInvalidatesOldAccountRequestsAndLoadsNewAccount() async throws {
-        defer { HTTPStub.reset() }
-        let client = makeStubClient()
+        let (client, route, cleanup) = Self.makeIsolatedClient()
+        defer { cleanup() }
         let keychain = InMemoryKeychain()
         let auth = Self.makeAuthSession(client: client, keychain: keychain)
         let catalog = PlaylistCatalog(client: client)
         let browser = WorksBrowserState(client: client, catalog: catalog)
 
-        HTTPStub.respond = { request in
+        route.respond = { request in
             let path = request.url!.path
             if path.hasSuffix("/auth/me") { return (200, Self.loginJSON(token: "token-a", name: "alice")) }
             if path.hasSuffix("get-playlists") { return (200, Self.playlistsJSON(id: "pA", name: "Alice 列表")) }
@@ -151,16 +298,16 @@ struct PlaylistLoginRaceTests {
         await browser.reload(token: auth.token, recommenderUUID: auth.recommenderUuid)
         #expect(catalog.selectedID == "pA" && browser.page.works.map(\.id) == [10])
 
-        let oldSaveGate = RequestGate()
-        let newPlaylistsGate = RequestGate()
+        let oldSaveGate = IsolatedPlaylistRequestGate()
+        let newPlaylistsGate = IsolatedPlaylistRequestGate()
         var requestedPlaylistID: String?
-        HTTPStub.hold = { request in
+        route.hold = { request in
             let path = request.request.url?.path ?? ""
             if path.hasSuffix("create-playlist") { return oldSaveGate.hold(request) }
             if path.hasSuffix("get-playlists") { return newPlaylistsGate.hold(request) }
             return false
         }
-        HTTPStub.respond = { request in
+        route.respond = { request in
             let url = request.url!
             if url.path.hasSuffix("/auth/me") { return (200, Self.loginJSON(token: "token-b", name: "bob")) }
             if url.path.hasSuffix("get-playlist-works") {
@@ -205,13 +352,13 @@ struct PlaylistLoginRaceTests {
     }
 
     @Test func logoutClearsCatalogInvalidatesInFlightLoadMoreAndNormalizesEmptyTokens() async throws {
-        defer { HTTPStub.reset() }
-        let client = makeStubClient()
+        let (client, route, cleanup) = Self.makeIsolatedClient()
+        defer { cleanup() }
         let keychain = InMemoryKeychain()
         let auth = Self.makeAuthSession(client: client, keychain: keychain)
         let catalog = PlaylistCatalog(client: client)
 
-        HTTPStub.respond = { request in
+        route.respond = { request in
             let path = request.url!.path
             if path.hasSuffix("/auth/me") { return (200, Self.loginJSON(token: "")) }
             return (404, "{}")
@@ -219,7 +366,7 @@ struct PlaylistLoginRaceTests {
         await auth.login(name: "empty", password: "pw")
         #expect(auth.token == nil && !auth.isLoggedIn)
 
-        HTTPStub.respond = { request in
+        route.respond = { request in
             let path = request.url!.path
             if path.hasSuffix("/auth/me") { return (200, Self.loginJSON(token: "token-a")) }
             if path.hasSuffix("get-playlists") {
@@ -233,8 +380,8 @@ struct PlaylistLoginRaceTests {
         let firstID = try await catalog.ensureSelection(token: "token-a")
         #expect(firstID == "p1" && catalog.hasMore)
 
-        let loadMoreGate = RequestGate()
-        HTTPStub.hold = { request in
+        let loadMoreGate = IsolatedPlaylistRequestGate()
+        route.hold = { request in
             request.request.url?.path.hasSuffix("get-playlists") == true ? loadMoreGate.hold(request) : false
         }
         let loadMoreTask = Task {
@@ -260,8 +407,8 @@ struct PlaylistLoginRaceTests {
         } catch is CancellationError {}
         #expect(catalog.playlists.isEmpty)
 
-        HTTPStub.hold = nil
-        HTTPStub.respond = { _ in
+        route.hold = nil
+        route.respond = { _ in
             (200, Self.playlistsJSON(id: "p-fresh", name: "重新登录列表"))
         }
         let reselected = try await catalog.ensureSelection(token: "token-a")
@@ -344,13 +491,13 @@ struct PlaylistLoginRaceTests {
     }
 
     @Test func cancelledAndStaleTokenCallersCannotHijackOwnerTokenOrFailActiveLoad() async throws {
-        defer { HTTPStub.reset() }
-        let client = makeStubClient()
+        let (client, route, cleanup) = Self.makeIsolatedClient()
+        defer { cleanup() }
         let catalog = PlaylistCatalog(client: client)
         let browser = WorksBrowserState(client: client, catalog: catalog)
 
         var networkHits = 0
-        HTTPStub.respond = { request in
+        route.respond = { request in
             networkHits += 1
             let path = request.url!.path
             if path.hasSuffix("get-playlists") {
@@ -383,8 +530,8 @@ struct PlaylistLoginRaceTests {
         } catch is CancellationError {}
         #expect(networkHits == 0)
 
-        let bobPlaylistsGate = RequestGate()
-        HTTPStub.hold = { request in
+        let bobPlaylistsGate = IsolatedPlaylistRequestGate()
+        route.hold = { request in
             request.request.url?.path.hasSuffix("get-playlists") == true ? bobPlaylistsGate.hold(request) : false
         }
 
