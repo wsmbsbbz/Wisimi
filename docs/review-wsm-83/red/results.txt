@@ -1,0 +1,17 @@
+PASS full UI=00:20 thumb=75.0px expected=75.2px model=19.50 AV=19.89
+PASS control1 UI=00:34 thumb=80.0px expected=79.6px model=33.50 AV=33.72
+PASS mida UI=28:10 thumb=603.0px expected=603.2px model=1691.50 AV=1691.94
+FAIL midb UI=28:10 thumb=603.0px expected=605.5px model=1699.00 AV=1699.14
+FAIL zeroBga UI=00:00 thumb=69.5px expected=73.1px model=13.00 AV=13.09
+FAIL zeroBgb UI=00:00 thumb=69.0px expected=75.3px model=20.00 AV=20.26
+FAIL midBga UI=28:10 thumb=603.0px expected=607.1px model=1704.00 AV=1704.26
+FAIL midBgb UI=28:10 thumb=603.0px expected=609.5px model=1711.50 AV=1711.51
+PASS zeroa UI=00:00 thumb=69.0px expected=69.2px model=0.50 AV=0.73
+FAIL zerob UI=00:00 thumb=69.0px expected=71.5px model=8.00 AV=8.04
+PASS rapida UI=28:10 thumb=603.0px expected=603.2px model=1691.50 AV=1691.87
+FAIL rapidb UI=28:10 thumb=603.0px expected=605.5px model=1699.00 AV=1699.17
+FAIL pauseda UI=28:10 thumb=603.0px expected=606.2px model=1701.11 AV=1701.11
+FAIL pausedb UI=28:10 thumb=603.0px expected=606.2px model=1701.11 AV=1701.11
+PASS pausedSeek UI=00:00 thumb=69.0px expected=69.0px model=0.00 AV=0.00
+PASS resumeda UI=00:00 thumb=69.0px expected=69.2px model=0.50 AV=0.91
+FAIL resumedb UI=00:00 thumb=69.0px expected=71.5px model=8.00 AV=8.14
