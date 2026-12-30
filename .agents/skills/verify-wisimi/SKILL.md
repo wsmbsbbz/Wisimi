@@ -66,7 +66,7 @@ It verifies:
 
 Known local environment diagnostics:
 - **Cold `snapshot-ui` / `wait-for-ui` timeout:** The very first call after `mobilebuildmcp` daemon starts may return `Timed out creating the simulator remote automation session`. `verify-wisimi.sh` retries once automatically; if driving `mobilebuildmcp` directly, re-run once.
-- **Local `WisimiTests` (`xcodebuild test` / `mobilebuildmcp simulator test`):** Probed live with `mobilebuildmcp simulator test ... -only-testing:WisimiTests/ModelsAndDecodingTests` on `Xcode 27.0 (27A5209h)` / `iOS 27.0` (`49EF7D93-BBA3-43CA-AD05-D78175EC2F4A`) — hung >90s at `Running tests...` (matching local `make test-app` `DTServiceHubClient` runner stall). Run `make lint && make test` + `xcodebuild build-for-testing -project Wisimi.xcodeproj -scheme Wisimi -destination 'generic/platform=iOS Simulator' -derivedDataPath .build/DerivedDataTest CODE_SIGNING_ALLOWED=NO` locally, and verify full `WisimiTests` execution and coverage gates on GitHub Actions `ios-ci.yml`.
+- If `make test-app` stalls in `DTServiceHubClient` on Xcode 27 beta, run `make test-app-local` for local tests and coverage. GitHub Actions runs the full `xcodebuild test` and coverage checks in `ios-ci.yml`.
 
 ## Drive
 

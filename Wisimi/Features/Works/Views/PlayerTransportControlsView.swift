@@ -137,9 +137,10 @@ struct PlayerProgress: View {
     }
 
     private var displayedPosition: TimeInterval {
+        let playbackPosition = player.position
         if let dragPosition { return dragPosition }
         if Date() < seekLockUntil { return lockedSeekPosition }
-        return player.position
+        return playbackPosition
     }
 
     private var progressFraction: Double {
