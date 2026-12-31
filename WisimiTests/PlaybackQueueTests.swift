@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import Wisimi
@@ -6,17 +7,32 @@ import WisimiCore
 @Suite("Playback Queue & Controls", .serialized)
 @MainActor
 struct PlaybackQueueTests {
-    private static func makeTrack(id: String, title: String, subtitleURL: URL? = nil) throws -> TrackNode {
+    private static func makeTrack(id: String, title: String, subtitleURL: URL? = nil, streamURL: URL? = nil) throws -> TrackNode {
         if let subtitleURL {
             let json = """
             {"id":"\(id)","title":"\(title)","type":"text","mediaStreamUrl":"\(subtitleURL.absoluteString)"}
             """
             return try JSONDecoder().decode(TrackNode.self, from: Data(json.utf8))
         }
+        let resolvedURL = streamURL?.absoluteString ?? "file:///tmp/\(id).mp3"
         let json = """
-        {"id":"\(id)","title":"\(title)","type":"audio","mediaStreamUrl":"file:///tmp/\(id).mp3","duration":120}
+        {"id":"\(id)","title":"\(title)","type":"audio","mediaStreamUrl":"\(resolvedURL)","duration":120}
         """
         return try JSONDecoder().decode(TrackNode.self, from: Data(json.utf8))
+    }
+
+    private static func makeAudioFixtureURL(durationSeconds: Double = 30) throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisimi-queue-fixture-\(UUID().uuidString).caf")
+        let sampleRate = 8000.0
+        let frameCount = AVAudioFrameCount(sampleRate * durationSeconds)
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        buffer.frameLength = frameCount
+        try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
+        return url
     }
 
     private static func makeFolder(id: String, title: String, children: [TrackNode]) throws -> TrackNode {
@@ -98,10 +114,14 @@ struct PlaybackQueueTests {
         player.pauseCurrent()
     }
 
-    @Test func repeatModePersistenceSkipAndEndOfTrackPrecedence() throws {
+    @Test func repeatModePersistenceSkipAndEndOfTrackPrecedence() async throws {
         let suite = "wisimi.repeat-test.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
+        let audioURL = try Self.makeAudioFixtureURL(durationSeconds: 30)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: audioURL)
+        }
 
         let store = PlaybackSnapshotStore(defaults: defaults, key: "snapshot")
         let source = WorkSource(client: makeStubClient(), library: .shared)
@@ -115,8 +135,8 @@ struct PlaybackQueueTests {
         #expect(restoredPlayer.repeatMode == .singleTrack)
 
         let work = Self.makeWork(id: 303, title: "测试作品", circle: "测试社团")
-        let t1 = try Self.makeTrack(id: "t1", title: "01.mp3")
-        let t2 = try Self.makeTrack(id: "t2", title: "02.mp3")
+        let t1 = try Self.makeTrack(id: "t1", title: "01.mp3", streamURL: audioURL)
+        let t2 = try Self.makeTrack(id: "t2", title: "02.mp3", streamURL: audioURL)
         restoredPlayer.play(queue: [t1, t2], start: t1, siblings: [t1, t2], work: work)
 
         restoredPlayer.skipForward(seconds: 15)
@@ -124,13 +144,23 @@ struct PlaybackQueueTests {
         restoredPlayer.skipBackward(seconds: 15)
         #expect(restoredPlayer.position == 0)
 
-        // Single track repeat keeps index at 0 on trackDidEnd
-        restoredPlayer.trackDidEnd()
+        try await waitUntil { restoredPlayer.playbackState == .playing && !restoredPlayer.machine.seeking }
+        restoredPlayer.trackDidEnd(itemID: restoredPlayer.machine.itemID)
         #expect(restoredPlayer.currentIndex == 0)
 
-        // Sleep timer .endOfTrack overrides singleTrack repeat
+        // Wait for real rewind seek to complete, then seek immediately to end of track
+        try await waitUntil { !restoredPlayer.machine.seeking }
+        restoredPlayer.seek(to: restoredPlayer.duration)
+        try await waitUntil { !restoredPlayer.machine.seeking }
+        restoredPlayer.trackDidEnd(itemID: restoredPlayer.machine.itemID)
+        #expect(restoredPlayer.currentIndex == 0)
+
+        // Wait for rewind seek to finish, then seek to duration with .endOfTrack sleep timer
+        try await waitUntil { !restoredPlayer.machine.seeking }
         restoredPlayer.setSleepTimer(.endOfTrack)
-        restoredPlayer.trackDidEnd()
+        restoredPlayer.seek(to: restoredPlayer.duration)
+        try await waitUntil { !restoredPlayer.machine.seeking }
+        restoredPlayer.trackDidEnd(itemID: restoredPlayer.machine.itemID)
         #expect(restoredPlayer.sleepTimer == .off)
         #expect(restoredPlayer.playbackState == .paused)
     }
@@ -189,8 +219,9 @@ struct PlaybackQueueTests {
         // Completing final track of Work A in a cross-work queue clears Work A's saved breakpoint automatically
         player.appendToQueue(nodes: [b1], siblings: [b1], work: workB, onlineWorkID: 502)
         player.jumpToQueueItem(id: player.queueItems[1].id) // jump to a2 (final track of Work A)
+        player.simulatePlayback(state: .playing)
         player.updatePlaybackProgress(position: 118, duration: 120)
-        player.trackDidEnd()
+        player.trackDidEnd(itemID: player.machine.itemID)
         #expect(player.workReference == .asmrOne(502))
         #expect(player.savedWorkProgress(onlineWorkID: 501, localWorkID: localID) == nil)
 
@@ -199,7 +230,7 @@ struct PlaybackQueueTests {
         player.savePlayback(force: true)
         #expect(player.savedWorkProgress(onlineWorkID: 502, localWorkID: nil) != nil)
         player.setSleepTimer(.endOfTrack)
-        player.trackDidEnd()
+        player.trackDidEnd(itemID: player.machine.itemID)
         #expect(player.savedWorkProgress(onlineWorkID: 502, localWorkID: nil) == nil)
 
         // Removing local track or entire local work clears matching shared checkpoint
@@ -228,7 +259,7 @@ struct PlaybackQueueTests {
         player.updatePlaybackProgress(position: 40, duration: 0)
         player.savePlayback(force: true)
         #expect(player.savedWorkProgress(onlineWorkID: 601, localWorkID: nil) != nil)
-        player.trackDidEnd()
+        player.trackDidEnd(itemID: player.machine.itemID)
         #expect(player.savedWorkProgress(onlineWorkID: 601, localWorkID: nil) == nil)
 
         // Completing a work with metadata duration >> position before advancing to next queued work must not resurrect progress
@@ -243,7 +274,7 @@ struct PlaybackQueueTests {
         player.savePlayback(force: true)
         #expect(player.savedWorkProgress(onlineWorkID: 602, localWorkID: nil) != nil)
 
-        player.trackDidEnd()
+        player.trackDidEnd(itemID: player.machine.itemID)
         #expect(player.workReference == .asmrOne(603))
         #expect(player.savedWorkProgress(onlineWorkID: 602, localWorkID: nil) == nil)
 
@@ -252,7 +283,7 @@ struct PlaybackQueueTests {
         player.updatePlaybackProgress(position: 42, duration: 0)
         player.savePlayback(force: true)
         player.setSleepTimer(.endOfTrack)
-        player.trackDidEnd()
+        player.trackDidEnd(itemID: player.machine.itemID)
         #expect(player.savedWorkProgress(onlineWorkID: 601, localWorkID: nil) == nil)
     }
 
@@ -275,7 +306,7 @@ struct PlaybackQueueTests {
 
         // 2. Single-item queue keeps current item untouched
         player.play(queue: [t1], start: t1, siblings: [t1], work: work)
-        player.updatePlaybackProgress(position: 33, duration: 120, state: .playing)
+        player.simulatePlayback(position: 33, duration: 120, state: .playing)
         let singleID = player.queueItems[0].id
         player.clearUpcomingQueueItems()
         #expect(player.queueItems.map(\.id) == [singleID])
@@ -286,7 +317,7 @@ struct PlaybackQueueTests {
 
         // 3. Multi-item queue with current item in middle keeps history + current, drops upcoming, preserves state
         player.play(queue: [t1, t2, t3, t4], start: t2, siblings: [t1, t2, t3, t4], work: work)
-        player.updatePlaybackProgress(position: 48, duration: 120, state: .playing)
+        player.simulatePlayback(position: 48, duration: 120, state: .playing)
         player.setNarrationState(.enabled)
         let expectedKeptIDs = [player.queueItems[0].id, player.queueItems[1].id]
 

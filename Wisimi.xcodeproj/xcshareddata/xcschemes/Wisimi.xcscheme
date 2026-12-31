@@ -6,6 +6,15 @@
       parallelizeBuildables = "YES"
       buildImplicitDependencies = "YES"
       buildArchitectures = "Automatic">
+      <PreActions>
+         <ExecutionAction ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+            <ActionContent title = "Record build revision" scriptText = "mkdir -p &quot;$PROJECT_TEMP_DIR&quot;&#10;REV=$(git -C &quot;$SRCROOT&quot; rev-parse --verify HEAD 2&gt;/dev/null || echo unknown)&#10;if [ ! -f &quot;$PROJECT_TEMP_DIR/BuildRevision.txt&quot; ] || [ &quot;$(cat &quot;$PROJECT_TEMP_DIR/BuildRevision.txt&quot;)&quot; != &quot;$REV&quot; ]; then&#10;   echo &quot;$REV&quot; &gt; &quot;$PROJECT_TEMP_DIR/BuildRevision.txt&quot;&#10;fi&#10;">
+               <EnvironmentBuildable>
+                  <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "000000000000000100000000" BuildableName = "Wisimi.app" BlueprintName = "Wisimi" ReferencedContainer = "container:Wisimi.xcodeproj"/>
+               </EnvironmentBuildable>
+            </ActionContent>
+         </ExecutionAction>
+      </PreActions>
       <BuildActionEntries>
          <BuildActionEntry
             buildForTesting = "YES"

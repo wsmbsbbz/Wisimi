@@ -98,7 +98,7 @@
 				000000000000000130000000 /* Frameworks */,
 				000000000000000140000000 /* Resources */,
 				000000000000000160000000 /* Embed Frameworks */,
-				000000000000000150000000 /* Copy ThirdPartyNotices */,
+				000000000000000150000000 /* Copy notices and build revision */,
 			);
 			buildRules = (
 			);
@@ -207,7 +207,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
-		000000000000000150000000 /* Copy ThirdPartyNotices */ = {
+		000000000000000150000000 /* Copy notices and build revision */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -217,15 +217,16 @@
 			inputPaths = (
 				"$(SRCROOT)/THIRD_PARTY_NOTICES.md",
 			);
-			name = "Copy ThirdPartyNotices";
+			name = "Copy notices and build revision";
 			outputFileListPaths = (
 			);
 			outputPaths = (
 				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/ThirdPartyNotices.txt",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/BuildRevision.txt",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "cp -f \"$SRCROOT/THIRD_PARTY_NOTICES.md\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/ThirdPartyNotices.txt\"\n";
+			shellScript = "cp -f \"$SRCROOT/THIRD_PARTY_NOTICES.md\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/ThirdPartyNotices.txt\"\nif [ -f \"$PROJECT_TEMP_DIR/BuildRevision.txt\" ]; then\n    cp -f \"$PROJECT_TEMP_DIR/BuildRevision.txt\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/BuildRevision.txt\"\nelse\n    echo unknown > \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/BuildRevision.txt\"\nfi\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -392,6 +393,7 @@
 				DEVELOPMENT_TEAM = V7ZL764F84;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_PREVIEWS = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Wisimi/Info.plist;
@@ -424,6 +426,7 @@
 				DEVELOPMENT_TEAM = V7ZL764F84;
 				ENABLE_APP_SANDBOX = YES;
 				ENABLE_PREVIEWS = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				ENABLE_USER_SELECTED_FILES = readonly;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Wisimi/Info.plist;

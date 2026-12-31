@@ -20,12 +20,7 @@ extension WorkAudioPlayer {
         let credentialKey: String
     }
 
-    func observePlayerAndSettings() {
-        playerStatusCancellable = player.publisher(for: \.timeControlStatus)
-            .sink { [weak self] _ in
-                guard let self else { return }
-                Task { @MainActor in self.syncProgress() }
-            }
+    func observeNarrationSettings() {
         narrationSettingsObserverID = narrationSettings.addChangeObserver { [weak self] change in
             guard let self else { return }
             switch change {
@@ -239,8 +234,15 @@ extension WorkAudioPlayer {
                 let effectiveCutoff = self.lastNarrationWindow?.upperBound ?? cutoff
                 guard self.narrationSettings.isEnabled,
                       self.playbackState == .playing,
+                      self.isOutputPlaying(self.player),
                       self.lastNarrationID == narrationID,
                       self.position < effectiveCutoff else { return }
+                guard self.send(.narration(self.playbackEnvironment)) == .narrate else {
+                    if self.playbackState == .playing {
+                        self.setNarrationState(.enabled)
+                    }
+                    return
+                }
                 self.setNarrationState(.enabled)
                 if self.narrationSettings.runtimeNotice != nil {
                     self.narrationSettings.runtimeNotice = nil

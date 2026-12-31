@@ -101,7 +101,7 @@ extension WorkAudioPlayer {
     nonisolated static let playbackLogger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "WorkAudioPlayer")
 
     func logPlayback(_ level: DiagnosticLogLevel, _ message: String) {
-        let safeMessage = DiagnosticRedactor.redact(message)
+        let safeMessage = DiagnosticRedactor.redact(message + " " + diagnosticSnapshot())
         switch level {
         case .debug:
             Self.playbackLogger.debug("\(safeMessage, privacy: .public)")
@@ -125,14 +125,19 @@ extension WorkAudioPlayer {
             self.logPlayback(.warning, "keepAliveExpired reason=\(reason) pos=\(self.position.rounded())")
             self.endPlaybackKeepAlive()
         }
-        guard token != PlaybackKeepAliveController.invalidToken else { return }
+        guard token != PlaybackKeepAliveController.invalidToken else {
+            logPlayback(.warning, "keepAliveDenied reason=\(reason)")
+            return
+        }
         keepAliveHandle = PlaybackKeepAliveHandle(id: handleID, reason: reason, token: token)
+        logPlayback(.info, "keepAliveBegin reason=\(reason)")
     }
 
     func endPlaybackKeepAlive() {
         guard let handle = keepAliveHandle else { return }
         keepAliveHandle = nil
         keepAliveController.end(handle.token)
+        logPlayback(.info, "keepAliveEnd reason=\(handle.reason)")
     }
 
     @discardableResult
@@ -142,7 +147,7 @@ extension WorkAudioPlayer {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
             return true
         } catch {
-            logPlayback(.error, "setCategoryFailed code=\((error as NSError).code) desc=\(error.localizedDescription)")
+            logPlayback(.error, "setCategoryFailed \(Self.diagnosticError(error as NSError))")
             return false
         }
         #else
@@ -158,7 +163,7 @@ extension WorkAudioPlayer {
         #endif
     }
 
-    func updateNowPlaying(preserveActiveRate: Bool = false) {
+    func updateNowPlaying() {
         #if os(iOS)
         guard let currentTrack else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -170,9 +175,7 @@ extension WorkAudioPlayer {
         info[MPMediaItemPropertyAlbumTitle] = workTitle
         info[MPMediaItemPropertyArtist] = circleName
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
-        if !preserveActiveRate {
-            info[MPNowPlayingInfoPropertyPlaybackRate] = playbackState == .playing ? 1 : 0
-        }
+        info[MPNowPlayingInfoPropertyPlaybackRate] = playbackState == .playing && isOutputPlaying(player) ? Double(player.rate) : 0
         if duration > 0 {
             info[MPMediaItemPropertyPlaybackDuration] = duration
         } else {
@@ -216,49 +219,29 @@ extension WorkAudioPlayer {
 
         let commands = MPRemoteCommandCenter.shared()
 
-        registerRemoteCommand(commands.playCommand) { [weak self] _ in
-            Task { @MainActor in self?.playCurrent() }
-            return .success
-        }
-        registerRemoteCommand(commands.pauseCommand) { [weak self] _ in
-            Task { @MainActor in self?.pauseCurrent(reason: "remotePause") }
-            return .success
-        }
-        registerRemoteCommand(commands.togglePlayPauseCommand) { [weak self] _ in
-            Task { @MainActor in self?.togglePlayback() }
-            return .success
-        }
-        registerRemoteCommand(commands.nextTrackCommand) { [weak self] _ in
-            Task { @MainActor in self?.next() }
-            return .success
-        }
-        registerRemoteCommand(commands.previousTrackCommand) { [weak self] _ in
-            Task { @MainActor in self?.previous() }
-            return .success
-        }
-        registerRemoteCommand(commands.changePlaybackPositionCommand) { [weak self] event in
-            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
-            let positionTime = event.positionTime
-            Task { @MainActor in self?.seek(to: positionTime) }
-            return .success
+        registerRemoteCommand(commands.playCommand) { _ in .play }
+        registerRemoteCommand(commands.pauseCommand) { _ in .pause }
+        registerRemoteCommand(commands.togglePlayPauseCommand) { _ in .toggle }
+        registerRemoteCommand(commands.nextTrackCommand) { _ in .next }
+        registerRemoteCommand(commands.previousTrackCommand) { _ in .previous }
+        registerRemoteCommand(commands.changePlaybackPositionCommand) { event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return nil }
+            return .seek(event.positionTime)
         }
         commands.skipBackwardCommand.preferredIntervals = [15]
-        registerRemoteCommand(commands.skipBackwardCommand) { [weak self] event in
-            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
-            Task { @MainActor in self?.skipBackward(seconds: interval) }
-            return .success
+        registerRemoteCommand(commands.skipBackwardCommand) { event in
+            .backward((event as? MPSkipIntervalCommandEvent)?.interval ?? 15)
         }
         commands.skipForwardCommand.preferredIntervals = [15]
-        registerRemoteCommand(commands.skipForwardCommand) { [weak self] event in
-            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 15
-            Task { @MainActor in self?.skipForward(seconds: interval) }
-            return .success
+        registerRemoteCommand(commands.skipForwardCommand) { event in
+            .forward((event as? MPSkipIntervalCommandEvent)?.interval ?? 15)
         }
         #endif
     }
 
     func removeRemoteCommands() {
         #if os(iOS)
+        remoteCommandGeneration &+= 1
         for (command, target) in remoteCommandTargets {
             command.removeTarget(target)
         }
@@ -270,11 +253,39 @@ extension WorkAudioPlayer {
     }
 
     #if os(iOS)
+    enum RemoteAction: Sendable {
+        case play, pause, toggle, next, previous
+        case seek(TimeInterval), backward(TimeInterval), forward(TimeInterval)
+    }
+
+    func executeRemote(_ action: RemoteAction, receivedAt: TimeInterval) {
+        logPlayback(.info, "remote action=\(action) receivedAt=\(receivedAt)")
+        switch action {
+        case .play: playCurrent()
+        case .pause: pauseCurrent(reason: "remotePause")
+        case .toggle: togglePlayback()
+        case .next: next()
+        case .previous: previous()
+        case .seek(let position): seek(to: position)
+        case .backward(let interval): skipBackward(seconds: interval)
+        case .forward(let interval): skipForward(seconds: interval)
+        }
+    }
+
     private func registerRemoteCommand(
         _ command: MPRemoteCommand,
-        handler: @escaping @Sendable (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus
+        decode: @escaping @Sendable (MPRemoteCommandEvent) -> RemoteAction?
     ) {
-        let target = command.addTarget(handler: handler)
+        let generation = remoteCommandGeneration
+        let target = command.addTarget { [weak self] event in
+            let receivedAt = ProcessInfo.processInfo.systemUptime
+            guard let action = decode(event) else { return .commandFailed }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, Self.activeRemoteCommandOwner === self, self.remoteCommandGeneration == generation else { return }
+                self.executeRemote(action, receivedAt: receivedAt)
+            }
+            return .success
+        }
         remoteCommandTargets.append((command, target))
     }
     #endif
@@ -283,6 +294,14 @@ extension WorkAudioPlayer {
         #if os(iOS)
         let center = NotificationCenter.default
         let session = AVAudioSession.sharedInstance()
+        for name in [UIApplication.didEnterBackgroundNotification, UIApplication.didBecomeActiveNotification] {
+            lifecycleObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.logPlayback(.info, "sceneChanged")
+                    if name == UIApplication.didBecomeActiveNotification { self?.syncProgress() }
+                }
+            })
+        }
         activeSessionObserver = center.addObserver(
             forName: AVAudioSession.didBecomeActiveNotification,
             object: session,
@@ -290,7 +309,6 @@ extension WorkAudioPlayer {
         ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.isAudioSessionActive = true
                 self.logPlayback(.info, "sessionDidBecomeActive")
             }
         }
@@ -300,10 +318,8 @@ extension WorkAudioPlayer {
             queue: .main
         ) { [weak self] notification in
             let context = notification.userInfo?[AVAudioSession.deactivationContextKey] as? AVAudioSession.DeactivationContext
-            let sourceName = context.map { String(describing: $0.source.rawValue) } ?? "unknown"
-            let reasonName = context?.interruptionContext.map { String(describing: $0.reason.rawValue) } ?? "none"
             MainActor.assumeIsolated {
-                self?.handleAudioSessionDidBecomeInactive(source: sourceName, interruptionReason: reasonName)
+                self?.handleAudioSessionDidBecomeInactive(source: context?.source, interruptionReason: context?.interruptionContext?.reason)
             }
         }
         resumptionObserver = center.addObserver(
@@ -311,8 +327,8 @@ extension WorkAudioPlayer {
             object: session,
             queue: .main
         ) { [weak self] notification in
-            let shouldResume = (notification.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext)?
-                .recommendation == .shouldResume
+            let shouldResume = (notification.userInfo?[AVAudioSession.resumptionContextKey] as? AVAudioSession.ResumptionContext)
+                .map { $0.recommendation == .shouldResume }
             MainActor.assumeIsolated {
                 self?.handleAudioSessionResumption(shouldResume: shouldResume)
             }
@@ -323,11 +339,7 @@ extension WorkAudioPlayer {
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self else { return }
-                self.audioSessionActivationGeneration &+= 1
-                self.isAudioSessionActive = false
-                self.isActivatingAudioSession = false
-                self.logPlayback(.error, "mediaServicesWereLost pos=\(self.position.rounded())")
+                self?.handleMediaServicesLost()
             }
         }
         mediaResetObserver = center.addObserver(
@@ -346,63 +358,11 @@ extension WorkAudioPlayer {
         ) { [weak self] notification in
             let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             let previousRoute = notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
-            guard let rawReason,
-                  AVAudioSession.RouteChangeReason(rawValue: rawReason) == .oldDeviceUnavailable,
-                  previousRoute?.outputs.contains(where: \.isDisconnectableAudioOutput) == true else { return }
+            let previous = previousRoute.map(PlaybackRoute.init)
             MainActor.assumeIsolated {
-                self?.logPlayback(.info, "routeDisconnected reason=\(rawReason)")
-                self?.pauseCurrent(reason: "routeDisconnected")
+                self?.handleRouteChange(previous: previous, reason: rawReason.flatMap(AVAudioSession.RouteChangeReason.init))
             }
         }
         #endif
     }
-
-    func handleAudioSessionDidBecomeInactive(source: String = "unknown", interruptionReason: String = "none") {
-        let hadWantsPlayback = playbackState.wantsPlayback
-        audioSessionActivationGeneration &+= 1
-        isAudioSessionActive = false
-        isActivatingAudioSession = false
-        if hadWantsPlayback {
-            wasPlayingBeforeInterruption = true
-        }
-        logPlayback(
-            .notice,
-            "sessionDidBecomeInactive source=\(source) reason=\(interruptionReason) wantsPlayback=\(hadWantsPlayback) willResume=\(wasPlayingBeforeInterruption)"
-        )
-        pauseCurrent(preservingInterruption: true, reason: "audioSessionInactive")
-    }
-
-    func handleAudioSessionResumption(shouldResume: Bool) {
-        let resume = shouldResume && wasPlayingBeforeInterruption
-        logPlayback(
-            .info,
-            "sessionResumption shouldResume=\(shouldResume) wasPlaying=\(wasPlayingBeforeInterruption) willResume=\(resume)"
-        )
-        wasPlayingBeforeInterruption = false
-        if resume {
-            playCurrent()
-        }
-    }
-
-    func handleMediaServicesWereReset() {
-        let shouldResume = playbackState.wantsPlayback || wasPlayingBeforeInterruption
-        logPlayback(.warning, "mediaServicesWereReset shouldResume=\(shouldResume) pos=\(position.rounded())")
-        audioSessionActivationGeneration &+= 1
-        isAudioSessionActive = false
-        isActivatingAudioSession = false
-        wasPlayingBeforeInterruption = false
-        appBackgroundedRecoveryAttempt = 0
-        configureAudioSession()
-        configureRemoteCommands()
-        guard currentTrack != nil else { return }
-        loadCurrent(siblings: siblings, autoPlay: shouldResume, resumePosition: position)
-    }
 }
-
-#if os(iOS)
-nonisolated private extension AVAudioSessionPortDescription {
-    var isDisconnectableAudioOutput: Bool {
-        [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .headphones].contains(portType)
-    }
-}
-#endif

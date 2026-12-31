@@ -695,7 +695,7 @@ struct WorkAudioPlayerNarrationSkipTests {
             client: makeStubClient(),
             library: LocalWorkLibrary(directory: root.appendingPathComponent("LocalWorks", isDirectory: true), requiresSecurityScope: false)
         )
-        return WorkAudioPlayer(
+        let player = WorkAudioPlayer(
             source: source,
             narrationSettings: settings,
             subtitleStorage: storage ?? AISubtitleStorage(directory: root.appendingPathComponent("LocalWorks", isDirectory: true)),
@@ -706,6 +706,8 @@ struct WorkAudioPlayerNarrationSkipTests {
             narrationSkipModelProvider: { Self.testModelID },
             narrationSkipCredentialKeyProvider: narrationSkipCredentialKeyProvider ?? { "openRouter|0" }
         )
+        player.isOutputPlaying = { _ in true }
+        return player
     }
 
     @Test func doesNotTriggerDuringActivePreviewAndTriggersOnceFinalized() async throws {
@@ -740,7 +742,7 @@ struct WorkAudioPlayerNarrationSkipTests {
         await player.loadTask?.value
         player.player.replaceCurrentItem(with: nil)
         player.narrationSettings.isEnabled = true
-        player.updatePlaybackProgress(position: 0.5, duration: 30, state: .playing)
+        player.simulatePlayback(position: 0.5, duration: 30, state: .playing)
 
         let previewLines = [
             SubtitleLine(start: 0, end: 3, originalText: "んっ", translatedText: "嗯啊"),
@@ -858,18 +860,18 @@ struct WorkAudioPlayerNarrationSkipTests {
         await player.loadTask?.value
         player.player.replaceCurrentItem(with: nil)
 
-        player.updatePlaybackProgress(position: 0.5, duration: 30, state: .playing)
+        player.simulatePlayback(position: 0.5, duration: 30, state: .playing)
         player.updateSubtitle()
         player.syncNarration()
         player.prefetchUpcomingNarration()
         try await waitUntil { edge.requests.map(\.text) == ["晚上好"] }
 
-        player.updatePlaybackProgress(position: 3.5, duration: 30, state: .playing)
+        player.simulatePlayback(position: 3.5, duration: 30, state: .playing)
         player.updateSubtitle()
         player.syncNarration()
         try await Task.sleep(for: .milliseconds(40))
 
-        player.updatePlaybackProgress(position: 6.5, duration: 30, state: .playing)
+        player.simulatePlayback(position: 6.5, duration: 30, state: .playing)
         player.updateSubtitle()
         player.syncNarration()
         try await Task.sleep(for: .milliseconds(40))
@@ -919,7 +921,7 @@ struct WorkAudioPlayerNarrationSkipTests {
         ]
         player.setSubtitleState(lines: lines, sources: [.original], active: .original)
         player.narrationSettings.isEnabled = true
-        player.updatePlaybackProgress(position: 1.0, duration: 30, state: .playing)
+        player.simulatePlayback(position: 1.0, duration: 30, state: .playing)
         player.updateSubtitle()
 
         player.syncNarration()
@@ -988,7 +990,7 @@ struct WorkAudioPlayerNarrationSkipTests {
         #expect(player.activeSubtitleSource == .aiGenerated)
 
         player.narrationSettings.isEnabled = true
-        player.updatePlaybackProgress(position: 0.5, duration: 30, state: .playing)
+        player.simulatePlayback(position: 0.5, duration: 30, state: .playing)
         player.syncNarration()
         try await waitUntil { player.narrationSkippedIndices == Set([0]) && player.narrationPlayer.currentItem == nil }
 
@@ -1044,7 +1046,7 @@ struct WorkAudioPlayerNarrationSkipTests {
 
         player.setSubtitleState(lines: [SubtitleLine(start: 0, end: 5, text: "嗯啊")], sources: [.original], active: .original)
         player.narrationSettings.isEnabled = true
-        player.updatePlaybackProgress(position: 1.0, duration: 30, state: .playing)
+        player.simulatePlayback(position: 1.0, duration: 30, state: .playing)
         player.updateSubtitle()
         player.syncNarration()
         try await waitUntil { edge.requests.map(\.text) == ["嗯啊"] && player.narrationPlayer.currentItem != nil }
@@ -1107,7 +1109,7 @@ struct WorkAudioPlayerNarrationSkipTests {
         #expect(player.subtitles.count == 2)
 
         player.narrationSettings.isEnabled = true
-        player.updatePlaybackProgress(position: 0.5, duration: 30, state: .playing)
+        player.simulatePlayback(position: 0.5, duration: 30, state: .playing)
         player.updateSubtitle()
         player.syncNarration()
         try await waitUntilMainActor { await classifier.hasPendingWaiter }
@@ -1228,7 +1230,7 @@ struct WorkAudioPlayerNarrationSkipTests {
             circleName: "测试社团"
         )
         player.narrationSettings.isEnabled = true
-        player.updatePlaybackProgress(position: 0.5, duration: 30, state: .playing)
+        player.simulatePlayback(position: 0.5, duration: 30, state: .playing)
         player.subtitleLoadGeneration &+= 1
         let expectedGeneration = player.subtitleLoadGeneration
 
@@ -1292,7 +1294,7 @@ struct WorkAudioPlayerNarrationSkipTests {
 
         player.setSubtitleState(lines: [SubtitleLine(start: 0, end: 5, text: "嗯啊")], sources: [.original], active: .original)
         player.narrationSettings.isEnabled = true
-        player.updatePlaybackProgress(position: 1.0, duration: 30, state: .playing)
+        player.simulatePlayback(position: 1.0, duration: 30, state: .playing)
         player.updateSubtitle()
         player.syncNarration()
 
@@ -1371,7 +1373,7 @@ struct WorkAudioPlayerNarrationSkipTests {
         let lines = [SubtitleLine(start: 0, end: 5, text: "嗯啊")]
         player.setSubtitleState(lines: lines, sources: [.original], active: .original)
         player.narrationSettings.isEnabled = true
-        player.updatePlaybackProgress(position: 1.0, duration: 30, state: .playing)
+        player.simulatePlayback(position: 1.0, duration: 30, state: .playing)
         player.updateSubtitle()
         player.syncNarration()
 

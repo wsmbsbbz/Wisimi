@@ -51,13 +51,15 @@ struct AISubtitleIncrementalIntegrationTests {
                 .appendingPathComponent("wisimi-tts-\(UUID().uuidString)", isDirectory: true)
         )
         let source = WorkSource(client: makeStubClient(), library: .shared)
-        return WorkAudioPlayer(
+        let player = WorkAudioPlayer(
             source: source,
             narrationSettings: settings,
             subtitleStorage: storage,
             synthesis: coordinator,
             subtitlePreviewProvider: previewProvider
         )
+        player.isOutputPlaying = { _ in true }
+        return player
     }
 
     @Test func cloudIncrementalDeliveryFinalizeOrderAndNarrationContinuity() async throws {
@@ -98,7 +100,7 @@ struct AISubtitleIncrementalIntegrationTests {
         )
         await player.loadTask?.value
         player.player.replaceCurrentItem(with: nil)
-        player.updatePlaybackProgress(position: 0.0, duration: 180, state: .playing)
+        player.simulatePlayback(position: 0.0, duration: 180, state: .playing)
         player.setNarrationEnabled(true)
 
         let store = AISubtitleStore(
@@ -416,7 +418,7 @@ struct AISubtitleIncrementalIntegrationTests {
 
         // Manually switch to AI with untranslated line & narration enabled -> Mandarin TTS must NOT speak Japanese.
         player.selectSubtitleSource(.aiGenerated)
-        player.updatePlaybackProgress(position: 0.0, duration: 180, state: .playing)
+        player.simulatePlayback(position: 0.0, duration: 180, state: .playing)
         player.setNarrationEnabled(true)
         try await Task.sleep(for: .milliseconds(80))
         #expect(tts.requestedTexts.isEmpty)
