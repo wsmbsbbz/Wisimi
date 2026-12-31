@@ -261,6 +261,28 @@ final class RemoteCoverCache {
         return image
     }
 
+    func loadFirst(
+        _ urls: [URL],
+        decode: @escaping @MainActor (URL) async throws -> UIImage?
+    ) async throws -> UIImage? {
+        var lastError: Error?
+        for url in urls {
+            try Task.checkCancellation()
+            do {
+                if let image = try await load(url, decode: { try await decode(url) }) {
+                    return image
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                lastError = error
+            }
+        }
+        if let lastError { throw lastError }
+        return nil
+    }
+
     private func release(_ consumer: UUID, for url: URL) {
         guard pending[url]?.consumers.remove(consumer) != nil, pending[url]?.consumers.isEmpty == true else { return }
         pending.removeValue(forKey: url)?.task.cancel()
@@ -297,10 +319,11 @@ struct CoverImage: View {
     var size: CGSize?
     var contentMode: ContentMode = .fill
     var onImageLoaded: ((URL, UIImage) -> Void)?
+    var fallbackURL: URL?
 
     @Environment(\.displayScale) private var displayScale
     @State private var localLoader = LocalCoverImageLoader()
-    @State private var remoteResult: (url: URL, image: UIImage?)?
+    @State private var remoteResult: (urls: [URL], image: UIImage?)?
 
     private var localLoadKey: LocalLoadKey? {
         guard let url, url.isFileURL else { return nil }
@@ -315,8 +338,9 @@ struct CoverImage: View {
             if let url, url.isFileURL {
                 localCoverContent(for: url)
             } else if let url {
-                remoteCoverContent(for: url)
-                    .task(id: url) { await loadRemoteCover(url) }
+                let urls = [url] + (fallbackURL.map { [$0] } ?? [])
+                remoteCoverContent(for: url, candidates: urls)
+                    .task(id: urls) { await loadRemoteCover(urls) }
             } else {
                 placeholder
             }
@@ -341,23 +365,25 @@ struct CoverImage: View {
     }
 
     @ViewBuilder
-    private func remoteCoverContent(for url: URL) -> some View {
-        if let remoteResult, remoteResult.url == url, let image = remoteResult.image {
+    private func remoteCoverContent(for url: URL, candidates: [URL]) -> some View {
+        if let image = remoteCache.image(for: url) {
             artwork(Image(uiImage: image))
-        } else if let image = remoteCache.image(for: url) {
+        } else if let remoteResult, remoteResult.urls == candidates, let image = remoteResult.image {
             artwork(Image(uiImage: image))
-        } else if remoteResult?.url == url {
+        } else if let fallbackURL, let image = remoteCache.image(for: fallbackURL) {
+            artwork(Image(uiImage: image))
+        } else if remoteResult?.urls == candidates {
             placeholder
         } else {
             ProgressView()
         }
     }
 
-    private func loadRemoteCover(_ url: URL) async {
+    private func loadRemoteCover(_ urls: [URL]) async {
         let image: UIImage?
         let scale = displayScale
         do {
-            image = try await remoteCache.load(url) {
+            image = try await remoteCache.loadFirst(urls) { url in
                 try await LocalCoverImageLoader.loadDownsampledImage(
                     from: url,
                     maxPixelSize: LocalCoverImageLoader.targetMaxPixelSize(for: nil, displayScale: scale),
@@ -372,7 +398,7 @@ struct CoverImage: View {
             image = nil
         }
         guard !Task.isCancelled else { return }
-        remoteResult = (url, image)
+        remoteResult = (urls, image)
     }
 
     @ViewBuilder

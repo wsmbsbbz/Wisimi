@@ -205,6 +205,7 @@ struct WorksListView: View {
                         path.append(.detail(reference))
                     },
                     onSearchQuery: applySearchQuery,
+                    selectsCatalogCover: true,
                     emptyContent: {
                         EmptyStateView {
                             await loadWorks(page: 1)

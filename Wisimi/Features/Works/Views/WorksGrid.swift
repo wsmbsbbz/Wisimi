@@ -8,6 +8,7 @@ struct MasonryGrid: View {
     let works: [WorkPresentation]
     let onSelect: (WorkReference) -> Void
     var onSearchQuery: ((String) -> Void)?
+    var selectsCatalogCover = false
     @State private var availableWidth: CGFloat = 0
 
     private var leftColumn: [WorkPresentation] {
@@ -52,7 +53,7 @@ struct MasonryGrid: View {
                 Button {
                     onSelect(work.id)
                 } label: {
-                    WorkRow(work: work, width: columnWidth)
+                    WorkRow(work: work, width: columnWidth, selectsCatalogCover: selectsCatalogCover)
                 }
                 .buttonStyle(.plain)
                 .contextMenu {

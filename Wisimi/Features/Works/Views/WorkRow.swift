@@ -6,12 +6,22 @@ private let maxCardTags = 3
 struct WorkRow: View {
     let work: WorkPresentation
     let width: CGFloat
+    var selectsCatalogCover = false
+    @Environment(\.displayScale) private var displayScale
     @State private var downloads = DownloadStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
     private var coverSize: CGSize {
         CGSize(width: width, height: width * 3 / 4)
+    }
+
+    private var coverURLs: [URL] {
+        guard selectsCatalogCover else { return work.coverURL.map { [$0] } ?? [] }
+        return work.catalogCoverURLs(pixelSize: CGSize(
+            width: ceil(coverSize.width * displayScale),
+            height: ceil(coverSize.height * displayScale)
+        ))
     }
 
     private var downloadBadge: (text: String, symbol: String)? {
@@ -117,14 +127,16 @@ struct WorkRow: View {
 
     private var coverView: some View {
         let coverShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let urls = coverURLs
 
         return Group {
-            if let coverURL = work.coverURL {
+            if let coverURL = urls.first {
                 CoverImage(
                     url: coverURL,
                     cornerRadius: 0,
                     size: coverSize,
-                    contentMode: .fill
+                    contentMode: .fill,
+                    fallbackURL: urls.dropFirst().first
                 )
             } else {
                 noCoverPlaceholder
