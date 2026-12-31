@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import Wisimi
@@ -5,6 +6,30 @@ import Testing
 @Suite("Models and Decoding")
 @MainActor
 struct ModelsAndDecodingTests {
+    @Test(arguments: [
+        [240, 180], [537, 403], [241, 180], [240, 181]
+    ])
+    func onlineCoverSelection(pixels: [Int]) throws {
+        let json = #"{"id":1712782,"title":"Work","name":"Circle","has_subtitle":false,"thumbnailCoverUrl":"https://example.org/cover?type=240x240","mainCoverUrl":"https://example.org/cover?type=main","tags":[],"vas":[]}"#
+        let work = try JSONDecoder().decode(WorkSummary.self, from: Data(json.utf8)).presentation
+        let thumbnail = "https://example.org/cover?type=240x240"
+        let main = "https://example.org/cover?type=main"
+        let urls = work.catalogCoverURLs(pixelSize: CGSize(width: pixels[0], height: pixels[1]))
+        #expect(work.coverURL?.absoluteString == thumbnail)
+        #expect(urls.map(\.absoluteString) == (pixels == [240, 180] ? [thumbnail] : [main, thumbnail]))
+    }
+
+    @Test(arguments: [nil, "file:///bad.jpg", "https://example.org/cover"] as [String?])
+    func onlineCoverSelectionWhenMainIsUnavailable(main: String?) throws {
+        var json: [String: Any] = [
+            "id": 1, "title": "Work", "name": "Circle", "has_subtitle": false,
+            "thumbnailCoverUrl": "https://example.org/cover", "tags": [], "vas": []
+        ]
+        json["mainCoverUrl"] = main
+        let work = try JSONDecoder().decode(WorkSummary.self, from: JSONSerialization.data(withJSONObject: json)).presentation
+        #expect(work.catalogCoverURLs(pixelSize: CGSize(width: 537, height: 403)).map(\.absoluteString) == ["https://example.org/cover"])
+    }
+
     @Test func decodeModels() throws {
         let decoder = JSONDecoder()
         let list = #"{"works":[{"id":1,"title":"Work","name":"Circle","duration":90,"rate_average_2dp":4.8,"has_subtitle":true,"thumbnailCoverUrl":"https://example.com/a.jpg","tags":[{"id":1,"name":"耳かき"}],"vas":[{"id":"va","name":"声优"}]}],"pagination":{"currentPage":1,"pageSize":20,"totalCount":42}}"#

@@ -69,6 +69,67 @@ struct WorkContextPreviewTests {
         #expect(cache.image(for: url) === image)
     }
 
+    @Test("A cold or warm main cover does not request the thumbnail")
+    func mainCover() async throws {
+        let cache = RemoteCoverCache()
+        let main = try #require(URL(string: "https://example.org/main.jpg"))
+        let thumbnail = try #require(URL(string: "https://example.org/thumbnail.jpg"))
+        let mainImage = UIGraphicsImageRenderer(size: CGSize(width: 560, height: 420)).image { _ in }
+        var requests: [URL] = []
+        for _ in 0 ..< 2 {
+            let image = try await cache.loadFirst([main, thumbnail]) { url in
+                requests.append(url)
+                return mainImage
+            }
+            #expect(image === mainImage)
+        }
+        #expect(requests == [main])
+    }
+
+    @Test("A failed main cover uses the thumbnail without caching it as the main cover", arguments: [true, false])
+    func thumbnailFallback(httpError: Bool) async throws {
+        let cache = RemoteCoverCache()
+        let main = try #require(URL(string: "https://example.org/main.jpg"))
+        let thumbnail = try #require(URL(string: "https://example.org/thumbnail.jpg"))
+        let thumbnailImage = UIGraphicsImageRenderer(size: CGSize(width: 240, height: 180)).image { _ in }
+        var requests: [URL] = []
+        for _ in 0 ..< 2 {
+            let image = try await cache.loadFirst([main, thumbnail]) { url in
+                requests.append(url)
+                if url == thumbnail { return thumbnailImage }
+                if httpError { throw URLError(.badServerResponse) }
+                return LocalCoverImageLoader.downsampleImage(from: Data("bad image".utf8), maxPixelSize: 1260)
+            }
+            #expect(image === thumbnailImage)
+        }
+        #expect(requests == [main, thumbnail, main])
+        #expect(cache.image(for: main) == nil)
+    }
+
+    @Test("A cancelled card does not load its thumbnail or replace another card's cover")
+    func cancelledCover() async throws {
+        let cache = RemoteCoverCache()
+        let main = try #require(URL(string: "https://example.org/main.jpg"))
+        let thumbnail = try #require(URL(string: "https://example.org/thumbnail.jpg"))
+        let next = try #require(URL(string: "https://example.org/next.jpg"))
+        let nextImage = UIGraphicsImageRenderer(size: CGSize(width: 560, height: 420)).image { _ in }
+        var finishMain: CheckedContinuation<Void, Never>?
+        let old = Task {
+            try await cache.loadFirst([main, thumbnail]) { url in
+                #expect(url == main)
+                await withCheckedContinuation { finishMain = $0 }
+                return nil
+            }
+        }
+        try await waitUntil { finishMain != nil }
+        old.cancel()
+        let newImage = try await cache.loadFirst([next]) { _ in nextImage }
+        finishMain?.resume()
+        await #expect(throws: CancellationError.self) { try await old.value }
+        #expect(newImage === nextImage)
+        #expect(cache.image(for: thumbnail) == nil)
+    }
+
     @Test("A failed decode can be retried")
     func retryCover() async throws {
         let cache = RemoteCoverCache()

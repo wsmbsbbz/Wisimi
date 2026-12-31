@@ -11,6 +11,7 @@ struct PagedWorksContent<EmptyContent: View>: View {
     let onPageChanged: (Int) async -> Void
     let onSelect: (WorkReference) -> Void
     var onSearchQuery: ((String) -> Void)?
+    var selectsCatalogCover = false
     @ViewBuilder let emptyContent: () -> EmptyContent
 
     var body: some View {
@@ -29,8 +30,13 @@ struct PagedWorksContent<EmptyContent: View>: View {
                         Task { await onRetry() }
                     }
                 }
-                MasonryGrid(works: works, onSelect: onSelect, onSearchQuery: onSearchQuery)
-                    .opacity(isLoading ? 0.65 : 1)
+                MasonryGrid(
+                    works: works,
+                    onSelect: onSelect,
+                    onSearchQuery: onSearchQuery,
+                    selectsCatalogCover: selectsCatalogCover
+                )
+                .opacity(isLoading ? 0.65 : 1)
                 PaginationControls(
                     currentPage: currentPage,
                     totalPages: pagination?.totalPages,

@@ -99,10 +99,19 @@ struct WorkSummary: Decodable, Identifiable {
     let rateAverage: Double?
     let hasSubtitle: Bool
     let thumbnailCover: String?
+    let mainCover: String?
     let tags: [NameItem]
     let vas: [NameItem]
 
-    var thumbnailCoverURL: URL? { thumbnailCover.flatMap(URL.init(string:)) }
+    var thumbnailCoverURL: URL? { Self.remoteCoverURL(thumbnailCover) }
+    var mainCoverURL: URL? { Self.remoteCoverURL(mainCover) }
+
+    private static func remoteCoverURL(_ value: String?) -> URL? {
+        guard let value, let url = URL(string: value),
+              url.scheme == "https" || url.scheme == "http",
+              url.host != nil else { return nil }
+        return url
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id
@@ -112,6 +121,7 @@ struct WorkSummary: Decodable, Identifiable {
         case rateAverage = "rate_average_2dp"
         case hasSubtitle = "has_subtitle"
         case thumbnailCover = "thumbnailCoverUrl"
+        case mainCover = "mainCoverUrl"
         case tags
         case vas
     }

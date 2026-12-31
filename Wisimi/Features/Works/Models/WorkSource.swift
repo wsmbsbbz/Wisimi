@@ -19,8 +19,17 @@ nonisolated struct WorkPresentation: Equatable, Identifiable, Sendable {
     let coverURL: URL?
     let tags: [NameItem]
     let voiceActors: [NameItem]
+    var catalogMainCoverURL: URL?
 
     var id: WorkReference { reference }
+
+    func catalogCoverURLs(pixelSize: CGSize) -> [URL] {
+        guard let coverURL else { return catalogMainCoverURL.map { [$0] } ?? [] }
+        // A 4:3 card can use the service's 240 px thumbnail without upscaling up to 240×180.
+        guard pixelSize.width > 240 || pixelSize.height > 180,
+              let catalogMainCoverURL, catalogMainCoverURL != coverURL else { return [coverURL] }
+        return [catalogMainCoverURL, coverURL]
+    }
 }
 
 extension WorkSummary {
@@ -36,7 +45,8 @@ extension WorkSummary {
             hasSubtitle: hasSubtitle,
             coverURL: thumbnailCoverURL,
             tags: tags,
-            voiceActors: vas
+            voiceActors: vas,
+            catalogMainCoverURL: mainCoverURL
         )
     }
 }
