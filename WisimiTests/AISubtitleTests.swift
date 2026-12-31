@@ -867,9 +867,9 @@ struct AISubtitleTests {
         let player = WorkAudioPlayer(source: source, narrationSettings: AINarrationSettings(), subtitleStorage: storage)
         var intents: [Bool] = []
         player.onPlaybackIntentChanged = { intents.append($0) }
-        player.updatePlaybackProgress(state: .preparing)
-        player.updatePlaybackProgress(state: .playing)
-        player.updatePlaybackProgress(state: .paused)
+        player.simulatePlayback(state: .preparing)
+        player.simulatePlayback(state: .playing)
+        player.simulatePlayback(state: .paused)
         #expect(intents == [true, false])
         player.onPlaybackIntentChanged = nil
         player.play(queue: siblings.playableTracks, start: siblings[0], siblings: siblings, work: work)

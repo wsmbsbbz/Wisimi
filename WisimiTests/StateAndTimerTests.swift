@@ -46,19 +46,18 @@ struct StateAndTimerTests {
     }
 
     @Test func playbackStateTransitions() {
-        var state = PlaybackState.paused.receiving(.play)
-        #expect(state == .preparing && state.wantsPlayback)
-        state = state.receiving(.pause).receiving(.outputStarted)
-        #expect(state == .paused)
-        state = state.receiving(.play).receiving(.pause).receiving(.play)
-        #expect(state.wantsPlayback)
-        state = state.receiving(.outputStarted)
-        #expect(state == .playing)
-        #expect(state.receiving(.waiting) == .preparing)
-        #expect(PlaybackState.paused.receiving(.waiting) == .paused)
-        for event in [PlaybackState.Event.pause] {
-            #expect(state.receiving(event) == .paused)
-        }
+        let player = WorkAudioPlayer(source: WorkSource(client: makeStubClient(), library: .shared), narrationSettings: AINarrationSettings())
+        player.simulatePlayback(state: .preparing)
+        #expect(player.playbackState.wantsPlayback)
+        player.pauseCurrent()
+        _ = player.transition(.sample(item: player.machine.itemID, output: .playing, position: 1, periodic: true))
+        #expect(player.playbackState == .paused)
+        player.simulatePlayback(state: .playing)
+        #expect(player.playbackState == .playing)
+        player.simulatePlayback(state: .preparing)
+        #expect(player.playbackState == .preparing)
+        player.pauseCurrent()
+        #expect(player.playbackState == .paused)
     }
 
     @Test func sleepTimerExpiration() {

@@ -107,7 +107,7 @@ extension WorkAudioPlayer {
             }
             replaceQueue(updated, currentIndex: min(removeIndex, updated.count - 1), syncContext: true)
             resetNarrationSession()
-            loadCurrent(siblings: siblings, autoPlay: playbackState.wantsPlayback)
+            loadCurrent(siblings: siblings, autoPlay: playbackState.wantsPlayback, reuseActiveAudioSession: machine.session == .active)
             return
         }
 
@@ -136,14 +136,14 @@ extension WorkAudioPlayer {
     func next(flushingCurrentWorkProgress: Bool = true, isAutoAdvance: Bool = false) {
         resetEndOfTrackSleepTimerIfNeeded()
         guard currentIndex + 1 < queueItems.count else {
-            pauseCurrent(flushingWorkProgress: flushingCurrentWorkProgress, reason: "queueEnded")
+            send(.stop(.queueEnd), flushingWorkProgress: flushingCurrentWorkProgress)
             return
         }
         if flushingCurrentWorkProgress {
             flushCurrentWorkProgress()
         }
         replaceQueue(queueItems, currentIndex: currentIndex + 1, syncContext: true)
-        loadCurrent(siblings: siblings, autoPlay: true, reuseActiveAudioSession: isAutoAdvance)
+        loadCurrent(siblings: siblings, autoPlay: true, reuseActiveAudioSession: isAutoAdvance && machine.session == .active)
     }
 
     func skipBackward(seconds: TimeInterval = 15) {

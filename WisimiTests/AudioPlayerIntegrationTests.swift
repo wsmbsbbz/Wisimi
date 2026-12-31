@@ -110,7 +110,7 @@ struct AudioPlayerIntegrationTests {
 
         player.narrationSettings.isEnabled = true
         player.setNarrationState(.failed("旧句失败"))
-        player.updatePlaybackProgress(state: .playing)
+        player.simulatePlayback(state: .playing)
         player.setCurrentSubtitleIndex(nil)
         player.syncNarration()
         #expect(player.narrationState == .enabled)
@@ -122,15 +122,15 @@ struct AudioPlayerIntegrationTests {
         ]
         player.setSubtitleState(lines: gapLines, sources: player.availableSubtitleSources, active: player.activeSubtitleSource)
         player.setCurrentSubtitleIndex(0)
-        player.updatePlaybackProgress(position: 2.0, state: .playing)
+        player.simulatePlayback(position: 2.0, state: .playing)
         player.syncNarration()
         player.narrationPlayer.replaceCurrentItem(with: AVPlayerItem(url: playbackURL))
-        player.updatePlaybackProgress(position: 5.0, state: .playing)
+        player.simulatePlayback(position: 5.0, state: .playing)
         player.setCurrentSubtitleIndex(nil)
         player.syncNarration()
         #expect(player.narrationPlayer.currentItem != nil)
 
-        player.updatePlaybackProgress(position: 10.0, state: .playing)
+        player.simulatePlayback(position: 10.0, state: .playing)
         player.syncNarration()
         #expect(player.narrationPlayer.currentItem == nil)
 
@@ -178,7 +178,7 @@ struct AudioPlayerIntegrationTests {
         #expect(abs(player.position - 2) < 0.01)
 
         try await waitUntil {
-            !player.isSeekingPlayer && abs(player.position - 2) < 0.6 && player.currentSubtitle?.originalText == "视频字幕"
+            !player.machine.seeking && abs(player.position - 2) < 0.6 && player.currentSubtitle?.originalText == "视频字幕"
         }
 
         player.loadCurrent(siblings: player.queue, autoPlay: false, resumePosition: 2.5)
@@ -204,8 +204,9 @@ struct AudioPlayerIntegrationTests {
         try await waitUntil { player.sleepTimer == .off && player.playbackState == .paused }
         #expect(player.currentIndex == 0)
 
+        player.setRepeatMode(.sequential)
         player.playCurrent()
-        player.trackDidEnd()
+        player.trackDidEnd(itemID: player.machine.itemID)
         #expect(player.currentIndex == 1)
         #expect(player.currentTrack?.isAudio == true)
         player.previous()
@@ -235,7 +236,7 @@ struct AudioPlayerIntegrationTests {
         player.togglePlayback()
         try await waitUntil { player.playbackState == .playing }
 
-        player.updatePlaybackProgress(state: player.playbackState.receiving(.waiting))
+        player.simulatePlayback(state: .preparing)
         player.updateNowPlaying()
         #expect(player.playbackState.wantsPlayback)
         #expect(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Int == 0)
@@ -244,13 +245,12 @@ struct AudioPlayerIntegrationTests {
         #expect(player.playbackState == .paused)
 
         player.playCurrent()
-        player.wasPlayingBeforeInterruption = player.playbackState.wantsPlayback
-        player.pauseCurrent(preservingInterruption: true)
-        #expect(player.wasPlayingBeforeInterruption)
+        player.handleAudioSessionDidBecomeInactive(source: .system, interruptionReason: .default)
+        #expect(player.machine.block == .interruption)
         player.pauseCurrent()
-        #expect(!player.wasPlayingBeforeInterruption)
+        #expect(player.machine.block != .interruption)
 
-        player.failPlayback("验证错误")
+        player.send(.stop(.mediaFailed))
         #expect(player.playbackState == .paused && player.playbackError != nil)
         player.retryPlayback()
         #expect(player.playbackState.wantsPlayback && player.playbackError == nil)
@@ -275,7 +275,7 @@ struct AudioPlayerIntegrationTests {
 
         player.setSleepTimer(.endOfTrack)
         let index = player.currentIndex
-        player.trackDidEnd()
+        player.trackDidEnd(itemID: player.machine.itemID)
         #expect(player.currentIndex == index && player.playbackState == .paused && player.sleepTimer == .off)
 
         player.setSleepTimer(.endOfTrack)
@@ -478,7 +478,7 @@ struct AudioPlayerIntegrationTests {
         try player.prepareDebugPlayback()
         await player.loadTask?.value
         settings.isEnabled = true
-        player.updatePlaybackProgress(state: .playing)
+        player.simulatePlayback(state: .playing)
 
         let subtitles = [
             SubtitleLine(start: 0, end: 5, text: "第一句"),
@@ -524,10 +524,10 @@ struct AudioPlayerIntegrationTests {
         let player = Self.makePlayer()
         try player.prepareDebugPlayback()
         player.playCurrent()
-        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
+        try await waitUntil { player.playbackState == .playing && !player.machine.activating }
 
         player.seek(to: 5)
-        try await waitUntil { !player.isSeekingPlayer && player.playbackState == .playing }
+        try await waitUntil { !player.machine.seeking && player.playbackState == .playing }
 
         let playbackURL = try #require(player.currentTrack?.playbackURL)
         player.narrationPlayer.replaceCurrentItem(with: AVPlayerItem(url: playbackURL))
@@ -537,11 +537,11 @@ struct AudioPlayerIntegrationTests {
         try await waitUntil { player.playbackState == .paused && player.narrationPlayer.currentItem == nil }
     }
 
-    @Test func externalPausePreservesInterruptionWhenSessionDeactivates() async throws {
+    @Test func unknownDeactivationDoesNotGrantResumption() async throws {
         let player = Self.makePlayer()
         try player.prepareDebugPlayback()
         player.playCurrent()
-        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
+        try await waitUntil { player.playbackState == .playing && !player.machine.activating }
 
         player.player.pause()
         NotificationCenter.default.post(
@@ -550,7 +550,7 @@ struct AudioPlayerIntegrationTests {
         )
         try await waitUntil { player.playbackState == .paused }
         try await Task.sleep(for: .milliseconds(50))
-        #expect(player.wasPlayingBeforeInterruption)
+        #expect(player.machine.block != .interruption)
         player.pauseCurrent()
     }
 
@@ -559,7 +559,7 @@ struct AudioPlayerIntegrationTests {
         try player.prepareDebugPlayback()
         player.setRepeatMode(.sequential)
         player.playCurrent()
-        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
+        try await waitUntil { player.playbackState == .playing && !player.machine.activating }
 
         player.updatePlaybackProgress(duration: 0)
         let currentItem = try #require(player.player.currentItem)
@@ -571,24 +571,65 @@ struct AudioPlayerIntegrationTests {
         player.pauseCurrent()
     }
 
+    @Test func shortTrackLoopsUntilEndTimer() async throws {
+        let player = Self.makePlayer()
+        player.makePlayerItem = { _ in AVPlayerItem(url: TestFixtures.silenceMP3URL) }
+        try player.prepareDebugPlayback()
+        player.setDebugMetadata(currentIndex: 0)
+        player.setRepeatMode(.singleTrack)
+        let firstSeek = player.machine.seekID
+        player.playCurrent()
+        try await waitUntil { player.machine.seekID >= firstSeek + 2 }
+        #expect(player.currentIndex == 0 && player.playbackState.wantsPlayback)
+        player.setSleepTimer(.endOfTrack)
+        try await waitUntil { player.sleepTimer == .off && player.playbackState == .paused }
+        #expect(player.currentIndex == 0 && player.player.rate == 0)
+        #expect(player.keepAliveHandle == nil && player.stallRecoveryTask == nil)
+    }
+
+    @Test func duplicateEndAndRemotePauseInvalidateRecovery() async throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.setRepeatMode(.sequential)
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing }
+        let old = try #require(player.player.currentItem)
+        let center = NotificationCenter.default
+        center.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: old)
+        let current = try #require(player.player.currentItem)
+        #expect(current !== old && player.currentIndex == 1)
+        center.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: old)
+        #expect(player.player.currentItem === current && player.playbackState.wantsPlayback)
+        center.post(name: AVPlayerItem.playbackStalledNotification, object: current)
+        let recovery = try #require(player.stallRecoveryTask)
+        player.executeRemote(.pause, receivedAt: 0)
+        #expect(recovery.isCancelled)
+        #expect(player.stallRecoveryTask == nil && player.stallDeadline == nil && player.keepAliveHandle == nil)
+        center.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: current)
+        center.post(name: AVPlayerItem.playbackStalledNotification, object: current)
+        await recovery.value
+        #expect(player.playbackState == .paused && player.player.rate == 0)
+        #expect(player.stallRecoveryTask == nil && player.currentIndex == 1)
+    }
+
     @Test func duplicateSessionInactivePreservesResumptionFlag() async throws {
         let player = Self.makePlayer()
         try player.prepareDebugPlayback()
         player.playCurrent()
-        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
+        try await waitUntil { player.playbackState == .playing && !player.machine.activating }
 
-        player.handleAudioSessionDidBecomeInactive(source: "system", interruptionReason: "default")
+        player.handleAudioSessionDidBecomeInactive(source: .system, interruptionReason: .default)
         #expect(player.playbackState == .paused)
-        #expect(!player.isAudioSessionActive)
-        #expect(player.wasPlayingBeforeInterruption)
+        #expect(player.machine.session != .active)
+        #expect(player.machine.block == .interruption)
 
         // A second deactivation while already paused must not overwrite the resumption intent.
-        player.handleAudioSessionDidBecomeInactive(source: "system", interruptionReason: "default")
-        #expect(player.wasPlayingBeforeInterruption)
+        player.handleAudioSessionDidBecomeInactive(source: .system, interruptionReason: .default)
+        #expect(player.machine.block == .interruption)
 
         player.handleAudioSessionResumption(shouldResume: true)
         #expect(player.playbackState.wantsPlayback)
-        #expect(!player.wasPlayingBeforeInterruption)
+        #expect(player.machine.block != .interruption)
         player.pauseCurrent(reason: "testCleanup")
     }
 
@@ -597,11 +638,11 @@ struct AudioPlayerIntegrationTests {
         try player.prepareDebugPlayback()
 
         player.loadCurrent(siblings: player.queue, autoPlay: true, resumePosition: 0)
-        #expect(!player.isSeekingPlayer)
+        #expect(!player.machine.seeking)
         player.pauseCurrent(reason: "testCleanup")
 
         player.loadCurrent(siblings: player.queue, autoPlay: false, resumePosition: 5)
-        #expect(player.isSeekingPlayer)
+        #expect(player.machine.seeking)
     }
 
     @Test func playbackKeepAliveLifecycleAndExpiration() async throws {
@@ -648,91 +689,241 @@ struct AudioPlayerIntegrationTests {
         try player.prepareDebugPlayback()
         player.loadCurrent(siblings: player.queue, autoPlay: true)
         #expect(recorder.begun.count == 3)
-        try await waitUntil { player.playbackState == .playing }
+        try await waitUntil { player.playbackState == .playing && player.position > 0 && player.keepAliveHandle == nil }
         #expect(player.keepAliveHandle == nil)
         #expect(recorder.ended == recorder.begun)
         player.pauseCurrent(reason: "testCleanup")
     }
 
-    @Test func autoAdvanceReusesActiveSessionAndPreservesRate() async throws {
+    @Test func autoAdvanceReusesActiveSessionAndPublishesActualRate() async throws {
         let player = Self.makePlayer()
         try player.prepareDebugPlayback()
         player.setRepeatMode(.sequential)
         player.playCurrent()
-        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
-        player.isAudioSessionActive = true
+        try await waitUntil { player.playbackState == .playing && !player.machine.activating }
         player.updateNowPlaying()
-        #expect(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Int == 1)
+        #expect(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Double == 1)
 
-        player.trackDidEnd()
+        player.trackDidEnd(itemID: player.machine.itemID)
         #expect(player.currentIndex == 1)
         #expect(player.playbackState.wantsPlayback)
-        #expect(!player.isActivatingAudioSession)
-        #expect(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Int == 1)
-
-        // Duration refresh while still preparing during auto-advance must preserve rate=1.
-        player.updatePlaybackProgress(duration: 120, state: .preparing)
+        #expect(!player.machine.activating)
+        player.player.pause()
         player.syncProgress()
-        #expect(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Int == 1)
+        let rate = MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? NSNumber
+        #expect(rate?.doubleValue == 0)
+        #expect(player.playbackState == .preparing)
         player.pauseCurrent(reason: "testCleanup")
     }
 
-    @Test func mediaServicesResetReloadsItemAndResumes() async throws {
+    @Test func transportPauseDoesNotConfirmRecoveryOrSwallowEnd() async throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.setRepeatMode(.sequential)
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing }
+        let item = try #require(player.player.currentItem)
+        player.player.pause()
+        _ = player.transition(.rateZero(.background, player.playbackEnvironment))
+        _ = player.transition(.recovery(player.machine.recoveryID, output: .waiting, position: player.position,
+                                        expired: false, local: true, environment: player.playbackEnvironment))
+        player.beginPlaybackKeepAlive(reason: "test")
+        player.syncProgress()
+        #expect(player.playbackState == .preparing)
+        #expect(player.machine.backgroundAttempts == 1)
+        #expect(player.machine.stallAttempts == 1)
+        #expect(player.keepAliveHandle != nil)
+        #expect(MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyPlaybackRate] as? Int == 0)
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+        #expect(player.currentIndex == 1)
+        player.pauseCurrent()
+    }
+
+    @Test func mediaServicesResetRebuildsPlayersAndWaitsForUser() async throws {
         let player = Self.makePlayer()
         try player.prepareDebugPlayback()
         player.playCurrent()
-        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
+        try await waitUntil { player.playbackState == .playing && !player.machine.activating }
         player.seek(to: 3)
         let previousItem = try #require(player.player.currentItem)
 
+        let primary = player.player
+        let narration = player.narrationPlayer
+        player.handleMediaServicesLost()
+        player.playCurrent()
+        player.handleAudioSessionResumption(shouldResume: true)
+        #expect(player.playbackState == .paused)
+        #expect(player.keepAliveHandle == nil)
         player.handleMediaServicesWereReset()
+        #expect(player.player !== primary)
+        #expect(player.narrationPlayer !== narration)
         #expect(player.player.currentItem !== previousItem)
-        #expect(player.playbackState.wantsPlayback)
+        #expect(!player.playbackState.wantsPlayback)
         #expect(abs(player.position - 3) < 0.5)
+        try await waitUntil { !player.machine.seeking }
+        NotificationCenter.default.post(name: AVPlayerItem.didPlayToEndTimeNotification, object: previousItem)
+        #expect(player.currentIndex == 0 && player.player.rate == 0)
+        player.executeRemote(.play, receivedAt: 0)
+        try await waitUntil { player.position > 3.1 && player.playbackState == .playing }
         player.pauseCurrent(reason: "testCleanup")
     }
 
-    @Test func stallRecoveryRetriesReloadsAndTimesOut() async throws {
+    @Test(arguments: [false, true])
+    func waitingWithoutProgressRetriesOnceThenTimesOut(local: Bool) async throws {
         let player = Self.makePlayer()
-        player.stallRecoveryDelays = [.milliseconds(40), .milliseconds(40), .milliseconds(40)]
+        try player.prepareDebugPlayback()
+        player.stallRecoveryDelays = [.milliseconds(100), .milliseconds(100), .milliseconds(100)]
         let loader = NeverFinishingResourceLoader()
-        defer { withExtendedLifetime(loader) {} }
-        player.makePlayerItem = { url in
+        let url = try #require(URL(string: "wisimi-stall://track.mp3"))
+        player.makePlayerItem = { _ in
             let asset = AVURLAsset(url: url)
             asset.resourceLoader.setDelegate(loader, queue: .main)
             return AVPlayerItem(asset: asset)
         }
-
-        let streamJSON = #"[{"type":"audio","title":"stream.mp3","hash":"stall-stream","mediaStreamUrl":"wisimi-stall://track.mp3"}]"#
-        let streamQueue = try JSONDecoder().decode([TrackNode].self, from: Data(streamJSON.utf8))
-        player.setDebugMetadata(queue: streamQueue, currentIndex: 0)
-        player.loadCurrent(siblings: streamQueue, autoPlay: true)
+        if !local {
+            let json = #"[{"type":"audio","title":"stream.mp3","hash":"stall-stream","mediaStreamUrl":"wisimi-stall://track.mp3"}]"#
+            player.setDebugMetadata(queue: try JSONDecoder().decode([TrackNode].self, from: Data(json.utf8)), currentIndex: 0)
+        }
+        player.loadCurrent(siblings: player.queue, autoPlay: true)
         let initialItem = try #require(player.player.currentItem)
-        NotificationCenter.default.post(name: AVPlayerItem.playbackStalledNotification, object: initialItem)
-        // Repeated stall notifications must not starve/reset the pending timer.
-        NotificationCenter.default.post(name: AVPlayerItem.playbackStalledNotification, object: initialItem)
+        try await waitUntil { player.player.timeControlStatus == .waitingToPlayAtSpecifiedRate }
+        if !local {
+            NotificationCenter.default.post(name: AVPlayerItem.playbackStalledNotification, object: initialItem)
+            NotificationCenter.default.post(name: AVPlayerItem.playbackStalledNotification, object: initialItem)
+        }
+        try await waitUntil { player.machine.stallAttempts == 1 }
+        #expect(player.player.currentItem === initialItem)
+        try await waitUntil { player.player.currentItem !== initialItem }
+        let replacement = player.player.currentItem
+        try await waitUntil { player.playbackState == .paused }
+        #expect(player.player.currentItem === replacement)
+        #expect(player.playbackError == (local ? "本地播放超时，请检查文件后重试" : "网络缓冲超时，请检查网络后重试"))
+        #expect(player.keepAliveHandle == nil && player.stallRecoveryTask == nil)
+    }
 
-        try await waitUntil { player.stallRecoveryAttempt == 1 }
-        try await waitUntil { player.stallRecoveryAttempt == 2 && player.player.currentItem !== initialItem }
-        try await waitUntil { player.playbackState == .paused && player.playbackError == "网络缓冲超时，请检查网络后重试" }
+    @Test func interruptionRequiresPositiveRecommendationAndUnchangedRoute() throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.outputRoute = { .headphones }
+        for recommendation in [false, nil] as [Bool?] {
+            player.playCurrent()
+            player.handleAudioSessionDidBecomeInactive(source: .system, interruptionReason: .default)
+            player.handleAudioSessionResumption(shouldResume: recommendation)
+            player.handleAudioSessionResumption(shouldResume: true)
+            #expect(player.playbackState == .paused)
+        }
+        player.playCurrent()
+        player.handleAudioSessionDidBecomeInactive(source: .system, interruptionReason: .default)
+        player.otherAudioPlaying = { true }
+        player.handleAudioSessionResumption(shouldResume: true)
+        #expect(player.playbackState == .paused && !player.machine.activating)
+        player.otherAudioPlaying = { false }
+        player.playCurrent()
+        player.handleAudioSessionDidBecomeInactive(source: .system, interruptionReason: .routeDisconnected)
+        player.handleAudioSessionResumption(shouldResume: true)
+        #expect(player.playbackState == .paused)
+        player.playCurrent()
+        player.handleAudioSessionDidBecomeInactive(source: .system, interruptionReason: .default)
+        player.outputRoute = { .speaker }
+        player.handleAudioSessionResumption(shouldResume: true)
+        #expect(player.playbackState == .paused)
+        #expect(!player.machine.activating)
+    }
+
+    @Test func routeLossAndRemotePauseCancelPendingPlayback() async throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.outputRoute = { .headphones }
+        player.executeRemote(.play, receivedAt: 0)
+        player.outputRoute = { .unknown }
+        player.handleRouteChange(previous: .headphones, reason: .oldDeviceUnavailable)
+        player.outputRoute = { .speaker }
+        player.handleRouteChange(previous: .unknown, reason: .newDeviceAvailable)
+        player.handleAudioSessionResumption(shouldResume: true)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(player.player.rate == 0 && player.playbackState == .paused)
+        player.executeRemote(.play, receivedAt: 0)
+        try await waitUntil { player.playbackState == .playing }
+        player.handleAudioSessionDidBecomeInactive(source: .system, interruptionReason: .default)
+        player.executeRemote(.pause, receivedAt: 0)
+        player.handleAudioSessionResumption(shouldResume: true)
+        player.executeRemote(.seek(10), receivedAt: 0)
+        player.executeRemote(.forward(15), receivedAt: 0)
+        #expect(player.position == 25)
+        player.executeRemote(.backward(15), receivedAt: 0)
+        try await waitUntil { !player.machine.seeking }
+        #expect(player.position == 10 && player.playbackState == .paused)
+        #expect(player.player.rate == 0 && player.narrationPlayer.currentItem == nil)
+    }
+
+    @Test func seekingDoesNotReplenishRecoveryBudget() async throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing }
+        _ = player.transition(.rateZero(.background, player.playbackEnvironment))
+        _ = player.transition(.recovery(player.machine.recoveryID, output: .waiting, position: player.position,
+                                        expired: false, local: true, environment: player.playbackEnvironment))
+        player.seek(to: 12)
+        player.syncProgress(periodic: true)
+        #expect(player.machine.backgroundAttempts == 1 && player.machine.stallAttempts == 1)
+        player.handleAudioSessionDidBecomeInactive(source: .system, interruptionReason: .default)
+        #expect(player.machine.backgroundAttempts == 1 && player.machine.stallAttempts == 1)
+        player.handleAudioSessionResumption(shouldResume: true)
+        try await waitUntil { player.position > 12.1 && player.machine.backgroundAttempts == 0 }
+        #expect(player.machine.stallAttempts == 0 && player.keepAliveHandle == nil)
+        player.pauseCurrent()
+    }
+
+    @Test func timerAndInactiveSessionBlockBackgroundRecovery() throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        _ = player.transition(.replace(autoPlay: true))
+        player.handleRateDidChange(reason: .appBackgrounded)
+        #expect(!player.machine.activating && player.playbackState == .paused)
+        player.playCurrent()
+        player.handleAudioSessionDidBecomeInactive(source: .system, interruptionReason: .default)
+        player.setSleepTimer(.deadline(.distantPast))
+        player.handleAudioSessionResumption(shouldResume: true)
+        #expect(player.playbackState == .paused && player.sleepTimer == .off)
+    }
+
+    @Test func diagnosticSnapshotExcludesMediaMetadataAndFreeText() throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        let snapshot = player.diagnosticSnapshot()
+        #expect(snapshot.contains("source=local"))
+        #expect(!snapshot.contains(player.workTitle))
+        let title = try #require(player.currentTrack?.title)
+        #expect(!snapshot.contains(title))
+        #expect(!snapshot.contains("wisimi-playback-check"))
+        let error = NSError(domain: "user-private-domain", code: 42, userInfo: [NSLocalizedDescriptionKey: "private"])
+        #expect(WorkAudioPlayer.diagnosticError(error) == "domain=other code=42")
+        player.syncProgress()
+        let before = player.timeline.sequence
+        player.timeline.lastSnapshot -= 61
+        player.syncProgress(periodic: true)
+        let after = player.timeline.sequence
+        #expect(after > before)
+        player.syncProgress(periodic: true)
+        #expect(player.timeline.sequence == after)
     }
 
     @Test func rateDidChangeHandlesSetRateFailedAndAppBackgrounded() async throws {
         let player = Self.makePlayer()
         try player.prepareDebugPlayback()
         player.playCurrent()
-        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
-        player.isAudioSessionActive = true
+        try await waitUntil { player.playbackState == .playing && !player.machine.activating }
 
         player.player.pause()
         player.handleRateDidChange(reason: .appBackgrounded)
         #expect(player.playbackState.wantsPlayback)
-        #expect(player.appBackgroundedRecoveryAttempt == 1)
+        #expect(player.machine.backgroundAttempts == 1)
         #expect(player.player.rate > 0)
 
         player.player.pause()
         player.handleRateDidChange(reason: .appBackgrounded)
-        #expect(player.appBackgroundedRecoveryAttempt == 2)
+        #expect(player.machine.backgroundAttempts == 2)
 
         // Third appBackgrounded pause exhausts recovery bound and stops with retryable error.
         player.player.pause()
@@ -741,11 +932,11 @@ struct AudioPlayerIntegrationTests {
         #expect(player.playbackError == "后台播放被系统暂停，请重试")
 
         player.playCurrent()
-        try await waitUntil { player.playbackState == .playing && !player.isActivatingAudioSession }
+        try await waitUntil { player.playbackState == .playing && !player.machine.activating }
         player.player.pause()
         player.handleRateDidChange(reason: .setRateFailed)
         #expect(player.playbackState == .paused)
-        #expect(player.playbackError == "无法继续播放，请重试")
+        #expect(player.playbackError == "本地媒体无法播放，请检查文件后重试")
     }
 
     @Test func videoSurfaceLifecycleDetachesAndReattachesOnBackgroundNotifications() async throws {
@@ -765,6 +956,264 @@ struct AudioPlayerIntegrationTests {
         NotificationCenter.default.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         #expect(surface.playerLayer.player === player.player)
     }
+
+    @Test func reloadAtNonZeroResumePositionPreservesFullThirdStageWindow() async throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.stallRecoveryDelays = [.milliseconds(100), .milliseconds(100), .seconds(3)]
+        let loader = NeverFinishingResourceLoader()
+        let url = try #require(URL(string: "wisimi-reload-window://track.mp3"))
+        player.makePlayerItem = { _ in
+            let asset = AVURLAsset(url: url)
+            asset.resourceLoader.setDelegate(loader, queue: .main)
+            return AVPlayerItem(asset: asset)
+        }
+        let json = #"[{"type":"audio","title":"stream.mp3","hash":"stall-resume","duration":60,"mediaStreamUrl":"wisimi-reload-window://track.mp3"}]"#
+        player.setDebugMetadata(queue: try JSONDecoder().decode([TrackNode].self, from: Data(json.utf8)), currentIndex: 0)
+        player.loadCurrent(siblings: player.queue, autoPlay: true, resumePosition: 15)
+        let initialItem = try #require(player.player.currentItem)
+
+        try await waitUntil { player.player.currentItem !== initialItem }
+        #expect(player.position == 15)
+        #expect(player.playbackState == .preparing)
+
+        // At 1.5s after reload, third-stage 3s window must NOT be clamped to 1s.
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(player.playbackState == .preparing)
+        #expect(player.playbackError == nil)
+
+        try await waitUntil { player.playbackState == .paused }
+        #expect(player.playbackError == "网络缓冲超时，请检查网络后重试")
+    }
+
+    @Test func activatingSessionSurvivesQueueRemovalLocalRemovalAndTrackEnd() async throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.setRepeatMode(.sequential)
+
+        // 1. removeQueueItem during activation must re-activate cleanly instead of pausing with .inactive
+        player.playCurrent()
+        #expect(player.machine.activating)
+        let firstID = try #require(player.currentQueueItem?.id)
+        player.removeQueueItem(id: firstID)
+        #expect(player.playbackState.wantsPlayback)
+        #expect(player.machine.block == nil)
+        try await waitUntil { player.playbackState == .playing && !player.machine.activating }
+        player.pauseCurrent(reason: "testCleanup")
+
+        // 2. removeLocalWorkFromPlayback during activation must re-activate cleanly
+        let localID = UUID()
+        let audioURL = try #require(player.currentTrack?.playbackURL)
+        let localJSON = """
+        [{"type":"audio","title":"local-1.caf","hash":"l1","duration":30,"mediaStreamUrl":"\(audioURL.absoluteString)"}]
+        """
+        let onlineJSON = """
+        [{"type":"audio","title":"online-2.caf","hash":"o2","duration":30,"mediaStreamUrl":"\(audioURL.absoluteString)"}]
+        """
+        let localTrack = try JSONDecoder().decode([TrackNode].self, from: Data(localJSON.utf8))[0]
+        let onlineTrack = try JSONDecoder().decode([TrackNode].self, from: Data(onlineJSON.utf8))[0]
+        player.replaceQueue([
+            PlaybackQueueItem(track: localTrack, siblings: [localTrack], workReference: .local(localID), workTitle: "Local", circleName: "", coverURL: nil),
+            PlaybackQueueItem(track: onlineTrack, siblings: [onlineTrack], workReference: .asmrOne(888), workTitle: "Online", circleName: "", coverURL: nil)
+        ], currentIndex: 0, syncContext: true)
+        player.loadCurrent(siblings: [localTrack], autoPlay: true)
+        #expect(player.machine.activating)
+        player.removeLocalWorkFromPlayback(localID, trackID: localTrack.id)
+        #expect(player.playbackState.wantsPlayback)
+        #expect(player.currentTrack?.id == onlineTrack.id)
+        try await waitUntil { player.playbackState == .playing && !player.machine.activating }
+        player.pauseCurrent(reason: "testCleanup")
+
+        // 3. trackDidEnd during activation in sequential & singleTrack modes must not pause with .inactive
+        try player.prepareDebugPlayback()
+        player.setRepeatMode(.sequential)
+        player.playCurrent()
+        #expect(player.machine.activating)
+        player.trackDidEnd(itemID: player.machine.itemID)
+        #expect(player.currentIndex == 1 && player.playbackState.wantsPlayback)
+        try await waitUntil { player.playbackState == .playing && !player.machine.activating }
+        player.pauseCurrent(reason: "testCleanup")
+
+        try player.prepareDebugPlayback()
+        player.setDebugMetadata(currentIndex: 0)
+        player.setRepeatMode(.singleTrack)
+        player.playCurrent()
+        #expect(player.machine.activating)
+        player.trackDidEnd(itemID: player.machine.itemID)
+        #expect(player.currentIndex == 0 && player.playbackState.wantsPlayback)
+        try await waitUntil { player.playbackState == .playing && !player.machine.activating }
+        player.pauseCurrent(reason: "testCleanup")
+    }
+
+    @Test func otherAudioPlayingSkipsNarrationWithoutKillingMainPlayback() async throws {
+        let suite = "OccupiedMix-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("wisimi-occupied-cache-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: cacheDir)
+        }
+
+        let settings = AINarrationSettings(defaults: defaults)
+        settings.model = .edge
+        let stubProvider = StubPrefetchTTSProvider()
+        let coordinator = TTSCoordinator(edge: stubProvider, cacheDirectory: cacheDir)
+        let source = WorkSource(client: makeStubClient(), library: .shared)
+        let player = WorkAudioPlayer(source: source, narrationSettings: settings, synthesis: coordinator)
+        try player.prepareDebugPlayback()
+        await player.loadTask?.value
+
+        player.otherAudioPlaying = { true }
+        settings.isEnabled = true
+        player.setSubtitleState(lines: [SubtitleLine(start: 0, end: 30, text: "环境混音中")], sources: [.original], active: .original)
+        player.setCurrentSubtitleIndex(0)
+
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing && !player.machine.activating }
+        player.syncNarration()
+        try await waitUntil { !stubProvider.requestedTexts.isEmpty }
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(player.playbackState == .playing)
+        #expect(player.narrationPlayer.currentItem == nil)
+        #expect(player.narrationState == .enabled)
+
+        // Single-track repeat and sequential auto-advance must also remain playing while occupied
+        player.setRepeatMode(.singleTrack)
+        player.trackDidEnd(itemID: player.machine.itemID)
+        #expect(player.playbackState.wantsPlayback)
+        try await waitUntil { !player.machine.seeking }
+
+        player.setRepeatMode(.sequential)
+        player.trackDidEnd(itemID: player.machine.itemID)
+        #expect(player.currentIndex == 1 && player.playbackState.wantsPlayback)
+        player.pauseCurrent(reason: "testCleanup")
+    }
+
+    @Test func hungSeekAfterStablePlaybackMonitorsReloadsAndTimesOut() async throws {
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.stallRecoveryDelays = [.milliseconds(100), .milliseconds(100), .milliseconds(100)]
+
+        // Build a ~60s 44.1kHz Int16 WAV (~5.3MB) so AVPlayer starts playback from 0..1.5MB and stalls on far seek
+        let sampleRate = 44_100.0
+        let totalFrames = AVAudioFrameCount(sampleRate * 60)
+        let tempWAV = FileManager.default.temporaryDirectory.appendingPathComponent("wisimi-seek-stall-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: tempWAV) }
+        let format = try #require(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 1, interleaved: true))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: totalFrames))
+        buffer.frameLength = totalFrames
+        try AVAudioFile(
+            forWriting: tempWAV,
+            settings: format.settings,
+            commonFormat: .pcmFormatInt16,
+            interleaved: true
+        ).write(from: buffer)
+        let audioData = try Data(contentsOf: tempWAV)
+
+        let loader = SeekStallingResourceLoader(data: audioData, contentType: AVFileType.wav.rawValue)
+        let url = try #require(URL(string: "wisimi-seek-stall://track.wav"))
+        player.makePlayerItem = { _ in
+            let asset = AVURLAsset(url: url)
+            asset.resourceLoader.setDelegate(loader, queue: .main)
+            return AVPlayerItem(asset: asset)
+        }
+        let json = #"[{"type":"audio","title":"long.wav","hash":"seek-stall","duration":60,"mediaStreamUrl":"wisimi-seek-stall://track.wav"}]"#
+        player.setDebugMetadata(queue: try JSONDecoder().decode([TrackNode].self, from: Data(json.utf8)), currentIndex: 0)
+        player.loadCurrent(siblings: player.queue, autoPlay: true)
+        let initialItem = try #require(player.player.currentItem)
+
+        try await waitUntil { player.playbackState == .playing && player.position > 0.1 }
+        player.seek(to: 50)
+        #expect(player.machine.seeking)
+        #expect(player.stallRecoveryTask != nil)
+
+        // First two recovery steps trigger reload of AVPlayerItem, then final timeout stops playback
+        try await waitUntil { player.player.currentItem !== initialItem }
+        try await waitUntil { player.playbackState == .paused }
+        #expect(player.playbackError == "网络缓冲超时，请检查网络后重试")
+        #expect(player.keepAliveHandle == nil && player.stallRecoveryTask == nil)
+    }
+
+    @Test func usbAndOtherRouteDisconnectionsPausePlayback() throws {
+        #expect(PlaybackRoute(ports: [.usbAudio]) == .headphones)
+        #expect(PlaybackRoute(ports: [.headsetMic]) == .headphones)
+        #expect(PlaybackRoute(ports: [.airPlay]) == .other)
+        #expect(PlaybackRoute(ports: [.carAudio]) == .other)
+        #expect(PlaybackRoute(ports: [.lineOut]) == .other)
+        #expect(PlaybackRoute(ports: [.builtInSpeaker]) == .speaker)
+        #expect(PlaybackRoute(ports: []) == .unknown)
+
+        let player = Self.makePlayer()
+        try player.prepareDebugPlayback()
+        player.outputRoute = { .other }
+        player.playCurrent()
+        _ = player.transition(.activation(player.machine.activationID, success: true, player.playbackEnvironment))
+        #expect(player.playbackState.wantsPlayback)
+
+        player.outputRoute = { .speaker }
+        player.handleRouteChange(previous: .other, reason: .oldDeviceUnavailable)
+        #expect(player.playbackState == .paused && player.machine.block == .disconnected)
+
+        // Interruption while on .other followed by fallback to .speaker blocks resumption
+        player.outputRoute = { .other }
+        player.playCurrent()
+        _ = player.transition(.activation(player.machine.activationID, success: true, player.playbackEnvironment))
+        player.handleAudioSessionDidBecomeInactive(source: .system, interruptionReason: .default)
+        player.outputRoute = { .speaker }
+        player.handleAudioSessionResumption(shouldResume: true)
+        #expect(player.playbackState == .paused && player.machine.block == .disconnected)
+    }
+
+    @Test func repeatTrackAndPausedFirstMonitorAcquireAndReleaseKeepAlive() async throws {
+        final class Recorder: @unchecked Sendable {
+            var nextToken: PlaybackKeepAliveController.Token = 1
+            var begunReasons: [String] = []
+            var begunTokens: [PlaybackKeepAliveController.Token] = []
+            var endedTokens: [PlaybackKeepAliveController.Token] = []
+        }
+
+        let recorder = Recorder()
+        let player = Self.makePlayer()
+        player.keepAliveController = PlaybackKeepAliveController(
+            begin: { name, _ in
+                let token = recorder.nextToken
+                recorder.nextToken += 1
+                recorder.begunReasons.append(name)
+                recorder.begunTokens.append(token)
+                return token
+            },
+            end: { token in
+                recorder.endedTokens.append(token)
+            }
+        )
+
+        try player.prepareDebugPlayback()
+        player.setDebugMetadata(currentIndex: 0)
+        player.setRepeatMode(.singleTrack)
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing && player.keepAliveHandle == nil }
+
+        // .repeatTrack acquires bounded keep-alive and releases once forward playback resumes
+        player.trackDidEnd(itemID: player.machine.itemID)
+        #expect(recorder.begunReasons.contains("WisimiPlayback.repeatTrack"))
+        try await waitUntil { !player.machine.seeking && player.keepAliveHandle == nil }
+
+        // Paused-first .monitor must NOT block subsequent .waiting / .stalled keep-alive acquisition
+        player.player.pause()
+        _ = player.send(.rateZero(.other, player.playbackEnvironment))
+        #expect(player.stallDeadline != nil && player.keepAliveHandle == nil)
+        let currentItem = try #require(player.player.currentItem)
+        NotificationCenter.default.post(name: AVPlayerItem.playbackStalledNotification, object: currentItem)
+        #expect(recorder.begunReasons.contains("WisimiPlayback.playbackStalled"))
+        #expect(player.keepAliveHandle != nil)
+
+        player.playCurrent()
+        try await waitUntil { player.keepAliveHandle == nil }
+        #expect(recorder.endedTokens == recorder.begunTokens)
+        player.pauseCurrent(reason: "testCleanup")
+    }
 }
 
 private final class NeverFinishingResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
@@ -776,6 +1225,64 @@ private final class NeverFinishingResourceLoader: NSObject, AVAssetResourceLoade
     ) -> Bool {
         pendingRequests.append(loadingRequest)
         return true
+    }
+}
+
+private final class SeekStallingResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
+    private let data: Data
+    private let contentType: String
+    private var heldRequests: [AVAssetResourceLoadingRequest] = []
+
+    init(data: Data, contentType: String) {
+        self.data = data
+        self.contentType = contentType
+    }
+
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest
+    ) -> Bool {
+        if let info = loadingRequest.contentInformationRequest {
+            info.contentType = contentType
+            info.contentLength = Int64(data.count)
+            info.isByteRangeAccessSupported = true
+        }
+        guard let dataRequest = loadingRequest.dataRequest else {
+            loadingRequest.finishLoading()
+            return true
+        }
+        let offset = Int(dataRequest.requestedOffset)
+        let requestedEnd = dataRequest.requestsAllDataToEndOfResource
+            ? data.count
+            : min(data.count, offset + dataRequest.requestedLength)
+        if offset >= data.count - 8_192 {
+            if offset < requestedEnd {
+                dataRequest.respond(with: data.subdata(in: offset..<requestedEnd))
+            }
+            loadingRequest.finishLoading()
+            return true
+        }
+        if offset >= 1_500_000 {
+            heldRequests.append(loadingRequest)
+            return true
+        }
+        let chunkEnd = min(requestedEnd, 1_500_000)
+        if offset < chunkEnd {
+            dataRequest.respond(with: data.subdata(in: offset..<chunkEnd))
+        }
+        if chunkEnd >= requestedEnd {
+            loadingRequest.finishLoading()
+        } else {
+            heldRequests.append(loadingRequest)
+        }
+        return true
+    }
+
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        didCancel loadingRequest: AVAssetResourceLoadingRequest
+    ) {
+        heldRequests.removeAll { $0 === loadingRequest }
     }
 }
 

@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import Testing
 @testable import Wisimi
+import WisimiCore
 
 private final class TestBundleToken {}
 
@@ -183,5 +184,19 @@ final class InMemoryKeychain: @unchecked Sendable {
                 return entries.removeValue(forKey: k) != nil ? errSecSuccess : errSecItemNotFound
             }
         )
+    }
+}
+
+extension WorkAudioPlayer {
+    func simulatePlayback(position: TimeInterval? = nil, duration: TimeInterval? = nil, state: PlaybackState) {
+        updatePlaybackProgress(position: position, duration: duration)
+        if state == .paused {
+            _ = transition(.stop(.user))
+            return
+        }
+        if !playbackState.wantsPlayback { _ = transition(.play(playbackEnvironment)) }
+        if machine.activating { _ = transition(.activation(machine.activationID, success: true, playbackEnvironment)) }
+        let output: PlaybackMachine.Output = state == .playing ? .playing : .waiting
+        _ = transition(.sample(item: machine.itemID, output: output, position: self.position, periodic: false))
     }
 }

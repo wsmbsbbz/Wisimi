@@ -8,23 +8,8 @@ import MediaPlayer
 import UIKit
 #endif
 
-enum PlaybackState: Equatable {
-    case paused, preparing, playing
-
+extension PlaybackState {
     var wantsPlayback: Bool { self != .paused }
-
-    enum Event {
-        case play, pause, outputStarted, waiting
-    }
-
-    func receiving(_ event: Event) -> Self {
-        switch event {
-        case .play: .preparing
-        case .pause: .paused
-        case .outputStarted: wantsPlayback ? .playing : .paused
-        case .waiting: wantsPlayback ? .preparing : .paused
-        }
-    }
 }
 
 enum SleepTimer: Equatable {
@@ -83,8 +68,8 @@ final class WorkAudioPlayer {
     @ObservationIgnored let narrationSkipStore: NarrationSkipStore
     @ObservationIgnored let narrationSkipModelProvider: @MainActor () -> String
     @ObservationIgnored let narrationSkipCredentialKeyProvider: @MainActor () -> String
-    @ObservationIgnored let player = AVPlayer()
-    @ObservationIgnored let narrationPlayer = AVPlayer()
+    private(set) var player = AVPlayer()
+    @ObservationIgnored private(set) var narrationPlayer = AVPlayer()
 
     @ObservationIgnored var siblings: [TrackNode] = []
     @ObservationIgnored var sleepTimerTask: Task<Void, Never>?
@@ -121,25 +106,26 @@ final class WorkAudioPlayer {
     @ObservationIgnored var subtitleLoadGeneration: UInt64 = 0
     @ObservationIgnored var artworkTask: Task<Void, Never>?
     @ObservationIgnored var nowPlayingArtworkURL: URL?
-    @ObservationIgnored var wasPlayingBeforeInterruption = false
-    @ObservationIgnored var isAudioSessionActive = false
-    @ObservationIgnored var isActivatingAudioSession = false
-    @ObservationIgnored var audioSessionActivationGeneration: UInt64 = 0
-    @ObservationIgnored var shouldPreserveNowPlayingRate = false
-    @ObservationIgnored var appBackgroundedRecoveryAttempt = 0
-    @ObservationIgnored var stallRecoveryAttempt = 0
+    @ObservationIgnored private(set) var machine = PlaybackMachine()
+    @ObservationIgnored var isOutputPlaying: (AVPlayer) -> Bool = { $0.timeControlStatus == .playing && $0.rate > 0 }
+    @ObservationIgnored var outputRoute: () -> PlaybackRoute = { PlaybackRoute(AVAudioSession.sharedInstance().currentRoute) }
+    @ObservationIgnored var otherAudioPlaying: () -> Bool = { AVAudioSession.sharedInstance().secondaryAudioShouldBeSilencedHint }
+    @ObservationIgnored var timeline = PlaybackTimeline()
+    @ObservationIgnored var lifecycleObservers: [NSObjectProtocol] = []
+    @ObservationIgnored var stallDeadline: ContinuousClock.Instant?
     @ObservationIgnored var stallRecoveryDelays: [Duration] = [.seconds(5), .seconds(10), .seconds(15)]
+    @ObservationIgnored var stallRecoveryClamped = false
+    @ObservationIgnored var stallRecoveryKeepAliveAttempted = false
     @ObservationIgnored var lastSavedPosition: TimeInterval = -1
     @ObservationIgnored var lastNarrationID: String?
     @ObservationIgnored var lastSkippedNarrationKey: String?
     @ObservationIgnored var lastNarrationWindow: Range<TimeInterval>?
-    @ObservationIgnored var activeSeekID: UInt64 = 0
-    @ObservationIgnored var isSeekingPlayer = false
     @ObservationIgnored var keepAliveHandle: PlaybackKeepAliveHandle?
     @ObservationIgnored var keepAliveController = PlaybackKeepAliveController.live
     @ObservationIgnored var makePlayerItem: @MainActor (URL) -> AVPlayerItem = { AVPlayerItem(url: $0) }
     #if os(iOS)
     static weak var activeRemoteCommandOwner: WorkAudioPlayer?
+    @ObservationIgnored var remoteCommandGeneration: UInt64 = 0
     @ObservationIgnored var remoteCommandTargets: [(command: MPRemoteCommand, target: Any)] = []
     #endif
 
@@ -184,22 +170,42 @@ final class WorkAudioPlayer {
         }
         self.subtitleDisplayMode = controller.displayMode
         self.repeatMode = snapshotStore.loadRepeatMode()
-        player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
-        configureAudioSession()
         configureRemoteCommands()
         observeAudioSession()
-        observeRateChanges()
+        observeNarrationSettings()
+        bindPlayers()
+        logPlayback(.info, "startup build=\(PlaybackTimeline.build)")
+        Task { await restorePlayback() }
+    }
+
+    func rebuildPlayers() {
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        playerStatusCancellable = nil
+        player = AVPlayer()
+        narrationPlayer = AVPlayer()
+        bindPlayers()
+    }
+
+    private func bindPlayers() {
+        player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         narrationPlayer.volume = Float(narrationSettings.volume)
         narrationState = narrationSettings.isEnabled ? .enabled : .off
-        observePlayerAndSettings()
+        playerStatusCancellable = player.publisher(for: \.timeControlStatus)
+            .sink { [weak self, weak player] _ in
+                Task { @MainActor in
+                    guard let self, self.player === player else { return }
+                    self.syncProgress()
+                }
+            }
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
             queue: .main
-        ) { [weak self] _ in
-            guard let self else { return }
-            MainActor.assumeIsolated { self.syncProgress() }
+        ) { [weak self, weak player] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.player === player else { return }
+                self.syncProgress(periodic: true)
+            }
         }
-        Task { await restorePlayback() }
     }
 
     isolated deinit {
@@ -210,6 +216,7 @@ final class WorkAudioPlayer {
         if let narrationSettingsObserverID {
             narrationSettings.removeChangeObserver(narrationSettingsObserverID)
         }
+        lifecycleObservers.forEach(NotificationCenter.default.removeObserver)
         for observer in [
             endObserver,
             failureObserver,
@@ -327,7 +334,7 @@ final class WorkAudioPlayer {
                     queueItems = updated
                     currentIndex = min(currentIndex, updated.count - 1)
                     applyCurrentQueueItemContext()
-                    loadCurrent(siblings: siblings, autoPlay: playbackState.wantsPlayback)
+                    loadCurrent(siblings: siblings, autoPlay: playbackState.wantsPlayback, reuseActiveAudioSession: machine.session == .active)
                 }
             }
         } else {
@@ -359,6 +366,7 @@ final class WorkAudioPlayer {
     func setRepeatMode(_ mode: PlaybackRepeatMode) {
         guard repeatMode != mode else { return }
         repeatMode = mode
+        logPlayback(.info, "modeChanged")
         snapshotStore.saveRepeatMode(mode)
     }
 
@@ -383,6 +391,7 @@ final class WorkAudioPlayer {
         sleepTimerTask?.cancel()
         sleepTimerTask = nil
         sleepTimer = timer
+        logPlayback(.info, "timerChanged")
         guard case .deadline(let deadline) = timer else { return }
         if stopIfSleepTimerExpired() { return }
         sleepTimerTask = Task { [weak self] in
@@ -393,7 +402,7 @@ final class WorkAudioPlayer {
             }
             guard let self, self.sleepTimer == timer else { return }
             self.setSleepTimer(.off)
-            self.pauseCurrent(reason: "sleepTimerDeadline")
+            self.send(.stop(.timer))
         }
     }
 
@@ -401,14 +410,19 @@ final class WorkAudioPlayer {
     func stopIfSleepTimerExpired() -> Bool {
         guard sleepTimer.hasExpired() else { return false }
         setSleepTimer(.off)
-        pauseCurrent(reason: "sleepTimerExpired")
+        send(.stop(.timer))
         return true
     }
 
-    func updatePlaybackProgress(position: TimeInterval? = nil, duration: TimeInterval? = nil, state: PlaybackState? = nil) {
+    func updatePlaybackProgress(position: TimeInterval? = nil, duration: TimeInterval? = nil) {
         if let position { self.position = position }
         if let duration { self.duration = duration }
-        if let state { self.playbackState = state }
+    }
+
+    func transition(_ event: PlaybackMachine.Event, expired: Bool = false) -> PlaybackMachine.Effect {
+        let effect = machine.reduce(event, deadlineExpired: expired)
+        if playbackState != machine.state { playbackState = machine.state }
+        return effect
     }
 
     func setPlaybackError(_ message: String?) {
@@ -518,6 +532,8 @@ extension WorkAudioPlayer {
         setSleepTimer(.off)
         loadTask?.cancel()
         durationLoadTask?.cancel()
+        removeItemObservers()
+        send(.replace(autoPlay: false))
         player.replaceCurrentItem(with: nil)
         queueItems = []
         siblings = []
