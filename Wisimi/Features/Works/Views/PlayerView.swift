@@ -3,6 +3,7 @@ import WisimiCore
 
 struct PlayerView: View {
     let player: WorkAudioPlayer
+    let paletteStore: AmbientArtworkPaletteStore
     let openWorkDetail: () -> Void
     @State private var isShowingSubtitles = false
     @State private var isShowingVideoFullscreen = false
@@ -12,7 +13,6 @@ struct PlayerView: View {
     @State private var subtitleSheetContext: AISubtitleSheetContext?
     @State private var enableNarrationOnSubtitleSubmit = false
     @State private var aiSubtitles = AISubtitleStore.shared
-    @State private var paletteStore = AmbientArtworkPaletteStore()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
