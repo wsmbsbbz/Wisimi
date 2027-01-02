@@ -32,7 +32,12 @@ EOF
 
 extract_bundle_id() {
   local app_path="$1"
-  /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app_path/Info.plist"
+  local plist_path="$app_path/Info.plist"
+  if [ ! -f "$plist_path" ] && [ -f "$app_path/Contents/Info.plist" ]; then
+    plist_path="$app_path/Contents/Info.plist"
+  fi
+  [ -f "$plist_path" ] || return 1
+  /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$plist_path" 2>/dev/null
 }
 
 resolve_sim() {
@@ -165,6 +170,206 @@ print("" if val is None else val)
 PY
 }
 
+find_simulator_frontend_window() {
+  local allow_fallback=0
+  if [ "${1:-}" = "--allow-fallback" ]; then
+    allow_fallback=1
+    shift
+  fi
+  local sim_name="${1:-}"
+  command -v cua-driver >/dev/null 2>&1 || return 1
+
+  /usr/bin/python3 - "$sim_name" "$allow_fallback" <<'PY'
+import json
+import re
+import subprocess
+import sys
+
+sim_name = sys.argv[1].strip()
+allow_fallback = sys.argv[2] == "1"
+
+try:
+    raw = subprocess.check_output(
+        ["cua-driver", "call", "list_windows", "{}"],
+        text=True,
+        stderr=subprocess.DEVNULL,
+    )
+    data = json.loads(raw)
+except Exception:
+    sys.exit(1)
+
+def title_matches(title: str, target: str) -> bool:
+    t = (title or "").strip()
+    if not t:
+        return False
+    if not target:
+        return True
+    if t == target:
+        return True
+    return bool(re.match(rf"^{re.escape(target)}\s*(?:[–—-]|\()", t))
+
+candidates = []
+for w in data.get("windows", []):
+    app = w.get("app_name") or ""
+    title = w.get("title") or ""
+    bounds = w.get("bounds") or {}
+    if app not in ("Device Hub", "Simulator"):
+        continue
+    if bounds.get("width", 0) < 100 or bounds.get("height", 0) < 100:
+        continue
+    if not title.strip():
+        continue
+    candidates.append(w)
+
+# Prefer on-screen windows when multiple windows match.
+candidates.sort(key=lambda w: 0 if w.get("is_on_screen") else 1)
+
+picked = next((w for w in candidates if title_matches(w.get("title") or "", sim_name)), None)
+if not picked and allow_fallback and candidates:
+    picked = candidates[0]
+if not picked:
+    sys.exit(1)
+
+print(f"{picked['pid']}|{picked['window_id']}|{picked.get('app_name') or ''}|{picked.get('title') or ''}")
+PY
+}
+
+resolve_frontend_app() {
+  local dev_dir xcode_contents candidate bundle_id
+  dev_dir="$(xcode-select -p 2>/dev/null || true)"
+  if [ -n "$dev_dir" ]; then
+    xcode_contents="$(dirname "$dev_dir")"
+    candidate="$xcode_contents/Applications/DeviceHub.app"
+    if [ -d "$candidate" ]; then
+      bundle_id="$(extract_bundle_id "$candidate" 2>/dev/null || true)"
+      if [ -n "$bundle_id" ]; then
+        printf 'device-hub|%s|%s\n' "$bundle_id" "$candidate"
+        return 0
+      fi
+    fi
+    candidate="$dev_dir/Applications/Simulator.app"
+    if [ -d "$candidate" ]; then
+      bundle_id="$(extract_bundle_id "$candidate" 2>/dev/null || true)"
+      if [ -n "$bundle_id" ]; then
+        printf 'simulator|%s|%s\n' "$bundle_id" "$candidate"
+        return 0
+      fi
+    fi
+  fi
+  candidate="/Applications/Xcode.app/Contents/Applications/DeviceHub.app"
+  if [ -d "$candidate" ]; then
+    bundle_id="$(extract_bundle_id "$candidate" 2>/dev/null || true)"
+    if [ -n "$bundle_id" ]; then
+      printf 'device-hub|%s|%s\n' "$bundle_id" "$candidate"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+wait_for_frontend_window() {
+  local sim_name="$1"
+  local max_attempts="${2:-10}"
+  local attempt win_info
+  for attempt in $(seq 1 "$max_attempts"); do
+    if win_info="$(find_simulator_frontend_window "$sim_name" 2>/dev/null)"; then
+      printf '%s\n' "$win_info"
+      return 0
+    fi
+    sleep 0.5
+  done
+  return 1
+}
+
+ensure_simulator_frontend() {
+  local udid="$1"
+  local sim_name="$2"
+  local win_info win_pid win_id win_app win_title
+
+  if win_info="$(find_simulator_frontend_window "$sim_name" 2>/dev/null)"; then
+    IFS='|' read -r win_pid win_id win_app win_title <<<"$win_info"
+    echo "Reusing existing simulator frontend window: $win_app pid=$win_pid window_id=$win_id title=$win_title"
+    return 0
+  fi
+
+  local cua_ready=0
+  if command -v cua-driver >/dev/null 2>&1 && cua-driver status >/dev/null 2>&1; then
+    cua_ready=1
+  fi
+
+  local frontend_info="" frontend_kind="" frontend_bundle="" frontend_path=""
+  frontend_info="$(resolve_frontend_app 2>/dev/null || true)"
+  if [ -n "$frontend_info" ]; then
+    IFS='|' read -r frontend_kind frontend_bundle frontend_path <<<"$frontend_info"
+  fi
+
+  local fallback_reason="no non-activating launch method succeeded"
+  if [ "$cua_ready" -eq 1 ] && [ -n "$frontend_bundle" ]; then
+    local launch_payload
+    launch_payload="$(/usr/bin/python3 - "$frontend_kind" "$frontend_bundle" "$udid" <<'PY'
+import json
+import sys
+
+kind, bundle_id, udid = sys.argv[1:4]
+payload = {"bundle_id": bundle_id}
+if kind == "device-hub":
+    payload["urls"] = [f"devices:///manage/select?id={udid}"]
+else:
+    payload["additional_arguments"] = ["-CurrentDeviceUDID", udid]
+print(json.dumps(payload))
+PY
+)"
+    if cua-driver call launch_app "$launch_payload" >/dev/null 2>&1; then
+      if win_info="$(wait_for_frontend_window "$sim_name" 10)"; then
+        IFS='|' read -r win_pid win_id win_app win_title <<<"$win_info"
+        echo "Opened simulator frontend in background via cua-driver ($frontend_kind): $win_app pid=$win_pid window_id=$win_id title=$win_title"
+        return 0
+      fi
+      fallback_reason="cua-driver launch_app did not expose a window matching '$sim_name' within 5s"
+    else
+      fallback_reason="cua-driver launch_app failed for $frontend_bundle"
+    fi
+  elif [ -z "$frontend_bundle" ]; then
+    fallback_reason="could not resolve DeviceHub.app or Simulator.app bundle identifier"
+  else
+    fallback_reason="cua-driver daemon unavailable"
+  fi
+
+  if [ -n "$frontend_kind" ]; then
+    local open_ok=0
+    if [ "$frontend_kind" = "device-hub" ]; then
+      if open -g "devices:///manage/select?id=$udid" >/dev/null 2>&1; then
+        open_ok=1
+      fi
+    elif [ -n "$frontend_path" ]; then
+      if open -g -a "$frontend_path" --args -CurrentDeviceUDID "$udid" >/dev/null 2>&1; then
+        open_ok=1
+      fi
+    fi
+
+    if [ "$open_ok" -eq 1 ]; then
+      if [ "$cua_ready" -eq 1 ]; then
+        if win_info="$(wait_for_frontend_window "$sim_name" 8)"; then
+          IFS='|' read -r win_pid win_id win_app win_title <<<"$win_info"
+          echo "Opened simulator frontend in background via open -g ($frontend_kind): $win_app pid=$win_pid window_id=$win_id title=$win_title"
+          return 0
+        fi
+        fallback_reason="open -g ($frontend_kind) did not expose a window matching '$sim_name' within 4s"
+      else
+        echo "Opened simulator frontend via open -g ($frontend_kind); cua-driver unavailable for window polling."
+        return 0
+      fi
+    else
+      fallback_reason="$fallback_reason; open -g ($frontend_kind) also failed"
+    fi
+  fi
+
+  if command -v mobilebuildmcp >/dev/null 2>&1; then
+    echo "Warning: $fallback_reason; falling back to 'mobilebuildmcp simulator open' (may activate frontend)." >&2
+    mobilebuildmcp simulator open >/dev/null 2>&1 || true
+  fi
+}
+
 cmd_build() {
   local fresh=0
   while [ "$#" -gt 0 ]; do
@@ -273,9 +478,7 @@ cmd_launch() {
   mkdir -p "$VERIFY_ROOT"
   xcrun simctl boot "$udid" >/dev/null 2>&1 || true
   xcrun simctl bootstatus "$udid" -b
-  if command -v mobilebuildmcp >/dev/null 2>&1; then
-    mobilebuildmcp simulator open >/dev/null 2>&1 || true
-  fi
+  ensure_simulator_frontend "$udid" "$name"
 
   if [ "$fresh_build" -eq 1 ] || [ ! -d "$APP_PATH" ]; then
     if [ "$fresh_build" -eq 1 ]; then
@@ -480,29 +683,13 @@ PY
   fi
 
   if command -v cua-driver >/dev/null 2>&1; then
-    local win_check
-    win_check="$(/usr/bin/python3 - "$sim_name" <<'PY'
-import json
-import subprocess
-import sys
-
-sim_name = sys.argv[1]
-raw = subprocess.check_output(["cua-driver", "call", "list_windows", "{}"], text=True)
-data = json.loads(raw)
-wins = data.get("windows", [])
-for w in wins:
-    app = w.get("app_name") or ""
-    title = w.get("title") or ""
-    if app in ("Device Hub", "Simulator") and (sim_name in title or not sim_name):
-        print(f"OK {app} pid={w['pid']} window_id={w['window_id']} title={title}")
-        sys.exit(0)
-sys.exit(1)
-PY
-)" || true
-    if [[ "$win_check" == OK* ]]; then
-      echo "PASS device-hub window: ${win_check#OK }"
+    local win_info win_pid win_id win_app win_title
+    win_info="$(find_simulator_frontend_window "$sim_name" || true)"
+    if [ -n "$win_info" ]; then
+      IFS='|' read -r win_pid win_id win_app win_title <<<"$win_info"
+      echo "PASS device-hub window: $win_app pid=$win_pid window_id=$win_id title=$win_title"
     else
-      echo "FAIL device-hub/simulator window not found for '$sim_name' (run: mobilebuildmcp simulator open)"
+      echo "FAIL device-hub/simulator window not found for '$sim_name' (re-run: verify-wisimi.sh launch)"
       failed=1
     fi
   fi
@@ -527,13 +714,19 @@ cmd_tap() {
     exit 2
   fi
   [ -f "$SESSION_FILE" ] || { echo "Error: No active session ($SESSION_FILE). Run launch first." >&2; exit 1; }
-  local sim_id sim_name run_id axe_bin
+  local sim_id sim_name run_id axe_bin win_info win_pid win_id win_app win_title
   sim_id="$(read_session_field simulatorId)"
   sim_name="$(read_session_field simulatorName)"
   run_id="$(read_session_field runId)"
   axe_bin="$(resolve_axe)"
+  win_info="$(find_simulator_frontend_window --allow-fallback "$sim_name" || true)"
+  if [ -z "$win_info" ]; then
+    echo "Error: No Device Hub or Simulator window found for $sim_name" >&2
+    exit 1
+  fi
+  IFS='|' read -r win_pid win_id win_app win_title <<<"$win_info"
 
-  /usr/bin/python3 - "$axe_bin" "$sim_id" "$sim_name" "$run_id" "$label" "$contains" "$ax_id" "$role" "$delivery_mode" <<'PY'
+  /usr/bin/python3 - "$axe_bin" "$sim_id" "$win_pid" "$win_id" "$run_id" "$label" "$contains" "$ax_id" "$role" "$delivery_mode" <<'PY'
 import base64
 import json
 import struct
@@ -542,7 +735,7 @@ import sys
 import time
 import zlib
 
-axe_bin, sim_id, sim_name, run_id, label, contains, ax_id, role, delivery_mode = sys.argv[1:]
+axe_bin, sim_id, win_pid_s, win_id_s, run_id, label, contains, ax_id, role, delivery_mode = sys.argv[1:]
 
 def decode_png_rgb(png_bytes):
     if png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
@@ -689,15 +882,8 @@ f = target["frame"]
 ix = float(f["x"]) + float(f["width"]) / 2.0
 iy = float(f["y"]) + float(f["height"]) / 2.0
 
-# 2. Locate Device Hub window & snapshot capture_id
-wins = json.loads(subprocess.check_output(["cua-driver", "call", "list_windows", "{}"], text=True)).get("windows", [])
-win = next((w for w in wins if w.get("app_name") in ("Device Hub", "Simulator") and sim_name in (w.get("title") or "")), None)
-if not win:
-    win = next((w for w in wins if w.get("app_name") in ("Device Hub", "Simulator")), None)
-if not win:
-    sys.exit(f"Error: No Device Hub or Simulator window found for {sim_name}")
-
-pid, wid = win["pid"], win["window_id"]
+# 2. Snapshot Device Hub capture_id for resolved window
+pid, wid = int(win_pid_s), int(win_id_s)
 sess = f"verify-wisimi-{run_id}"
 state = json.loads(subprocess.check_output(
     ["cua-driver", "call", "get_window_state", json.dumps({"pid": pid, "window_id": wid, "max_elements": 1, "session": sess})],
@@ -740,11 +926,17 @@ cmd_swipe() {
     *) echo "Usage: verify-wisimi.sh swipe --direction <up|down|left|right> [--distance <0.1..0.8>] [--delivery-mode background|foreground]" >&2; exit 2 ;;
   esac
   [ -f "$SESSION_FILE" ] || { echo "Error: No active session ($SESSION_FILE). Run launch first." >&2; exit 1; }
-  local sim_name run_id
+  local sim_name run_id win_info win_pid win_id win_app win_title
   sim_name="$(read_session_field simulatorName)"
   run_id="$(read_session_field runId)"
+  win_info="$(find_simulator_frontend_window --allow-fallback "$sim_name" || true)"
+  if [ -z "$win_info" ]; then
+    echo "Error: No Device Hub or Simulator window found for $sim_name" >&2
+    exit 1
+  fi
+  IFS='|' read -r win_pid win_id win_app win_title <<<"$win_info"
 
-  /usr/bin/python3 - "$sim_name" "$run_id" "$direction" "$distance" "$delivery_mode" <<'PY'
+  /usr/bin/python3 - "$win_pid" "$win_id" "$run_id" "$direction" "$distance" "$delivery_mode" <<'PY'
 import base64
 import json
 import struct
@@ -752,7 +944,7 @@ import subprocess
 import sys
 import zlib
 
-sim_name, run_id, direction, dist_s, delivery_mode = sys.argv[1:]
+win_pid_s, win_id_s, run_id, direction, dist_s, delivery_mode = sys.argv[1:]
 dist = max(0.1, min(0.8, float(dist_s)))
 
 def decode_png_rgb(png_bytes):
@@ -824,14 +1016,7 @@ def find_device_viewport(png_bytes):
     inset_y = bh * (11.0 / 540.0)
     return min_x + inset_x, min_y + inset_y, bw - 2 * inset_x, bh - 2 * inset_y
 
-wins = json.loads(subprocess.check_output(["cua-driver", "call", "list_windows", "{}"], text=True)).get("windows", [])
-win = next((w for w in wins if w.get("app_name") in ("Device Hub", "Simulator") and sim_name in (w.get("title") or "")), None)
-if not win:
-    win = next((w for w in wins if w.get("app_name") in ("Device Hub", "Simulator")), None)
-if not win:
-    sys.exit(f"Error: No Device Hub or Simulator window found for {sim_name}")
-
-pid, wid = win["pid"], win["window_id"]
+pid, wid = int(win_pid_s), int(win_id_s)
 sess = f"verify-wisimi-{run_id}"
 state = json.loads(subprocess.check_output(
     ["cua-driver", "call", "get_window_state", json.dumps({"pid": pid, "window_id": wid, "max_elements": 1, "session": sess})],
