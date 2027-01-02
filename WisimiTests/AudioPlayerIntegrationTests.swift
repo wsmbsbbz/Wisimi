@@ -1214,6 +1214,251 @@ struct AudioPlayerIntegrationTests {
         #expect(recorder.endedTokens == recorder.begunTokens)
         player.pauseCurrent(reason: "testCleanup")
     }
+
+    @Test func narrationAsyncGateFailureRestoresStateAndRetriesOnResume() async throws {
+        let suite = "WSM86-Gate-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisimi-wsm86-cache-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: cacheDir)
+        }
+
+        let settings = AINarrationSettings(defaults: defaults)
+        settings.model = .edge
+        let speech = SpeechStub()
+        let coordinator = TTSCoordinator(edge: speech, cacheDirectory: cacheDir)
+        let player = WorkAudioPlayer(
+            source: WorkSource(client: makeStubClient(), library: .shared),
+            narrationSettings: settings,
+            synthesis: coordinator
+        )
+        try player.prepareDebugPlayback()
+        await player.loadTask?.value
+        player.player.replaceCurrentItem(with: nil)
+        defer {
+            speech.pending?.resume()
+            speech.pending = nil
+        }
+        settings.isEnabled = true
+
+        let lines = [
+            SubtitleLine(start: 0, end: 8, text: "输出暂停后恢复"),
+            SubtitleLine(start: 8, end: 16, text: "缓冲降级后恢复"),
+            SubtitleLine(start: 16, end: 22, text: "超时后不卡死"),
+            SubtitleLine(start: 22, end: 26, text: "他音频占用后恢复"),
+            SubtitleLine(start: 26, end: 30, text: "路由断开重置状态"),
+            SubtitleLine(start: 30, end: 36, text: "缓冲取消后恢复")
+        ]
+        player.setSubtitleState(lines: lines, sources: [.original], active: .original)
+
+        // 1. Async completion while !isOutputPlaying restores .enabled and retries once output resumes.
+        speech.shouldSuspend = true
+        player.isOutputPlaying = { _ in false }
+        player.setCurrentSubtitleIndex(0)
+        player.simulatePlayback(position: 1, duration: 30, state: .playing)
+        player.syncNarration()
+        try await waitUntil { speech.pending != nil }
+        #expect(player.narrationState == .preparing)
+
+        speech.pending?.resume()
+        speech.pending = nil
+        try await waitUntil { player.narrationTask == nil }
+        #expect(player.narrationState == .enabled)
+        #expect(player.narrationPlayer.currentItem == nil)
+        #expect(player.lastNarrationID == nil)
+        #expect(player.lastNarrationWindow == nil)
+
+        player.isOutputPlaying = { _ in true }
+        player.syncNarration()
+        try await waitUntil { player.narrationPlayer.currentItem != nil }
+        #expect(player.narrationState == .enabled)
+        #expect(speech.requests.count == 1)
+
+        // 2. Async completion while playbackState != .playing restores .enabled and retries once .playing returns.
+        player.stopNarration(clearLast: true)
+        speech.shouldSuspend = true
+        player.setCurrentSubtitleIndex(1)
+        player.simulatePlayback(position: 9, duration: 30, state: .playing)
+        player.syncNarration()
+        try await waitUntil { speech.pending != nil }
+        #expect(player.narrationState == .preparing)
+
+        player.simulatePlayback(position: 9, duration: 30, state: .preparing)
+        speech.pending?.resume()
+        speech.pending = nil
+        try await waitUntil { player.narrationTask == nil }
+        #expect(player.narrationState == .enabled)
+        #expect(player.lastNarrationID == nil)
+
+        player.simulatePlayback(position: 9, duration: 30, state: .playing)
+        player.syncNarration()
+        try await waitUntil { player.narrationPlayer.currentItem != nil }
+        #expect(player.narrationState == .enabled)
+        #expect(speech.requests.count == 2)
+
+        // 3. Async completion after position passes effectiveCutoff restores .enabled without sticking.
+        player.stopNarration(clearLast: true)
+        speech.shouldSuspend = true
+        player.setCurrentSubtitleIndex(2)
+        player.simulatePlayback(position: 17, duration: 30, state: .playing)
+        player.syncNarration()
+        try await waitUntil { speech.pending != nil }
+        #expect(player.narrationState == .preparing)
+
+        player.updatePlaybackProgress(position: 22.1)
+        speech.pending?.resume()
+        speech.pending = nil
+        try await waitUntil { player.narrationTask == nil }
+        #expect(player.narrationState == .enabled)
+        #expect(player.narrationPlayer.currentItem == nil)
+        #expect(player.lastNarrationID == nil)
+
+        // 4. Async completion when send(.narration) returns .none (occupied) restores .enabled and retries when clear.
+        player.stopNarration(clearLast: true)
+        speech.shouldSuspend = true
+        player.otherAudioPlaying = { true }
+        player.setCurrentSubtitleIndex(3)
+        player.simulatePlayback(position: 23, duration: 30, state: .playing)
+        player.syncNarration()
+        try await waitUntil { speech.pending != nil }
+        #expect(player.narrationState == .preparing)
+
+        speech.pending?.resume()
+        speech.pending = nil
+        try await waitUntil { player.narrationTask == nil }
+        #expect(player.narrationState == .enabled)
+        #expect(player.narrationPlayer.currentItem == nil)
+        #expect(player.lastNarrationID == nil)
+
+        player.otherAudioPlaying = { false }
+        player.syncNarration()
+        try await waitUntil { player.narrationPlayer.currentItem != nil }
+        #expect(player.narrationState == .enabled)
+        #expect(speech.requests.count == 4)
+
+        // 5. Async completion when send(.narration) pauses for unsafe route restores .enabled instead of .preparing.
+        player.pauseCurrent(reason: "resetRoute")
+        speech.shouldSuspend = true
+        player.outputRoute = { .headphones }
+        player.setCurrentSubtitleIndex(4)
+        player.simulatePlayback(position: 27, duration: 30, state: .playing)
+        player.syncNarration()
+        try await waitUntil { speech.pending != nil }
+        #expect(player.narrationState == .preparing)
+
+        player.outputRoute = { .speaker }
+        speech.pending?.resume()
+        speech.pending = nil
+        try await waitUntil { player.narrationTask == nil }
+        #expect(player.playbackState == .paused)
+        #expect(player.machine.block == .disconnected)
+        #expect(player.narrationState == .enabled)
+        #expect(player.lastNarrationID == nil)
+
+        // 6. Calling syncNarration during buffering while synthesis is preparing cancels cleanly and retries on play.
+        player.outputRoute = { .headphones }
+        speech.shouldSuspend = true
+        player.setCurrentSubtitleIndex(5)
+        player.simulatePlayback(position: 31, duration: 36, state: .playing)
+        player.syncNarration()
+        try await waitUntil { speech.pending != nil }
+        #expect(player.narrationState == .preparing)
+
+        player.simulatePlayback(position: 31, duration: 36, state: .preparing)
+        player.syncNarration()
+        #expect(player.narrationTask == nil)
+        #expect(player.narrationState == .enabled)
+        #expect(player.lastNarrationID == nil)
+        speech.shouldSuspend = false
+        speech.pending?.resume()
+        speech.pending = nil
+
+        player.simulatePlayback(position: 31, duration: 36, state: .playing)
+        player.syncNarration()
+        try await waitUntil { player.narrationPlayer.currentItem != nil }
+        #expect(player.narrationState == .enabled)
+
+        player.pauseCurrent(reason: "testCleanup")
+    }
+
+    @Test func sequentialQueueEndRewindsAndReplaysWithoutTransportTimeout() async throws {
+        let player = Self.makePlayer()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisimi-wsm87-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        func makeCAF(name: String, seconds: Double) throws -> URL {
+            let url = tempDir.appendingPathComponent(name)
+            let sampleRate = 8000.0
+            let frames = AVAudioFrameCount(sampleRate * seconds)
+            let format = try #require(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1))
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+            buffer.frameLength = frames
+            try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
+            return url
+        }
+
+        let track1URL = try makeCAF(name: "01.caf", seconds: 0.6)
+        let track2URL = try makeCAF(name: "02.caf", seconds: 2.0)
+        let json = """
+        [
+          {"type":"audio","title":"01.caf","hash":"seq-1","duration":0.6,"mediaStreamUrl":"\(track1URL.absoluteString)"},
+          {"type":"audio","title":"02.caf","hash":"seq-2","duration":2.0,"mediaStreamUrl":"\(track2URL.absoluteString)"}
+        ]
+        """
+        let tracks = try JSONDecoder().decode([TrackNode].self, from: Data(json.utf8))
+
+        // 1. Multi-track sequential queue reaching .queueEnd restarts from track 0 at 0s cleanly.
+        player.setDebugMetadata(queue: tracks, workTitle: "顺序队尾测试", circleName: "Wisimi")
+        player.setRepeatMode(.sequential)
+        player.loadCurrent(siblings: tracks, autoPlay: true)
+        try await waitUntil { player.currentIndex == 1 && player.playbackState == .playing }
+        // Seek close to end of track 2 so natural didPlayToEndTimeNotification triggers .queueEnd.
+        player.seek(to: 1.7)
+        try await waitUntil { player.machine.block == .queueEnd && player.playbackState == .paused }
+        #expect(player.currentIndex == 1)
+        #expect(player.position >= 1.5)
+
+        player.playCurrent()
+        try await waitUntil {
+            player.currentIndex == 0 && player.playbackState == .playing && player.position > 0.05
+        }
+        #expect(player.machine.block == nil)
+        #expect(player.playbackError == nil)
+
+        // 2. Seeking away while at .queueEnd resumes from the seek position instead of resetting to track 0.
+        try await waitUntil { player.currentIndex == 1 && player.playbackState == .playing }
+        player.seek(to: 1.7)
+        try await waitUntil { player.machine.block == .queueEnd && player.playbackState == .paused }
+        player.seek(to: 0.4)
+        #expect(player.machine.block == .user)
+        try await waitUntil { !player.machine.seeking }
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing && player.position >= 0.4 }
+        #expect(player.currentIndex == 1)
+        #expect(player.playbackError == nil)
+        player.pauseCurrent(reason: "testCleanup")
+
+        // 3. Single-track sequential queue reaching .queueEnd rewinds to 0s and plays past 1s without .transport stop.
+        let singleTrack = [tracks[1]]
+        player.setDebugMetadata(queue: singleTrack, currentIndex: 0)
+        player.loadCurrent(siblings: singleTrack, autoPlay: true)
+        try await waitUntil { player.playbackState == .playing && !player.machine.activating }
+        player.seek(to: 1.7)
+        try await waitUntil { player.machine.block == .queueEnd && player.playbackState == .paused }
+
+        player.playCurrent()
+        try await waitUntil { player.playbackState == .playing && !player.machine.seeking }
+        try await waitUntil { player.position >= 1.2 && player.playbackState == .playing }
+        #expect(player.currentIndex == 0)
+        #expect(player.machine.block == nil)
+        #expect(player.playbackError == nil)
+        player.pauseCurrent(reason: "testCleanup")
+    }
 }
 
 private final class NeverFinishingResourceLoader: NSObject, AVAssetResourceLoaderDelegate {

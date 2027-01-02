@@ -229,9 +229,25 @@ extension WorkAudioPlayer {
             retryPlayback()
             return
         }
+        if machine.block == .queueEnd {
+            restartSequentialQueueFromBeginning()
+            return
+        }
         let reuse = reuseActiveAudioSession && machine.session == .active
         logPlayback(.info, "play reuse=\(reuse)")
         send(reuse ? .continuePlaying(playbackEnvironment) : .play(playbackEnvironment))
+    }
+
+    private func restartSequentialQueueFromBeginning() {
+        guard !queueItems.isEmpty else { return }
+        if currentIndex != 0 || player.currentItem == nil {
+            replaceQueue(queueItems, currentIndex: 0, syncContext: true)
+            resetNarrationSession()
+            loadCurrent(siblings: siblings, autoPlay: true)
+            return
+        }
+        seek(to: 0)
+        send(.play(playbackEnvironment))
     }
 
     func pauseCurrent(reason: String = "unspecified") {
