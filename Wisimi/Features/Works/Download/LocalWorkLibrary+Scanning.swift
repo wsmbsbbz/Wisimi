@@ -128,6 +128,75 @@ extension LocalWorkLibrary {
         }
     }
 
+    /// Computes total logical byte size of regular non-symlink files inside `root` (recursively).
+    nonisolated static func directoryByteCount(at root: URL, fileManager: FileManager = .default) throws -> Int64 {
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: root.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            return 0
+        }
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]
+        guard let enumerator = fileManager.enumerator(
+            at: root,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles],
+            errorHandler: { url, error in
+                logger.warning("计算目录大小时访问失败（\(url.lastPathComponent, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+                return true
+            }
+        ) else {
+            return 0
+        }
+        var total: Int64 = 0
+        while let item = enumerator.nextObject() {
+            try Task.checkCancellation()
+            guard let url = item as? URL else { continue }
+            let values: URLResourceValues
+            do {
+                values = try url.resourceValues(forKeys: Set(keys))
+            } catch {
+                logger.warning("读取文件大小属性失败（\(url.lastPathComponent, privacy: .public)）：\(error.localizedDescription, privacy: .public)")
+                continue
+            }
+            if values.isSymbolicLink == true {
+                if values.isDirectory == true {
+                    enumerator.skipDescendants()
+                }
+                continue
+            }
+            guard values.isRegularFile == true else { continue }
+            total += Int64(max(values.fileSize ?? 0, 0))
+        }
+        return total
+    }
+
+    /// Computes total disk bytes occupied by a local work's media files and AI subtitle storage.
+    nonisolated static func workDiskUsageBytes(
+        for id: UUID,
+        in directory: URL,
+        fileManager: FileManager = .default
+    ) throws -> Int64 {
+        let workDir = directory.appendingPathComponent(id.uuidString, isDirectory: true)
+        let filesDir = workDir.appendingPathComponent("files", isDirectory: true)
+        let aiSubtitlesDir = workDir.appendingPathComponent("ai-subtitles", isDirectory: true)
+        return try directoryByteCount(at: filesDir, fileManager: fileManager)
+            + directoryByteCount(at: aiSubtitlesDir, fileManager: fileManager)
+    }
+
+    func refreshCachedByteCount(for id: UUID) throws {
+        guard let index = catalog?.firstIndex(where: { $0.id == id }) else { return }
+        catalog?[index].byteCount = try Self.workDiskUsageBytes(for: id, in: directory, fileManager: files)
+    }
+
+    func decodeCatalogEntry(in folder: URL, id: UUID) throws -> LocalWorkEntry {
+        let index = folder.appendingPathComponent("index.json")
+        let header = try JSONDecoder().decode(ManifestHeader.self, from: Data(contentsOf: index))
+        guard header.entry.id == id else { throw CocoaError(.fileReadCorruptFile) }
+        var entry = header.entry
+        entry.byteCount = try Self.workDiskUsageBytes(for: id, in: directory, fileManager: files)
+        return entry
+    }
+
     func enrichMissingDurations(
         in manifest: LocalWorkManifest,
         root: URL

@@ -81,6 +81,9 @@ struct WorkRow: View {
         if let downloadBadge {
             parts.append("下载状态：\(downloadBadge.text)")
         }
+        if let diskUsageText = work.formattedDiskUsage {
+            parts.append("占用空间 \(diskUsageText)")
+        }
         if !tagNames.isEmpty {
             let preview = tagNames.prefix(maxCardTags).joined(separator: "、")
             if tagNames.count > maxCardTags {
@@ -114,6 +117,18 @@ struct WorkRow: View {
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
+                }
+
+                if let diskUsageText = work.formattedDiskUsage {
+                    HStack(spacing: 3) {
+                        Image(systemName: "internaldrive")
+                            .accessibilityHidden(true)
+                        Text(diskUsageText)
+                            .monospacedDigit()
+                    }
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 }
             }
             .padding(.horizontal, 1)

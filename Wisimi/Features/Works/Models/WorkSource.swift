@@ -20,6 +20,7 @@ nonisolated struct WorkPresentation: Equatable, Identifiable, Sendable {
     let tags: [NameItem]
     let voiceActors: [NameItem]
     var catalogMainCoverURL: URL?
+    var byteCount: Int64?
 
     var id: WorkReference { reference }
 
@@ -36,6 +37,10 @@ nonisolated struct WorkPresentation: Equatable, Identifiable, Sendable {
 
     var trimmedTags: [NameItem] {
         NameItem.deduplicatingIDs(tags)
+    }
+
+    var formattedDiskUsage: String? {
+        byteCount.map { max($0, 0).formattedFileSize }
     }
 
     func catalogCoverURLs(pixelSize: CGSize) -> [URL] {

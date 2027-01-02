@@ -52,7 +52,8 @@ nonisolated struct LocalWorkEntry: Codable, Identifiable, Sendable {
             rating: metadata.rating.flatMap { (0...5).contains($0) ? $0 : nil },
             sales: metadata.sales.flatMap { $0 >= 0 ? $0 : nil }, catalogCode: Self.text(metadata.catalogCode),
             hasSubtitle: hasSubtitle, coverURL: metadata.cover.map { directory.appendingPathComponent($0) },
-            tags: Self.names(metadata.tags), voiceActors: Self.names(metadata.voiceActors)
+            tags: Self.names(metadata.tags), voiceActors: Self.names(metadata.voiceActors),
+            byteCount: max(byteCount, 0)
         )
     }
 

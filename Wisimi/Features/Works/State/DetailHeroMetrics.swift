@@ -7,6 +7,7 @@ nonisolated enum DetailHeroStatItem: Equatable, Hashable, Sendable {
     case duration(String)
     case subtitle
     case sales(String)
+    case diskUsage(String)
 }
 
 nonisolated struct DetailHeroMetrics: Equatable, Sendable {
@@ -21,6 +22,7 @@ nonisolated struct DetailHeroMetrics: Equatable, Sendable {
     let durationText: String?
     let hasSubtitle: Bool
     let salesText: String?
+    let diskUsageText: String?
     let tagNames: [String]
     let statItems: [DetailHeroStatItem]
 
@@ -44,6 +46,7 @@ nonisolated struct DetailHeroMetrics: Equatable, Sendable {
         let durationText = Self.formattedDuration(work.duration)
         let hasSubtitle = work.hasSubtitle
         let salesText = Self.formattedSales(work.sales)
+        let diskUsageText = work.formattedDiskUsage
         let tagNames = Self.uniqueTrimmedNames(work.tags)
 
         var items: [DetailHeroStatItem] = []
@@ -62,6 +65,9 @@ nonisolated struct DetailHeroMetrics: Equatable, Sendable {
         if let salesText {
             items.append(.sales(salesText))
         }
+        if let diskUsageText {
+            items.append(.diskUsage(diskUsageText))
+        }
 
         self.voiceActorNames = voiceActorNames
         self.circleName = circleName
@@ -71,6 +77,7 @@ nonisolated struct DetailHeroMetrics: Equatable, Sendable {
         self.durationText = durationText
         self.hasSubtitle = hasSubtitle
         self.salesText = salesText
+        self.diskUsageText = diskUsageText
         self.tagNames = tagNames
         self.statItems = items
     }

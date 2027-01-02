@@ -74,6 +74,7 @@ extension LocalWorkLibrary {
                 latestMerged.cover = fresh.metadata.cover ?? latestMerged.cover
                 return fresh.updating(metadata: latestMerged, needsDLsiteSync: false, warning: nil)
             }
+            try refreshCachedByteCount(for: entry.id)
             return true
         } catch DLsiteMetadataError.notFound {
             guard files.fileExists(atPath: workDirectory(entry.id).path) else { return false }

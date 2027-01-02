@@ -8,7 +8,7 @@ actor LocalWorkLibrary {
     nonisolated static let logger = Logger(subsystem: "com.wsmbsbbz.wisimi", category: "LocalWorkLibrary")
     nonisolated static let manifestLock = OSAllocatedUnfairLock()
 
-    private struct ManifestHeader: Decodable {
+    struct ManifestHeader: Decodable {
         let entry: LocalWorkEntry
     }
 
@@ -71,10 +71,9 @@ actor LocalWorkLibrary {
             try Task.checkCancellation()
             guard let id = UUID(uuidString: folder.lastPathComponent) else { continue }
             do {
-                let index = folder.appendingPathComponent("index.json")
-                let header = try JSONDecoder().decode(ManifestHeader.self, from: Data(contentsOf: index))
-                guard header.entry.id == id else { throw CocoaError(.fileReadCorruptFile) }
-                entries.append(header.entry)
+                entries.append(try decodeCatalogEntry(in: folder, id: id))
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 failed += 1
             }
@@ -91,8 +90,10 @@ actor LocalWorkLibrary {
     func loadWork(_ id: UUID) throws -> SourceWork {
         let manifest = try Self.readManifest(id, in: directory)
         let root = contentDirectory(for: id)
-        return SourceWork(work: manifest.entry.presentation(in: root), tracks: resolve(manifest.tracks, in: root),
-                          metadataWarning: manifest.entry.metadataWarning, onlineWorkID: manifest.entry.onlineWorkID)
+        var entry = manifest.entry
+        entry.byteCount = try Self.workDiskUsageBytes(for: id, in: directory, fileManager: files)
+        return SourceWork(work: entry.presentation(in: root), tracks: resolve(manifest.tracks, in: root),
+                          metadataWarning: entry.metadataWarning, onlineWorkID: entry.onlineWorkID)
     }
 
     func subtitleWorkContext(for id: UUID, workTitle: String, trackTitle: String) -> AISubtitleWorkContext {
@@ -308,6 +309,9 @@ actor LocalWorkLibrary {
             if let updatedEntry, let index = catalog?.firstIndex(where: { $0.id == updatedEntry.id }) {
                 catalog?[index] = updatedEntry
             }
+            try refreshCachedByteCount(for: id)
+        } catch is CancellationError {
+            return
         } catch {
             let msg = "保存字幕可用状态失败（\(id.uuidString)）：\(error.localizedDescription)"
             Self.logger.error("\(msg, privacy: .public)")

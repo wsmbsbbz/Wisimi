@@ -501,7 +501,8 @@ struct LocalLibraryAndDownloadTests {
         #expect(store.entries.count == 4 && store.works.count == 1)
         try await waitUntil({ store.entries.allSatisfy { $0.state == .completed } }, maxAttempts: 1000)
         let mergedPage = try await library.page(1, pageSize: 12, refresh: true)
-        #expect(mergedPage.pagination.totalCount == 1 && mergedPage.totalBytes == 4096)
+        #expect(mergedPage.pagination.totalCount == 1 && mergedPage.totalBytes == 5120)
+        #expect(mergedPage.works.first?.byteCount == 5120)
 
         let localAudio = try #require(store.localURL(for: audio, workID: 42))
         #expect(localAudio.path.contains(savedLocalID.uuidString) && localAudio.lastPathComponent == "01.mp3")
@@ -1113,5 +1114,106 @@ struct LocalLibraryAndDownloadTests {
         #expect(merged.contains(where: { $0.title == "02.mp3" }))
         #expect(merged.contains(where: { $0.title == "01.ai.zh.vtt" }))
         #expect(!merged.contains(where: { $0.title == "01.ai.ja.vtt" }))
+    }
+
+    @Test func perWorkDiskUsageHandlesNestedDirectoriesEmptyMissingAndZeroByteFiles() async throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("wisimi-disk-usage-\(UUID().uuidString)")
+        defer { try? files.removeItem(at: root) }
+        let storage = root.appendingPathComponent("Library", isDirectory: true)
+        let library = LocalWorkLibrary(directory: storage, requiresSecurityScope: false)
+
+        // 1. Nested subdirectories + ai-subtitles + zero-byte file + empty dir + symlinks
+        let nestedID = UUID()
+        let nestedWorkDir = storage.appendingPathComponent(nestedID.uuidString, isDirectory: true)
+        let nestedFiles = nestedWorkDir.appendingPathComponent("files", isDirectory: true)
+        let disc1 = nestedFiles.appendingPathComponent("Disc 1/Sub", isDirectory: true)
+        let emptySubdir = nestedFiles.appendingPathComponent("EmptyFolder", isDirectory: true)
+        let aiDir = nestedWorkDir.appendingPathComponent("ai-subtitles", isDirectory: true)
+        try files.createDirectory(at: disc1, withIntermediateDirectories: true)
+        try files.createDirectory(at: emptySubdir, withIntermediateDirectories: true)
+        try files.createDirectory(at: aiDir, withIntermediateDirectories: true)
+
+        try Data(repeating: 0x41, count: 120).write(to: disc1.appendingPathComponent("01.mp3"))
+        try Data(repeating: 0x42, count: 35).write(to: nestedFiles.appendingPathComponent("readme.txt"))
+        try Data().write(to: disc1.appendingPathComponent("zero.lrc"))
+        try Data(repeating: 0x43, count: 45).write(to: aiDir.appendingPathComponent("t1.vtt"))
+
+        let externalFile = root.appendingPathComponent("external.bin")
+        try Data(repeating: 0x44, count: 999).write(to: externalFile)
+        try files.createSymbolicLink(at: nestedFiles.appendingPathComponent("link.bin"), withDestinationURL: externalFile)
+
+        let nestedEntry = LocalWorkEntry(
+            id: nestedID,
+            importedAt: Date(timeIntervalSince1970: 300),
+            folderName: "Nested Work",
+            metadata: LocalWorkMetadata(title: "嵌套目录作品"),
+            hasSubtitle: true,
+            metadataWarning: nil,
+            byteCount: 0
+        )
+        try files.createDirectory(at: nestedWorkDir, withIntermediateDirectories: true)
+        try LocalWorkLibrary.writeManifest(LocalWorkManifest(entry: nestedEntry, tracks: []), in: storage)
+
+        // 2. Missing files directory (only index.json present)
+        let missingID = UUID()
+        try files.createDirectory(at: storage.appendingPathComponent(missingID.uuidString, isDirectory: true), withIntermediateDirectories: true)
+        let missingEntry = LocalWorkEntry(
+            id: missingID,
+            importedAt: Date(timeIntervalSince1970: 200),
+            folderName: "Missing Files",
+            metadata: LocalWorkMetadata(title: "缺失目录作品"),
+            hasSubtitle: false,
+            metadataWarning: nil,
+            byteCount: 9999
+        )
+        try LocalWorkLibrary.writeManifest(LocalWorkManifest(entry: missingEntry, tracks: []), in: storage)
+
+        // 3. Empty files directory with only zero-byte file
+        let zeroID = UUID()
+        let zeroFilesDir = storage.appendingPathComponent(zeroID.uuidString, isDirectory: true)
+            .appendingPathComponent("files", isDirectory: true)
+        try files.createDirectory(at: zeroFilesDir, withIntermediateDirectories: true)
+        try Data().write(to: zeroFilesDir.appendingPathComponent("empty.mp3"))
+        let zeroEntry = LocalWorkEntry(
+            id: zeroID,
+            importedAt: Date(timeIntervalSince1970: 100),
+            folderName: "Zero Work",
+            metadata: LocalWorkMetadata(title: "零字节作品"),
+            hasSubtitle: false,
+            metadataWarning: nil,
+            byteCount: 0
+        )
+        try LocalWorkLibrary.writeManifest(LocalWorkManifest(entry: zeroEntry, tracks: []), in: storage)
+
+        let page = try await library.page(1, pageSize: 12, refresh: true)
+        #expect(page.unreadableCount == 0)
+        #expect(page.works.map(\.id) == [.local(nestedID), .local(missingID), .local(zeroID)])
+        #expect(page.works[0].byteCount == 200)
+        #expect(page.works[1].byteCount == 0)
+        #expect(page.works[2].byteCount == 0)
+        #expect(page.totalBytes == 200)
+
+        let loadedNested = try await library.loadWork(nestedID)
+        #expect(loadedNested.work.byteCount == 200)
+        let loadedMissing = try await library.loadWork(missingID)
+        #expect(loadedMissing.work.byteCount == 0)
+
+        // Adding another file on disk updates both page and loadWork on refresh
+        try Data(repeating: 0x45, count: 50).write(to: zeroFilesDir.appendingPathComponent("added.mp3"))
+        let refreshed = try await library.page(1, pageSize: 12, refresh: true)
+        #expect(refreshed.works[2].byteCount == 50)
+        #expect(refreshed.totalBytes == 250)
+
+        // Missing root directory check
+        let nonExistentDir = root.appendingPathComponent("does-not-exist", isDirectory: true)
+        #expect(try LocalWorkLibrary.directoryByteCount(at: nonExistentDir) == 0)
+        #expect(try LocalWorkLibrary.directoryByteCount(at: externalFile) == 0)
+
+        // Formatting edge cases
+        #expect(Int64(0).formattedFileSize == "0 KB")
+        #expect(Int64(-42).formattedFileSize == "0 KB")
+        #expect(!Int64(200).formattedFileSize.isEmpty)
+        #expect(!Int64(1_500_000).formattedFileSize.isEmpty)
     }
 }

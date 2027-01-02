@@ -14,7 +14,8 @@ struct DetailHeroMetricsTests {
         catalogCode: String? = "RJ123456",
         hasSubtitle: Bool = true,
         tags: [String] = ["耳语", "助眠"],
-        voiceActors: [String] = ["花泽", "早见"]
+        voiceActors: [String] = ["花泽", "早见"],
+        byteCount: Int64? = nil
     ) -> WorkPresentation {
         WorkPresentation(
             reference: reference,
@@ -27,7 +28,8 @@ struct DetailHeroMetricsTests {
             hasSubtitle: hasSubtitle,
             coverURL: nil,
             tags: tags.enumerated().map { NameItem(id: FlexibleID("t-\($0.offset)"), name: $0.element) },
-            voiceActors: voiceActors.enumerated().map { NameItem(id: FlexibleID("v-\($0.offset)"), name: $0.element) }
+            voiceActors: voiceActors.enumerated().map { NameItem(id: FlexibleID("v-\($0.offset)"), name: $0.element) },
+            byteCount: byteCount
         )
     }
 
@@ -158,5 +160,31 @@ struct DetailHeroMetricsTests {
         #expect(metrics.voiceActorNames == ["声优A", "声优B"])
         #expect(metrics.tagNames.count == 24)
         #expect(metrics.tagNames == (1...24).map { "标签\($0)" })
+    }
+
+    @Test("Includes disk usage metric only when byteCount is present and clamps negatives to 0 KB")
+    func diskUsageMetricAndFormattingEdgeCases() {
+        let online = Self.makeWork(byteCount: nil)
+        let onlineMetrics = DetailHeroMetrics(work: online)
+        #expect(onlineMetrics.diskUsageText == nil)
+        #expect(!onlineMetrics.statItems.contains {
+            if case .diskUsage = $0 { return true }
+            return false
+        })
+
+        let zeroLocal = Self.makeWork(reference: .local(UUID()), byteCount: 0)
+        let zeroMetrics = DetailHeroMetrics(work: zeroLocal)
+        #expect(zeroMetrics.diskUsageText == "0 KB")
+        #expect(zeroMetrics.statItems.last == .diskUsage("0 KB"))
+
+        let negativeLocal = Self.makeWork(reference: .local(UUID()), byteCount: -128)
+        let negativeMetrics = DetailHeroMetrics(work: negativeLocal)
+        #expect(negativeMetrics.diskUsageText == "0 KB")
+        #expect(negativeMetrics.statItems.last == .diskUsage("0 KB"))
+
+        let sizedLocal = Self.makeWork(reference: .local(UUID()), byteCount: 1_500_000)
+        let sizedMetrics = DetailHeroMetrics(work: sizedLocal)
+        #expect(sizedMetrics.diskUsageText == Int64(1_500_000).formattedFileSize)
+        #expect(sizedMetrics.statItems.last == .diskUsage(Int64(1_500_000).formattedFileSize))
     }
 }
