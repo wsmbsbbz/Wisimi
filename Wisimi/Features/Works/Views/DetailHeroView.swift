@@ -354,6 +354,9 @@ struct DetailHero: View {
         case .sales(let value):
             Text(value)
                 .accessibilityLabel("销量 \(value)")
+        case .diskUsage(let value):
+            Text(value)
+                .accessibilityLabel("占用空间 \(value)")
         }
     }
 }

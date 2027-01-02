@@ -139,7 +139,7 @@ struct WorkContextPreviewCard: View {
     }
 
     private var hasMetaRow: Bool {
-        ratingText != nil || durationText != nil || work.hasSubtitle
+        ratingText != nil || durationText != nil || work.formattedDiskUsage != nil || work.hasSubtitle
     }
 
     private var voiceActors: [NameItem] {
@@ -238,6 +238,16 @@ struct WorkContextPreviewCard: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("时长 \(durationText)")
+            }
+
+            if let diskUsageText = work.formattedDiskUsage {
+                HStack(spacing: 3) {
+                    Image(systemName: "internaldrive")
+                    Text(diskUsageText)
+                        .monospacedDigit()
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("占用空间 \(diskUsageText)")
             }
 
             if work.hasSubtitle {
