@@ -26,7 +26,7 @@ struct WorksListView: View {
     @State private var isAboutPresented = false
     @State private var pendingMode: WorksMode?
     @State private var miniPlayerHeight: CGFloat = 0
-    @State private var miniPlayerPaletteStore = AmbientArtworkPaletteStore()
+    private let playerPaletteStore: AmbientArtworkPaletteStore
     @State private var onlineScrollPosition = ScrollPosition()
     @FocusState private var isSearchFocused: Bool
     @Environment(\.scenePhase) private var scenePhase
@@ -39,6 +39,7 @@ struct WorksListView: View {
         self.narrationSettings = runtime.narrationSettings
         self.diagnosticLogService = runtime.diagnosticLogService
         self.browser = runtime.browser
+        self.playerPaletteStore = runtime.playerPaletteStore
         #if DEBUG
         _path = State(initialValue: runtime.debugInitialState.path)
         _showsLocalLibrary = State(initialValue: runtime.debugInitialState.showsLocalLibrary)
@@ -126,7 +127,7 @@ struct WorksListView: View {
 
                         MiniPlayerBar(
                             player: player,
-                            palette: miniPlayerPaletteStore.currentPalette
+                            palette: playerPaletteStore.currentPalette
                         ) {
                             openPlayer()
                         }
@@ -134,7 +135,7 @@ struct WorksListView: View {
                         .padding(.bottom, 6)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { miniPlayerHeight = $0 }
                         .task(id: player.coverURL) {
-                            miniPlayerPaletteStore.loadPalette(for: player.coverURL)
+                            playerPaletteStore.loadPalette(for: player.coverURL)
                         }
                     }
                 }
@@ -317,7 +318,11 @@ struct WorksListView: View {
                 onDeleted: { localRevision += 1 }
             )
         case .player:
-            PlayerView(player: player, openWorkDetail: openPlayingWorkDetail)
+            PlayerView(
+                player: player,
+                paletteStore: playerPaletteStore,
+                openWorkDetail: openPlayingWorkDetail
+            )
         }
     }
 

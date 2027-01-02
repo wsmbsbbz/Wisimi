@@ -60,8 +60,12 @@ final class AmbientArtworkPaletteStore {
             generation &+= 1
             loadTask?.cancel()
             loadTask = nil
-            currentURL = nil
-            currentPalette = .duskFallback
+            if currentURL != nil {
+                currentURL = nil
+            }
+            if currentPalette != .duskFallback {
+                currentPalette = .duskFallback
+            }
             return
         }
 
@@ -70,8 +74,12 @@ final class AmbientArtworkPaletteStore {
             loadTask?.cancel()
             loadTask = nil
             touchLRU(url)
-            currentURL = url
-            currentPalette = cached
+            if currentURL != url {
+                currentURL = url
+            }
+            if currentPalette != cached {
+                currentPalette = cached
+            }
             return
         }
 
@@ -109,8 +117,12 @@ final class AmbientArtworkPaletteStore {
             loadTask?.cancel()
             loadTask = nil
             touchLRU(url)
-            currentURL = url
-            currentPalette = cached
+            if currentURL != url {
+                currentURL = url
+            }
+            if currentPalette != cached {
+                currentPalette = cached
+            }
             return
         }
 

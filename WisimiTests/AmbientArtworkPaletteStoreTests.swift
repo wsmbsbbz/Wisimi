@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 @testable import Wisimi
@@ -19,6 +20,21 @@ private actor LoadCounter {
     func count(for url: URL) -> Int {
         counts[url, default: 0]
     }
+}
+
+private nonisolated final class EmptyWorksURLProtocol: URLProtocol, @unchecked Sendable {
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let json = #"{"works":[],"pagination":{"currentPage":1,"pageSize":12,"totalCount":0}}"#
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(json.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 
 private actor SlowLoadGate {
@@ -300,6 +316,161 @@ struct AmbientArtworkPaletteStoreTests {
         store.loadPalette(for: url)
         #expect(store.currentPalette == expected)
         #expect(await counter.count(for: url) == 0)
+    }
+
+    @Test("In-flight loadPalette for the same URL reuses the pending task without starting a duplicate fetch")
+    func inFlightLoadDeduplicatesConcurrentFetch() async throws {
+        let url = try #require(URL(string: "https://example.com/shared-inflight.jpg"))
+        let color = RGBColor(r: 0.78, g: 0.32, b: 0.56)
+        let expected = AmbientPalette.extract(from: [color])
+
+        let counter = LoadCounter()
+        let gate = SlowLoadGate()
+        let store = AmbientArtworkPaletteStore(
+            pixelSampler: { _ in [color] },
+            dataLoader: { requestedURL in
+                await counter.record(requestedURL)
+                return try await gate.waitForRelease()
+            }
+        )
+
+        store.loadPalette(for: url)
+        while await !gate.hasStarted() {
+            await Task.yield()
+        }
+
+        // Simulate PlayerView opening while WorksListView's load is still in flight.
+        store.loadPalette(for: url)
+        #expect(await counter.count(for: url) == 1)
+
+        await gate.release(returning: Data([1]))
+        try await waitUntil { store.currentPalette == expected }
+
+        #expect(store.currentURL == url)
+        #expect(store.cachedPalette(for: url) == expected)
+        #expect(await counter.count(for: url) == 1)
+    }
+
+    @Test("ingestImage after cache hit skips resampling and preserves cached palette")
+    func ingestImageAfterCacheHitSkipsResampling() async throws {
+        let url = try #require(URL(string: "file:///tmp/already-cached-cover.png"))
+        let cachedColor = RGBColor(r: 0.15, g: 0.65, b: 0.45)
+        let cachedPalette = AmbientPalette.extract(from: [cachedColor])
+
+        let counter = LoadCounter()
+        let store = AmbientArtworkPaletteStore(
+            pixelSampler: { _ in [cachedColor] },
+            dataLoader: { requestedURL in
+                await counter.record(requestedURL)
+                return Data([1])
+            }
+        )
+
+        store.loadPalette(for: url)
+        try await waitUntil { store.cachedPalette(for: url) == cachedPalette }
+
+        // Pass an image with a distinct color; cache hit must preserve the cached palette without resampling.
+        let differentCGImage = try makeSolidCGImage(width: 32, height: 32, r: 0.90, g: 0.15, b: 0.15, a: 1.0)
+        let differentImage = UIImage(cgImage: differentCGImage)
+        store.ingestImage(differentImage, for: url)
+        try await Task.sleep(for: .milliseconds(30))
+
+        #expect(store.currentPalette == cachedPalette)
+        #expect(store.cachedPalette(for: url) == cachedPalette)
+        #expect(await counter.count(for: url) == 1)
+    }
+
+    @MainActor
+    @Test("WorksListView and PlayerView share runtime playerPaletteStore without fallback flash or duplicate reads")
+    func worksListAndPlayerSharePaletteStore() async throws {
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisimi-shared-palette-\(UUID().uuidString).png")
+        let cgImage = try makeSolidCGImage(width: 64, height: 64, r: 0.85, g: 0.25, b: 0.30, a: 1.0)
+        let pngData = try #require(UIImage(cgImage: cgImage).pngData())
+        try pngData.write(to: tempURL, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let expected = AmbientPalette.extract(from: AmbientArtworkPaletteStore.samplePixels(from: pngData))
+        let counter = LoadCounter()
+        let sharedStore = AmbientArtworkPaletteStore(
+            dataLoader: { requestedURL in
+                await counter.record(requestedURL)
+                return try await Data.load(from: requestedURL, maxBytes: 12_000_000)
+            }
+        )
+
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.protocolClasses = [EmptyWorksURLProtocol.self]
+        let stubClient = ASMRClient(session: URLSession(configuration: sessionConfig))
+
+        let suite = "wisimi.shared-palette-test.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let snapshotStore = PlaybackSnapshotStore(defaults: defaults, key: "snapshot")
+        let source = WorkSource(client: stubClient, library: .shared)
+        let player = WorkAudioPlayer(
+            source: source,
+            narrationSettings: AINarrationSettings(),
+            snapshotStore: snapshotStore
+        )
+        defer { player.clearCurrentPlaybackState() }
+
+        let trackJSON = #"{"id":"track-1","title":"01 晚安","type":"audio","mediaStreamUrl":"\#(TestFixtures.silenceMP3URL.absoluteString)","duration":30}"#
+        let track = try JSONDecoder().decode(TrackNode.self, from: Data(trackJSON.utf8))
+        let work = WorkPresentation(
+            reference: .asmrOne(4242),
+            title: "共享色板测试",
+            circle: "Wisimi",
+            duration: 30,
+            rating: nil,
+            sales: nil,
+            catalogCode: nil,
+            hasSubtitle: false,
+            coverURL: tempURL,
+            tags: [],
+            voiceActors: []
+        )
+        player.applyRestoredPlayback(
+            context: (queue: [track], siblings: [track], index: 0),
+            work: work,
+            coverURL: tempURL,
+            resumePosition: 0
+        )
+
+        let runtime = WisimiAppRuntime(
+            client: stubClient,
+            player: player,
+            playerPaletteStore: sharedStore
+        )
+        #expect(runtime.playerPaletteStore === sharedStore)
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+        let host = UIHostingController(rootView: AnyView(WorksListView(runtime: runtime)))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        try await waitUntil { sharedStore.currentPalette == expected }
+        #expect(await counter.count(for: tempURL) == 1)
+
+        let playerView = PlayerView(
+            player: runtime.player,
+            paletteStore: runtime.playerPaletteStore,
+            openWorkDetail: {}
+        )
+        #expect(playerView.paletteStore === sharedStore)
+        #expect(playerView.paletteStore.currentPalette == expected)
+        #expect(playerView.paletteStore.currentPalette != .duskFallback)
+
+        host.rootView = AnyView(NavigationStack { playerView })
+        host.view.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(80))
+
+        #expect(sharedStore.currentPalette == expected)
+        #expect(sharedStore.currentURL == tempURL)
+        #expect(await counter.count(for: tempURL) == 1)
     }
 
     private func makeSolidCGImage(
