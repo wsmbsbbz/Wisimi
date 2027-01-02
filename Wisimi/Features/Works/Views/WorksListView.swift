@@ -382,8 +382,9 @@ struct WorksListView: View {
     }
 
     private func search(prefix: String, name: String) {
+        guard let query = WorksBrowserState.quickFilterQuery(prefix: prefix, name: name) else { return }
         path = []
-        applySearchQuery("$\(prefix):\(name)$")
+        applySearchQuery(query)
     }
 
     private func applySearchQuery(_ query: String) {

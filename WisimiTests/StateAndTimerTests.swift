@@ -316,6 +316,77 @@ struct StateAndTimerTests {
         #expect(browser.keyword.isEmpty)
     }
 
+    @Test func worksBrowserStructuredQueryTrimmingAndSpecialCharacterURLSafety() async throws {
+        defer { HTTPStub.reset() }
+        let catalog = PlaylistCatalog(client: makeStubClient())
+        let client = makeStubClient()
+        let browser = WorksBrowserState(client: client, catalog: catalog)
+
+        // quickFilterQuery unifies trimming, preserves '/', and falls back cleanly for '$'
+        #expect(WorksBrowserState.quickFilterQuery(prefix: "va", name: "  声优A \n") == "$va:声优A$")
+        #expect(WorksBrowserState.quickFilterQuery(prefix: "circle", name: "  \t\n ") == nil)
+        #expect(WorksBrowserState.quickFilterQuery(prefix: "tag", name: " 耳かき/囁き ") == "$tag:耳かき/囁き$")
+        #expect(WorksBrowserState.quickFilterQuery(prefix: "va", name: " A$B ") == "A B")
+        #expect(WorksBrowserState.quickFilterQuery(prefix: "tag", name: "$tag:evil$") == "tag:evil")
+        #expect(WorksBrowserState.quickFilterQuery(prefix: "circle", name: " $$$ \n ") == nil)
+        #expect(WorksBrowserState.quickFilterQuery(prefix: "unknown", name: " 关键词 ") == "关键词")
+
+        // Parsing trims inner whitespace, rejects blank inner values, and rejects extra '$' delimiters
+        let trimmedParsed = try #require(WorksBrowserState.parsedStructuredKeyword("  $va:  声优A \n$  "))
+        #expect(trimmedParsed.prefixLabel == "声优" && trimmedParsed.value == "声优A")
+        #expect(WorksBrowserState.parsedStructuredKeyword("$va:   \n $") == nil)
+        #expect(WorksBrowserState.parsedStructuredKeyword("$va:A$B$") == nil)
+        #expect(WorksBrowserState.parsedStructuredKeyword("$tag:耳かき$ $va:声优$") == nil)
+        #expect(WorksBrowserState.parsedStructuredKeyword("$unknown:值$") == nil)
+
+        let slashParsed = try #require(WorksBrowserState.parsedStructuredKeyword("$tag:耳かき/囁き$"))
+        #expect(slashParsed.prefixLabel == "标签" && slashParsed.value == "耳かき/囁き")
+
+        // applySearchQuery normalizes whitespace inside structured tokens, strips invalid blank tokens, and falls back for '$'
+        #expect(browser.applySearchQuery("$va:   \n $") == .unchanged(searchText: ""))
+        #expect(browser.keyword.isEmpty)
+
+        #expect(browser.applySearchQuery("  $va:  声优A \n$  ") == .reload(searchText: ""))
+        #expect(browser.keyword == "$va:声优A$")
+
+        #expect(browser.applySearchQuery("$circle:A$B$") == .reload(searchText: "A B"))
+        #expect(browser.keyword == "A B")
+
+        #expect(browser.applySearchQuery("$va:   \n $") == .reload(searchText: ""))
+        #expect(browser.keyword.isEmpty)
+
+        #expect(browser.applySearchQuery("$unknown:值$") == .reload(searchText: "$unknown:值$"))
+        #expect(browser.keyword == "$unknown:值$")
+
+        // searchURL / searchWorks encodes '$' and '/' cleanly in /search/ without path traversal or empty segments
+        let queryURL = try client.searchURL(keyword: "A/B?x=1#y$z")
+        let queryComponents = try #require(URLComponents(url: queryURL, resolvingAgainstBaseURL: false))
+        #expect(queryComponents.percentEncodedPath == "/api/search/A%2FB%3Fx%3D1%23y%24z")
+        #expect(Self.queryItems(in: queryURL).keys.sorted() == ["includeTranslationWorks", "order", "page", "sort", "subtitle"])
+
+        var capturedURLs: [URL] = []
+        HTTPStub.respond = { request in
+            if let url = request.url {
+                capturedURLs.append(url)
+            }
+            return (200, Self.worksJSON)
+        }
+
+        _ = try await client.searchWorks(keyword: "$tag:耳かき/囁き$")
+        let slashURL = try #require(capturedURLs.last)
+        let slashComponents = try #require(URLComponents(url: slashURL, resolvingAgainstBaseURL: false))
+        #expect(slashComponents.percentEncodedPath == "/api/search/%24tag%3A%E8%80%B3%E3%81%8B%E3%81%8D%2F%E5%9B%81%E3%81%8D%24")
+
+        _ = try await client.searchWorks(keyword: "..")
+        let dotDotURL = try #require(capturedURLs.last)
+        let dotDotComponents = try #require(URLComponents(url: dotDotURL, resolvingAgainstBaseURL: false))
+        #expect(dotDotComponents.percentEncodedPath == "/api/search/%2E%2E")
+
+        await #expect(throws: ASMRClientError.invalidURL) {
+            _ = try await client.searchWorks(keyword: "   \n ")
+        }
+    }
+
     @Test func scrollsToTopConfiguratorIsolatesActiveScrollView() async throws {
         struct DualScrollHarness: View {
             var isSecondActive: Bool

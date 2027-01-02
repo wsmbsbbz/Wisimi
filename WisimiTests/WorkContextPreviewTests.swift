@@ -140,4 +140,44 @@ struct WorkContextPreviewTests {
         let retried = try await cache.load(url) { image }
         #expect(retried === image)
     }
+
+    @Test("Preview and quick-filter metadata trims whitespace, drops blanks, and deduplicates duplicate NameItem IDs")
+    func trimmedMetadataAndDeduplicatedIDsInPreview() {
+        let work = WorkPresentation(
+            reference: .asmrOne(42),
+            title: "测试作品",
+            circle: "  夜风社团 \n",
+            duration: 1800,
+            rating: 4.5,
+            sales: nil,
+            catalogCode: nil,
+            hasSubtitle: true,
+            coverURL: nil,
+            tags: [
+                NameItem(id: FlexibleID("t1"), name: "  耳かき \n"),
+                NameItem(id: FlexibleID("t1"), name: "重复标签"),
+                NameItem(id: FlexibleID("t2"), name: "  \t\n "),
+                NameItem(id: FlexibleID("t3"), name: "  ASMR/囁き ")
+            ],
+            voiceActors: [
+                NameItem(id: FlexibleID("v1"), name: " \n声优A  "),
+                NameItem(id: FlexibleID("v1"), name: "重复声优"),
+                NameItem(id: FlexibleID("v2"), name: "A$B")
+            ]
+        )
+
+        #expect(work.trimmedCircleName == "夜风社团")
+        #expect(work.trimmedTags == [
+            NameItem(id: FlexibleID("t1"), name: "耳かき"),
+            NameItem(id: FlexibleID("t3"), name: "ASMR/囁き")
+        ])
+        #expect(work.trimmedVoiceActors == [
+            NameItem(id: FlexibleID("v1"), name: "声优A"),
+            NameItem(id: FlexibleID("v2"), name: "A$B")
+        ])
+
+        let host = UIHostingController(rootView: WorkContextPreviewCard(work: work).dynamicTypeSize(.large))
+        let size = host.sizeThatFits(in: CGSize(width: 402, height: 874))
+        #expect(size.height > 0 && size.height <= 526)
+    }
 }

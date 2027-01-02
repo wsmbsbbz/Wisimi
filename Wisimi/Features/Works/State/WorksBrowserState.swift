@@ -88,23 +88,70 @@ final class WorksBrowserState {
         case reload(searchText: String)
     }
 
-    static func parsedStructuredKeyword(_ keyword: String) -> (prefixLabel: String, value: String)? {
-        guard keyword.hasPrefix("$"), keyword.hasSuffix("$"), keyword.count > 3 else { return nil }
-        let inner = keyword.dropFirst().dropLast()
+    private static func structuredPrefixLabel(for prefix: String) -> String? {
+        switch prefix {
+        case "tag": "标签"
+        case "va": "声优"
+        case "circle": "社团"
+        default: nil
+        }
+    }
+
+    private static func parsedStructuredComponents(_ keyword: String) -> (prefix: String, prefixLabel: String, value: String)? {
+        let trimmedKeyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedKeyword.hasPrefix("$"), trimmedKeyword.hasSuffix("$"), trimmedKeyword.count > 3 else {
+            return nil
+        }
+        let inner = trimmedKeyword.dropFirst().dropLast()
         guard let colon = inner.firstIndex(of: ":") else { return nil }
         let prefix = String(inner[..<colon])
-        let value = String(inner[inner.index(after: colon)...])
-        guard !value.isEmpty else { return nil }
-        switch prefix {
-        case "tag": return ("标签", value)
-        case "va": return ("声优", value)
-        case "circle": return ("社团", value)
-        default: return nil
-        }
+        guard let prefixLabel = structuredPrefixLabel(for: prefix) else { return nil }
+        let value = String(inner[inner.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !value.contains("$") else { return nil }
+        return (prefix, prefixLabel, value)
+    }
+
+    static func parsedStructuredKeyword(_ keyword: String) -> (prefixLabel: String, value: String)? {
+        parsedStructuredComponents(keyword).map { ($0.prefixLabel, $0.value) }
     }
 
     static func isStructuredKeyword(_ keyword: String) -> Bool {
         parsedStructuredKeyword(keyword) != nil
+    }
+
+    static func quickFilterQuery(prefix: String, name: String) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.contains("$") {
+            let plainText = trimmed
+                .replacingOccurrences(of: "$", with: " ")
+                .split(whereSeparator: \.isWhitespace)
+                .joined(separator: " ")
+            return plainText.isEmpty ? nil : plainText
+        }
+        guard structuredPrefixLabel(for: prefix) != nil else {
+            return trimmed
+        }
+        return "$\(prefix):\(trimmed)$"
+    }
+
+    private static func normalizedSearchQuery(_ query: String) -> String? {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let structured = parsedStructuredComponents(trimmed) {
+            return "$\(structured.prefix):\(structured.value)$"
+        }
+        if trimmed.hasPrefix("$"), trimmed.hasSuffix("$"), trimmed.count > 2 {
+            let inner = trimmed.dropFirst().dropLast()
+            if let colon = inner.firstIndex(of: ":") {
+                let prefix = String(inner[..<colon])
+                if structuredPrefixLabel(for: prefix) != nil {
+                    let rawValue = String(inner[inner.index(after: colon)...])
+                    return quickFilterQuery(prefix: prefix, name: rawValue)
+                }
+            }
+        }
+        return trimmed
     }
 
     func submitSearchDraft(_ draft: String) -> SearchUpdate {
@@ -131,12 +178,11 @@ final class WorksBrowserState {
     }
 
     func applySearchQuery(_ query: String) -> SearchUpdate {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        guard let normalized = Self.normalizedSearchQuery(query) else {
             return clearSearchDraft()
         }
-        keyword = trimmed
-        let nextSearchText = Self.isStructuredKeyword(trimmed) ? "" : trimmed
+        keyword = normalized
+        let nextSearchText = Self.isStructuredKeyword(normalized) ? "" : normalized
         return .reload(searchText: nextSearchText)
     }
 

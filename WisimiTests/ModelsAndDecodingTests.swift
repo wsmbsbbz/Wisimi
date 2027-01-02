@@ -171,4 +171,24 @@ struct ModelsAndDecodingTests {
         #expect(nodes.matchingSubtitle(for: nodes[0])?.id == "s1")
         #expect(nodes.matchingSubtitle(for: nodes[2])?.id == "v2")
     }
+
+    @Test func onlineWorksDeduplicateNameItemIDsAndTrimNames() throws {
+        let decoder = JSONDecoder()
+        let summaryJSON = #"{"id":42,"title":"Work","name":"  Circle \n","has_subtitle":false,"tags":[{"id":1,"name":"  耳かき \n"},{"id":1,"name":"重复整数ID"},{"id":"1","name":"重复字符串ID"},{"id":2,"name":"   \n "},{"id":3,"name":"  助眠  "}],"vas":[{"id":"va-1","name":"  声优A  "},{"id":"va-1","name":"声优A重复"},{"id":"va-2","name":"\t\n"},{"id":99,"name":"声优B"}]}"#
+        let detailJSON = #"{"id":42,"title":"Work","name":"Circle","dl_count":10,"has_subtitle":true,"tags":[{"id":1,"name":"  耳かき  "},{"id":1,"name":"重复标签"},{"id":2,"name":"  "}],"vas":[{"id":"va-1","name":"  声优A  "},{"id":"va-1","name":"声优A重复"}]}"#
+
+        let summary = try decoder.decode(WorkSummary.self, from: Data(summaryJSON.utf8))
+        #expect(summary.tags == [
+            NameItem(id: FlexibleID("1"), name: "耳かき"),
+            NameItem(id: FlexibleID("3"), name: "助眠")
+        ])
+        #expect(summary.vas == [
+            NameItem(id: FlexibleID("va-1"), name: "声优A"),
+            NameItem(id: FlexibleID("99"), name: "声优B")
+        ])
+
+        let detail = try decoder.decode(WorkDetail.self, from: Data(detailJSON.utf8))
+        #expect(detail.tags == [NameItem(id: FlexibleID("1"), name: "耳かき")])
+        #expect(detail.vas == [NameItem(id: FlexibleID("va-1"), name: "声优A")])
+    }
 }
