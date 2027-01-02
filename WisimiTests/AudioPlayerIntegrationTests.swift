@@ -1214,6 +1214,237 @@ struct AudioPlayerIntegrationTests {
         #expect(recorder.endedTokens == recorder.begunTokens)
         player.pauseCurrent(reason: "testCleanup")
     }
+
+    @Test func narrationAsyncGateFailureRestoresStateAndRetriesOnResume() async throws {
+        let suite = "WSM86-Gate-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let cacheDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisimi-wsm86-cache-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: cacheDir)
+        }
+
+        let settings = AINarrationSettings(defaults: defaults)
+        settings.model = .edge
+        let speech = KeyedSpeechStub()
+        let coordinator = TTSCoordinator(edge: speech, cacheDirectory: cacheDir)
+        let player = WorkAudioPlayer(
+            source: WorkSource(client: makeStubClient(), library: .shared),
+            narrationSettings: settings,
+            synthesis: coordinator
+        )
+        try player.prepareDebugPlayback()
+        await player.loadTask?.value
+        player.player.replaceCurrentItem(with: nil)
+        await Task.yield()
+        defer {
+            speech.resumeAll()
+        }
+        settings.isEnabled = true
+
+        func activateSingleCue(_ text: String, start: TimeInterval, end: TimeInterval, duration: TimeInterval) {
+            player.setSubtitleState(lines: [SubtitleLine(start: start, end: end, text: text)], sources: [.original], active: .original)
+            player.setCurrentSubtitleIndex(0)
+            player.simulatePlayback(position: start + 1, duration: duration, state: .playing)
+        }
+
+        // 1. Async completion while !isOutputPlaying restores .enabled and retries once output resumes.
+        speech.shouldSuspend = true
+        player.isOutputPlaying = { _ in false }
+        activateSingleCue("输出暂停后恢复", start: 0, end: 8, duration: 30)
+        player.syncNarration()
+        try await waitUntil { speech.hasPending(for: "输出暂停后恢复") }
+        #expect(player.narrationState == .preparing)
+
+        speech.resume(for: "输出暂停后恢复")
+        try await waitUntil { player.narrationTask == nil }
+        #expect(player.narrationState == .enabled)
+        #expect(player.narrationPlayer.currentItem == nil)
+        #expect(player.lastNarrationID == nil)
+        #expect(player.lastNarrationWindow == nil)
+
+        player.isOutputPlaying = { _ in true }
+        player.syncNarration()
+        try await waitUntil { player.narrationPlayer.currentItem != nil }
+        #expect(player.narrationState == .enabled)
+        #expect(speech.requests.count == 1)
+
+        // 2. Async completion while playbackState != .playing restores .enabled and retries once .playing returns.
+        player.stopNarration(clearLast: true)
+        speech.shouldSuspend = true
+        activateSingleCue("缓冲降级后恢复", start: 8, end: 16, duration: 30)
+        player.syncNarration()
+        try await waitUntil { speech.hasPending(for: "缓冲降级后恢复") }
+        #expect(player.narrationState == .preparing)
+
+        player.isOutputPlaying = { _ in false }
+        player.simulatePlayback(position: 9, duration: 30, state: .preparing)
+        speech.resume(for: "缓冲降级后恢复")
+        try await waitUntil { player.narrationTask == nil }
+        #expect(player.narrationState == .enabled)
+        #expect(player.lastNarrationID == nil)
+
+        player.isOutputPlaying = { _ in true }
+        player.simulatePlayback(position: 9, duration: 30, state: .playing)
+        player.syncNarration()
+        try await waitUntil { player.narrationPlayer.currentItem != nil }
+        #expect(player.narrationState == .enabled)
+        #expect(speech.requests.count == 2)
+
+        // 3. Async completion after position passes effectiveCutoff restores .enabled without sticking.
+        player.stopNarration(clearLast: true)
+        speech.shouldSuspend = true
+        activateSingleCue("超时后不卡死", start: 16, end: 22, duration: 22)
+        player.syncNarration()
+        try await waitUntil { speech.hasPending(for: "超时后不卡死") }
+        #expect(player.narrationState == .preparing)
+
+        player.updatePlaybackProgress(position: 22.1)
+        speech.resume(for: "超时后不卡死")
+        try await waitUntil { player.narrationTask == nil }
+        #expect(player.narrationState == .enabled)
+        #expect(player.narrationPlayer.currentItem == nil)
+        #expect(player.lastNarrationID == nil)
+
+        // 4. Async completion when send(.narration) returns .none (occupied) restores .enabled and retries when clear.
+        player.stopNarration(clearLast: true)
+        speech.shouldSuspend = true
+        player.otherAudioPlaying = { true }
+        activateSingleCue("他音频占用后恢复", start: 22, end: 26, duration: 30)
+        player.syncNarration()
+        try await waitUntil { speech.hasPending(for: "他音频占用后恢复") }
+        #expect(player.narrationState == .preparing)
+
+        speech.resume(for: "他音频占用后恢复")
+        try await waitUntil { player.narrationTask == nil }
+        #expect(player.narrationState == .enabled)
+        #expect(player.narrationPlayer.currentItem == nil)
+        #expect(player.lastNarrationID == nil)
+
+        player.otherAudioPlaying = { false }
+        player.syncNarration()
+        try await waitUntil { player.narrationPlayer.currentItem != nil }
+        #expect(player.narrationState == .enabled)
+        #expect(speech.requests.count == 4)
+
+        // 5. Async completion when send(.narration) pauses for unsafe route restores .enabled instead of .preparing.
+        player.pauseCurrent(reason: "resetRoute")
+        speech.shouldSuspend = true
+        player.outputRoute = { .headphones }
+        activateSingleCue("路由断开重置状态", start: 26, end: 30, duration: 30)
+        player.syncNarration()
+        try await waitUntil { speech.hasPending(for: "路由断开重置状态") }
+        #expect(player.narrationState == .preparing)
+
+        player.outputRoute = { .speaker }
+        speech.resume(for: "路由断开重置状态")
+        try await waitUntil { player.narrationTask == nil }
+        #expect(player.playbackState == .paused)
+        #expect(player.machine.block == .disconnected)
+        #expect(player.narrationState == .enabled)
+        #expect(player.lastNarrationID == nil)
+
+        // 6. Calling syncNarration during buffering while synthesis is preparing cancels cleanly and retries on play.
+        player.outputRoute = { .headphones }
+        speech.shouldSuspend = true
+        activateSingleCue("缓冲取消后恢复", start: 30, end: 36, duration: 36)
+        player.syncNarration()
+        try await waitUntil { speech.hasPending(for: "缓冲取消后恢复") }
+        #expect(player.narrationState == .preparing)
+
+        player.simulatePlayback(position: 31, duration: 36, state: .preparing)
+        player.syncNarration()
+        #expect(player.narrationTask == nil)
+        #expect(player.narrationState == .enabled)
+        #expect(player.lastNarrationID == nil)
+        speech.shouldSuspend = false
+        speech.resume(for: "缓冲取消后恢复")
+
+        player.simulatePlayback(position: 31, duration: 36, state: .playing)
+        player.syncNarration()
+        try await waitUntil { player.narrationPlayer.currentItem != nil }
+        #expect(player.narrationState == .enabled)
+
+        player.pauseCurrent(reason: "testCleanup")
+    }
+
+    @Test func sequentialQueueEndRewindsAndReplaysWithoutTransportTimeout() async throws {
+        let player = Self.makePlayer()
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wisimi-wsm87-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        func makeCAF(name: String, seconds: Double) throws -> URL {
+            let url = tempDir.appendingPathComponent(name)
+            let sampleRate = 8000.0
+            let frames = AVAudioFrameCount(sampleRate * seconds)
+            let format = try #require(AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1))
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+            buffer.frameLength = frames
+            try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
+            return url
+        }
+
+        let track1URL = try makeCAF(name: "01.caf", seconds: 0.4)
+        let track2URL = try makeCAF(name: "02.caf", seconds: 2.0)
+        let json = """
+        [
+          {"type":"audio","title":"01.caf","hash":"seq-1","duration":0.4,"mediaStreamUrl":"\(track1URL.absoluteString)"},
+          {"type":"audio","title":"02.caf","hash":"seq-2","duration":2.0,"mediaStreamUrl":"\(track2URL.absoluteString)"}
+        ]
+        """
+        let tracks = try JSONDecoder().decode([TrackNode].self, from: Data(json.utf8))
+
+        // 1. Multi-track sequential queue reaching .queueEnd restarts from track 0 at 0s cleanly.
+        player.setDebugMetadata(queue: tracks, workTitle: "顺序队尾测试", circleName: "Wisimi")
+        player.setRepeatMode(.sequential)
+        player.loadCurrent(siblings: tracks, autoPlay: true)
+        try await waitUntil({ player.currentIndex == 1 && player.playbackState == .playing }, maxAttempts: 1500)
+        // Seek close to end of track 2 so natural didPlayToEndTimeNotification triggers .queueEnd.
+        player.seek(to: 1.7)
+        try await waitUntil({ player.machine.block == .queueEnd && player.playbackState == .paused }, maxAttempts: 1500)
+        #expect(player.currentIndex == 1)
+        #expect(player.position >= 1.5)
+
+        player.playCurrent()
+        try await waitUntil({
+            player.currentIndex == 0 && player.playbackState == .playing && player.position > 0.05
+        }, maxAttempts: 1500)
+        #expect(player.machine.block == nil)
+        #expect(player.playbackError == nil)
+
+        // 2. Seeking away while at .queueEnd resumes from the seek position instead of resetting to track 0.
+        try await waitUntil({ player.currentIndex == 1 && player.playbackState == .playing }, maxAttempts: 1500)
+        player.seek(to: 1.7)
+        try await waitUntil({ player.machine.block == .queueEnd && player.playbackState == .paused }, maxAttempts: 1500)
+        player.seek(to: 0.4)
+        #expect(player.machine.block == .user)
+        try await waitUntil({ !player.machine.seeking }, maxAttempts: 1500)
+        player.playCurrent()
+        try await waitUntil({ player.playbackState == .playing && player.position >= 0.4 }, maxAttempts: 1500)
+        #expect(player.currentIndex == 1)
+        #expect(player.playbackError == nil)
+        player.pauseCurrent(reason: "testCleanup")
+
+        // 3. Single-track sequential queue reaching .queueEnd rewinds to 0s and plays past 1s without .transport stop.
+        let singleTrack = [tracks[1]]
+        player.setDebugMetadata(queue: singleTrack, currentIndex: 0)
+        player.loadCurrent(siblings: singleTrack, autoPlay: true)
+        try await waitUntil({ player.playbackState == .playing && !player.machine.activating }, maxAttempts: 1500)
+        player.seek(to: 1.7)
+        try await waitUntil({ player.machine.block == .queueEnd && player.playbackState == .paused }, maxAttempts: 1500)
+
+        player.playCurrent()
+        try await waitUntil({ player.playbackState == .playing && !player.machine.seeking }, maxAttempts: 1500)
+        try await waitUntil({ player.position >= 1.2 && player.playbackState == .playing }, maxAttempts: 1500)
+        #expect(player.currentIndex == 0)
+        #expect(player.machine.block == nil)
+        #expect(player.playbackError == nil)
+        player.pauseCurrent(reason: "testCleanup")
+    }
 }
 
 private final class NeverFinishingResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
@@ -1295,5 +1526,39 @@ private final class StubPrefetchTTSProvider: TTSProviderSynthesizing, @unchecked
             throw TTSSynthesisError.transport
         }
         try Data(contentsOf: TestFixtures.silenceMP3URL).write(to: outputURL)
+    }
+}
+
+@MainActor
+private final class KeyedSpeechStub: TTSProviderSynthesizing {
+    var requests: [TTSSynthesisRequest] = []
+    var shouldSuspend = false
+    private var pendingByText: [String: CheckedContinuation<Void, Never>] = [:]
+
+    func hasPending(for text: String) -> Bool {
+        pendingByText[text] != nil
+    }
+
+    func resume(for text: String) {
+        pendingByText.removeValue(forKey: text)?.resume()
+    }
+
+    func resumeAll() {
+        let continuations = Array(pendingByText.values)
+        pendingByText.removeAll()
+        for continuation in continuations {
+            continuation.resume()
+        }
+    }
+
+    func synthesize(_ request: TTSSynthesisRequest, to outputURL: URL) async throws {
+        requests.append(request)
+        if shouldSuspend {
+            await withCheckedContinuation { continuation in
+                pendingByText[request.text] = continuation
+            }
+        }
+        try FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(contentsOf: TestFixtures.silenceMP3URL).write(to: outputURL, options: .atomic)
     }
 }

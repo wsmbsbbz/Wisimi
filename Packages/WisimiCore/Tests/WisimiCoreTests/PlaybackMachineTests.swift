@@ -328,6 +328,23 @@ struct PlaybackMachineTests {
         #expect(inactiveExpired.session == .inactive)
     }
 
+    @Test func seekAndPlayAfterQueueEndTransitionsCleanly() {
+        var player = playing()
+        #expect(player.reduce(.stop(.queueEnd)) == .pause(.queueEnd))
+        #expect(player.block == .queueEnd)
+        #expect(player.reduce(.continuePlaying(route)) == .none)
+
+        // Seeking away from queueEnd transitions block to .user while remaining paused
+        #expect(player.reduce(.seek) == .none)
+        #expect(player.block == .user && player.seeking)
+        _ = player.reduce(.seekFinished(player.seekID, position: 10))
+        #expect(!player.seeking && player.block == .user)
+
+        let activation = player.reduce(.play(route))
+        #expect(activation == .activate(player.activationID))
+        #expect(player.block == nil)
+    }
+
     @Test func randomizedStateMachineInvariantsHoldAcrossFiftyThousandSteps() {
         struct SplitMix64 {
             var state: UInt64

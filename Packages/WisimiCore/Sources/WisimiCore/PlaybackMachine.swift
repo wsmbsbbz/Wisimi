@@ -139,7 +139,7 @@ public struct PlaybackMachine: Sendable {
             return .none
         case .seek:
             guard session != .lost else { return .none }
-            if block == .interruption { block = .user }
+            if block == .interruption || block == .queueEnd { block = .user }
             seekID &+= 1
             seeking = true
             recoveryID &+= 1

@@ -159,7 +159,11 @@ extension WorkAudioPlayer {
 
     func syncNarration() {
         guard narrationSettings.isEnabled, playbackState == .playing, let currentTrack else {
-            stopNarration(clearLast: false)
+            let shouldResetPreparing = !narrationSettings.isEnabled || narrationState == .preparing
+            stopNarration(clearLast: shouldResetPreparing)
+            if shouldResetPreparing {
+                setNarrationState(narrationSettings.isEnabled ? .enabled : .off)
+            }
             return
         }
         if !isDisplayingActivePreview {
@@ -221,6 +225,11 @@ extension WorkAudioPlayer {
         let narrationID = "\(currentTrack.id)|\(subtitle.id.uuidString)|\(TTSCache.fingerprint(for: synthesisRequest))"
         guard lastNarrationID != narrationID else { return }
         let cutoff = narrationCutoff(forSubtitleAt: currentSubtitleIndex)
+        guard position < cutoff else {
+            stopNarration(clearLast: true)
+            setNarrationState(.enabled)
+            return
+        }
         lastNarrationID = narrationID
         lastNarrationWindow = subtitle.start ..< max(subtitle.start, cutoff)
         stopNarration(clearLast: false)
@@ -230,17 +239,17 @@ extension WorkAudioPlayer {
             guard let self else { return }
             do {
                 let audio = try await self.synthesis.audio(for: synthesisRequest)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, self.lastNarrationID == narrationID else { return }
+                self.narrationTask = nil
                 let effectiveCutoff = self.lastNarrationWindow?.upperBound ?? cutoff
                 guard self.narrationSettings.isEnabled,
                       self.playbackState == .playing,
                       self.isOutputPlaying(self.player),
-                      self.lastNarrationID == narrationID,
-                      self.position < effectiveCutoff else { return }
-                guard self.send(.narration(self.playbackEnvironment)) == .narrate else {
-                    if self.playbackState == .playing {
-                        self.setNarrationState(.enabled)
-                    }
+                      self.position < effectiveCutoff,
+                      self.send(.narration(self.playbackEnvironment)) == .narrate else {
+                    self.lastNarrationID = nil
+                    self.lastNarrationWindow = nil
+                    self.setNarrationState(self.narrationSettings.isEnabled ? .enabled : .off)
                     return
                 }
                 self.setNarrationState(.enabled)
@@ -255,6 +264,7 @@ extension WorkAudioPlayer {
             } catch {
                 guard !Task.isCancelled else { return }
                 guard self.currentNarrationID() == narrationID else { return }
+                self.narrationTask = nil
                 self.setNarrationState(.failed(error.localizedDescription))
                 self.narrationSettings.runtimeNotice = "旁白生成失败：\(error.localizedDescription)"
             }
