@@ -74,14 +74,14 @@ struct MasonryGrid: View {
         }
 
         if let onSearchQuery {
-            let voiceActors = work.voiceActors.filter {
-                !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let voiceActors = work.trimmedVoiceActors.compactMap { actor in
+                WorksBrowserState.quickFilterQuery(prefix: "va", name: actor.name).map { (actor, $0) }
             }
-            let circle = work.circle.flatMap { value in
-                value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : value
+            let circle = work.trimmedCircleName.flatMap { name in
+                WorksBrowserState.quickFilterQuery(prefix: "circle", name: name).map { (name, $0) }
             }
-            let tags = work.tags.filter {
-                !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let tags = work.trimmedTags.compactMap { tag in
+                WorksBrowserState.quickFilterQuery(prefix: "tag", name: tag.name).map { (tag, $0) }
             }
 
             if !voiceActors.isEmpty || circle != nil || !tags.isEmpty {
@@ -90,25 +90,25 @@ struct MasonryGrid: View {
 
             if !voiceActors.isEmpty {
                 Menu("按声优筛选", systemImage: "person.wave.2") {
-                    ForEach(voiceActors) { actor in
+                    ForEach(voiceActors, id: \.0.id) { actor, query in
                         Button(actor.name) {
-                            onSearchQuery("$va:\(actor.name)$")
+                            onSearchQuery(query)
                         }
                     }
                 }
             }
 
-            if let circle {
-                Button("社团：\(circle)", systemImage: "building.2") {
-                    onSearchQuery("$circle:\(circle)$")
+            if let (circleName, query) = circle {
+                Button("社团：\(circleName)", systemImage: "building.2") {
+                    onSearchQuery(query)
                 }
             }
 
             if !tags.isEmpty {
                 Menu("按标签筛选", systemImage: "tag") {
-                    ForEach(tags) { tag in
+                    ForEach(tags, id: \.0.id) { tag, query in
                         Button(tag.name) {
-                            onSearchQuery("$tag:\(tag.name)$")
+                            onSearchQuery(query)
                         }
                     }
                 }
@@ -143,23 +143,15 @@ struct WorkContextPreviewCard: View {
     }
 
     private var voiceActors: [NameItem] {
-        work.voiceActors.filter {
-            !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        work.trimmedVoiceActors
     }
 
     private var circleName: String? {
-        guard let circle = work.circle?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !circle.isEmpty else {
-            return nil
-        }
-        return circle
+        work.trimmedCircleName
     }
 
     private var tags: [NameItem] {
-        work.tags.filter {
-            !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        work.trimmedTags
     }
 
     private var hasChips: Bool {

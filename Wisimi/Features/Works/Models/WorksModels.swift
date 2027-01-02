@@ -125,6 +125,20 @@ struct WorkSummary: Decodable, Identifiable {
         case tags
         case vas
     }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(Int.self, forKey: .id)
+        title = try container.decode(String.self, forKey: .title)
+        name = try container.decode(String.self, forKey: .name)
+        duration = try container.decodeIfPresent(Double.self, forKey: .duration)
+        rateAverage = try container.decodeIfPresent(Double.self, forKey: .rateAverage)
+        hasSubtitle = try container.decode(Bool.self, forKey: .hasSubtitle)
+        thumbnailCover = try container.decodeIfPresent(String.self, forKey: .thumbnailCover)
+        mainCover = try container.decodeIfPresent(String.self, forKey: .mainCover)
+        tags = NameItem.deduplicatingIDs(try container.decode([NameItem].self, forKey: .tags))
+        vas = NameItem.deduplicatingIDs(try container.decode([NameItem].self, forKey: .vas))
+    }
 }
 
 struct WorkDetail: Codable {
@@ -168,14 +182,23 @@ struct WorkDetail: Codable {
         hasSubtitle = try container.decode(Bool.self, forKey: .hasSubtitle)
         mainCover = try container.decodeIfPresent(String.self, forKey: .mainCover)
         progress = try container.decodeIfPresent(String.self, forKey: .progress).flatMap(ReviewStatus.init(rawValue:))
-        tags = try container.decode([NameItem].self, forKey: .tags)
-        vas = try container.decode([NameItem].self, forKey: .vas)
+        tags = NameItem.deduplicatingIDs(try container.decode([NameItem].self, forKey: .tags))
+        vas = NameItem.deduplicatingIDs(try container.decode([NameItem].self, forKey: .vas))
     }
 }
 
 nonisolated struct NameItem: Equatable, Codable, Identifiable, Sendable {
     let id: FlexibleID
     let name: String
+
+    static func deduplicatingIDs(_ items: [NameItem]) -> [NameItem] {
+        var seenIDs: Set<FlexibleID> = []
+        return items.compactMap { item in
+            let trimmedName = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty, seenIDs.insert(item.id).inserted else { return nil }
+            return NameItem(id: item.id, name: trimmedName)
+        }
+    }
 }
 
 nonisolated struct TrackNode: Codable, Identifiable, Sendable {

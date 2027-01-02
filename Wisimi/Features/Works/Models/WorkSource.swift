@@ -23,6 +23,21 @@ nonisolated struct WorkPresentation: Equatable, Identifiable, Sendable {
 
     var id: WorkReference { reference }
 
+    var trimmedCircleName: String? {
+        guard let trimmed = circle?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    var trimmedVoiceActors: [NameItem] {
+        NameItem.deduplicatingIDs(voiceActors)
+    }
+
+    var trimmedTags: [NameItem] {
+        NameItem.deduplicatingIDs(tags)
+    }
+
     func catalogCoverURLs(pixelSize: CGSize) -> [URL] {
         guard let coverURL else { return catalogMainCoverURL.map { [$0] } ?? [] }
         // A 4:3 card can use the service's 240 px thumbnail without upscaling up to 240×180.

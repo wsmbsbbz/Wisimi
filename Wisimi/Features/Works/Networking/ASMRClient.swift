@@ -28,11 +28,20 @@ struct ASMRClient {
         return try await fetch(url)
     }
 
-    func searchWorks(keyword: String, page: Int = 1, filter: WorksFilter = .default) async throws -> WorksResponse {
-        guard var components = URLComponents(string: Self.baseURLString) else {
+    private static let searchPathSegmentAllowed = CharacterSet.urlPathAllowed.subtracting(
+        CharacterSet(charactersIn: "/?#$;=&+,:@")
+    )
+
+    func searchURL(keyword: String, page: Int = 1, filter: WorksFilter = .default) throws -> URL {
+        let trimmedKeyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKeyword.isEmpty,
+              var components = URLComponents(string: Self.baseURLString),
+              var encodedKeyword = trimmedKeyword.addingPercentEncoding(withAllowedCharacters: Self.searchPathSegmentAllowed) else {
             throw ASMRClientError.invalidURL
         }
-        let encodedKeyword = keyword.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(.init(charactersIn: "/?#"))) ?? keyword
+        if trimmedKeyword == "." || trimmedKeyword == ".." {
+            encodedKeyword = trimmedKeyword.replacingOccurrences(of: ".", with: "%2E")
+        }
         components.percentEncodedPath += "/search/" + encodedKeyword
         components.queryItems = [
             URLQueryItem(name: "page", value: String(page)),
@@ -44,7 +53,11 @@ struct ASMRClient {
         guard let url = components.url else {
             throw ASMRClientError.invalidURL
         }
-        return try await fetch(url)
+        return url
+    }
+
+    func searchWorks(keyword: String, page: Int = 1, filter: WorksFilter = .default) async throws -> WorksResponse {
+        try await fetch(searchURL(keyword: keyword, page: page, filter: filter))
     }
 
     func fetchPopular(page: Int = 1, filter: WorksFilter = .default) async throws -> WorksResponse {
